@@ -84,8 +84,8 @@ export default function ProLicenseGate({
   };
 
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[var(--surface-canvas)] p-6">
-      <div className="apple-card w-full max-w-[780px] overflow-hidden p-7 sm:p-9">
+    <div className="flex h-full w-full flex-col items-center overflow-y-auto bg-[var(--surface-canvas)] p-6">
+      <div className="apple-card my-auto w-full max-w-[780px] shrink-0 overflow-hidden p-7 sm:p-9">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-hairline)] pb-6">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
