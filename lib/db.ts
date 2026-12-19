@@ -60,7 +60,9 @@ async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statem
       api_base TEXT NOT NULL DEFAULT 'https://api.openai.com/v1',
       api_key TEXT NOT NULL DEFAULT '',
       model TEXT NOT NULL DEFAULT 'gpt-4o',
-      app_icon TEXT NOT NULL DEFAULT 'graphite'
+      app_icon TEXT NOT NULL DEFAULT 'graphite',
+      license_key TEXT NOT NULL DEFAULT '',
+      license_activated_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS reports (
@@ -334,6 +336,12 @@ async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statem
   } catch (err) {}
   try {
     await currentDb.run(`ALTER TABLE settings ADD COLUMN app_icon TEXT NOT NULL DEFAULT 'graphite'`);
+  } catch (err) {}
+  try {
+    await currentDb.run(`ALTER TABLE settings ADD COLUMN license_key TEXT NOT NULL DEFAULT ''`);
+  } catch (err) {}
+  try {
+    await currentDb.run(`ALTER TABLE settings ADD COLUMN license_activated_at TEXT`);
   } catch (err) {}
 
   await currentDb.exec(`

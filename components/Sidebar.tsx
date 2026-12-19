@@ -14,6 +14,7 @@ import {
   ClipboardList,
   NotebookText,
   Bot,
+  KeyRound,
   Terminal,
   Brain,
   Server,
@@ -54,6 +55,7 @@ const WORKSPACE_LINKS: NavLink[] = [
 ];
 
 const SETTINGS_LINKS: NavLink[] = [
+  { href: '/settings#license-settings', label: '专业版授权', icon: KeyRound },
   { href: '/settings#icon-settings', label: '桌面图标', icon: AppWindow },
   { href: '/settings#model-settings', label: '大模型设置', icon: Brain },
   { href: '/settings#bot-settings', label: '机器人设置', icon: Bot },

@@ -1,12 +1,13 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { ChevronDown, Plus, Check, Save } from 'lucide-react';
+import { ChevronDown, Plus, Check, Save, KeyRound, ShieldCheck, Loader2, LogOut } from 'lucide-react';
 import PageShell from '@/components/PageShell';
 import AppIconMark from '@/components/AppIconMark';
 import { useCommands } from '@/hooks/useCommands';
 import { useAppIcon } from '@/hooks/useAppIcon';
 import { APP_ICONS, type AppIconId } from '@/lib/appIcons';
+import type { LicenseStatus } from '@/lib/license';
 import CommandEditor from '@/components/CommandEditor';
 import BotEditor, { Bot } from '@/components/BotEditor';
 
@@ -48,6 +49,12 @@ export default function SettingsPage() {
   const [mcpOrigin, setMcpOrigin] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Pro License state
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
+  const [licenseInput, setLicenseInput] = useState('');
+  const [licenseBusy, setLicenseBusy] = useState(false);
+  const [licenseMsg, setLicenseMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+
   // Load settings from API
   useEffect(() => {
     fetch('/api/settings')
@@ -83,6 +90,14 @@ export default function SettingsPage() {
         console.error(e);
         setIsLoadedBots(true);
       });
+
+    // Load Pro license status
+    fetch('/api/license')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data) setLicenseStatus(data as LicenseStatus);
+      })
+      .catch(() => {});
   }, []);
 
   // 真实监听地址取决于运行方式：网页端 3000，桌面端 38749
@@ -125,6 +140,50 @@ export default function SettingsPage() {
     await selectAppIcon(nextId);
     setIconSavedTip(true);
     window.setTimeout(() => setIconSavedTip(false), 1800);
+  };
+
+  const handleActivateLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!licenseInput.trim()) {
+      setLicenseMsg({ text: '请先输入 FFPRO- 开头的激活码', isError: true });
+      return;
+    }
+    try {
+      setLicenseBusy(true);
+      setLicenseMsg(null);
+      const res = await fetch('/api/license', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey: licenseInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || '激活失败');
+      setLicenseStatus(data as LicenseStatus);
+      setLicenseInput('');
+      setLicenseMsg({ text: 'Focusflow Pro 激活成功！' });
+    } catch (err) {
+      setLicenseMsg({
+        text: err instanceof Error ? err.message : '激活失败',
+        isError: true,
+      });
+    } finally {
+      setLicenseBusy(false);
+    }
+  };
+
+  const handleDeactivateLicense = async () => {
+    try {
+      setLicenseBusy(true);
+      setLicenseMsg(null);
+      const res = await fetch('/api/license', { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) {
+        setLicenseStatus(data as LicenseStatus);
+        setLicenseMsg({ text: '已在本机解绑激活码' });
+      }
+    } finally {
+      setLicenseBusy(false);
+    }
   };
 
   const handleSaveModelSettings = async () => {
@@ -182,6 +241,86 @@ export default function SettingsPage() {
     >
 
         <div className="space-y-6 pb-8">
+          {/* Pro License Section */}
+          <section id="license-settings" className="apple-card p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
+                  专业版授权（Focusflow Pro）
+                </h2>
+                <p className="text-[12px] text-gray-400 mt-0.5">
+                  离线 Ed25519 签名验证，激活后解锁 Obsidian 风格知识库笔记全套能力
+                </p>
+              </div>
+              {licenseStatus?.active ? (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-600">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  已激活 Pro
+                </span>
+              ) : (
+                <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-medium text-gray-500">
+                  未激活
+                </span>
+              )}
+            </div>
+
+            {licenseStatus?.active ? (
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1 text-[12.5px]">
+                  <div className="font-semibold text-gray-900">
+                    授权持有人：{licenseStatus.holder}
+                  </div>
+                  <div className="text-[11.5px] text-gray-500 flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+                    {licenseStatus.order && <span>订单：{licenseStatus.order}</span>}
+                    {licenseStatus.issuedAt && <span>签发：{licenseStatus.issuedAt}</span>}
+                    {licenseStatus.maskedKey && <span>密钥：{licenseStatus.maskedKey}</span>}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={licenseBusy}
+                  onClick={() => void handleDeactivateLicense()}
+                  className="apple-btn-secondary h-8 px-3 text-[12px]"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  解绑本机
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleActivateLicense} className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                  <input
+                    value={licenseInput}
+                    onChange={(e) => setLicenseInput(e.target.value)}
+                    placeholder="输入 FFPRO-... 离线激活码"
+                    className="apple-input h-9 pl-9 pr-3 font-mono text-[12px]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={licenseBusy}
+                  className="apple-btn-primary h-9 px-4 text-[12.5px] shrink-0"
+                >
+                  {licenseBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  立即激活
+                </button>
+              </form>
+            )}
+
+            {licenseMsg && (
+              <div
+                className={`rounded-xl px-3 py-2 text-[12px] ${
+                  licenseMsg.isError
+                    ? 'bg-red-50 text-red-600 border border-red-200/70'
+                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                }`}
+              >
+                {licenseMsg.text}
+              </div>
+            )}
+          </section>
+
           {/* Desktop Icon Style Section */}
           <section id="icon-settings" className="apple-card p-6 space-y-5">
             <div className="flex items-start justify-between gap-3">

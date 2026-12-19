@@ -1,5 +1,5 @@
-import NotesWorkspace from '@/components/notes/NotesWorkspace';
+import NotesPageClient from '@/components/notes/NotesPageClient';
 
 export default function NotesPage() {
-  return <NotesWorkspace />;
+  return <NotesPageClient />;
 }
