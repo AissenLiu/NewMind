@@ -24,7 +24,7 @@ const themeInitScript = `
 
 export const metadata: Metadata = {
   title: '极简待办 (Focusflow)',
-  description: '面向桌面端常驻的个人效率工作台，集待办、番茄钟、小组件、备忘录、剪切板与统计看板于一体。',
+  description: '面向桌面端常驻的个人效率工作台，集待办、番茄钟、小组件、笔记、剪切板与统计看板于一体。',
   icons: {
     icon: '/icons/app-icon-graphite.svg',
   },

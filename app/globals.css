@@ -403,3 +403,206 @@ button {
   --tw-prose-th-borders: var(--color-gray-300);
   --tw-prose-td-borders: var(--color-gray-200);
 }
+
+/* Obsidian-style CodeMirror 6 Live Preview styles */
+.obsidian-cm-host.is-source-mode .cm-editor {
+  font-family: var(--font-apple-mono);
+  font-size: 13.5px;
+}
+
+.obsidian-cm-host .cm-ob-h {
+  font-weight: 700;
+  color: var(--color-gray-900);
+  letter-spacing: -0.02em;
+}
+.obsidian-cm-host .cm-ob-h1 {
+  font-size: 1.65em;
+  line-height: 1.35;
+  padding-top: 10px;
+  padding-bottom: 4px;
+}
+.obsidian-cm-host .cm-ob-h2 {
+  font-size: 1.35em;
+  line-height: 1.4;
+  padding-top: 8px;
+  padding-bottom: 2px;
+}
+.obsidian-cm-host .cm-ob-h3 {
+  font-size: 1.15em;
+  line-height: 1.45;
+  padding-top: 6px;
+}
+.obsidian-cm-host .cm-ob-h4,
+.obsidian-cm-host .cm-ob-h5,
+.obsidian-cm-host .cm-ob-h6 {
+  font-size: 1.02em;
+  font-weight: 600;
+}
+
+.obsidian-cm-host .cm-ob-syntax-muted {
+  color: var(--color-gray-400);
+  font-weight: 400;
+}
+
+.obsidian-cm-host .cm-ob-quote {
+  border-left: 3px solid var(--border-control);
+  padding-left: 12px !important;
+  color: var(--color-gray-600);
+}
+
+.obsidian-cm-host .cm-ob-callout {
+  background-color: var(--surface-subtle);
+  border-left-color: #6366f1;
+  border-radius: 0 8px 8px 0;
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+}
+
+.obsidian-cm-host .cm-ob-codeblock-line {
+  font-family: var(--font-apple-mono);
+  font-size: 13px;
+  background-color: var(--surface-subtle);
+  padding-left: 10px !important;
+  padding-right: 10px !important;
+}
+
+.obsidian-cm-host .cm-ob-inline-code {
+  font-family: var(--font-apple-mono);
+  font-size: 0.88em;
+  background-color: var(--surface-subtle);
+  border-radius: 5px;
+  padding: 1px 5px;
+  color: var(--color-gray-900);
+}
+
+.obsidian-cm-host .cm-ob-bold {
+  font-weight: 650;
+  color: var(--color-gray-900);
+}
+
+.obsidian-cm-host .cm-ob-italic {
+  font-style: italic;
+}
+
+.obsidian-cm-host .cm-ob-strike {
+  text-decoration: line-through;
+  color: var(--color-gray-400);
+}
+
+.obsidian-cm-host .cm-ob-highlight {
+  background-color: rgba(250, 204, 21, 0.32);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+[data-theme='dark'] .obsidian-cm-host .cm-ob-highlight {
+  background-color: rgba(250, 204, 21, 0.22);
+}
+
+.obsidian-cm-host .cm-ob-wikilink {
+  cursor: pointer;
+  font-weight: 500;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.obsidian-cm-host .cm-ob-wikilink.is-existing {
+  color: #4f46e5;
+  text-decoration: underline;
+  text-decoration-color: rgba(79, 70, 229, 0.35);
+  text-underline-offset: 3px;
+}
+
+.obsidian-cm-host .cm-ob-wikilink.is-existing:hover {
+  background-color: rgba(79, 70, 229, 0.08);
+}
+
+[data-theme='dark'] .obsidian-cm-host .cm-ob-wikilink.is-existing {
+  color: #818cf8;
+  text-decoration-color: rgba(129, 140, 248, 0.45);
+}
+
+.obsidian-cm-host .cm-ob-wikilink.is-unresolved {
+  color: var(--color-gray-400);
+  border-bottom: 1px dashed var(--color-gray-400);
+}
+
+.obsidian-cm-host .cm-ob-wikilink.is-unresolved:hover {
+  color: #4f46e5;
+  border-bottom-color: #4f46e5;
+}
+
+.obsidian-cm-host .cm-ob-wikilink-editing {
+  color: #4f46e5;
+  background-color: rgba(79, 70, 229, 0.08);
+  border-radius: 4px;
+}
+
+[data-theme='dark'] .obsidian-cm-host .cm-ob-wikilink-editing {
+  color: #a5b4fc;
+  background-color: rgba(129, 140, 248, 0.14);
+}
+
+.obsidian-cm-host .cm-ob-tag {
+  display: inline-block;
+  border-radius: 9999px;
+  background-color: var(--surface-subtle);
+  color: #4f46e5;
+  padding: 0 7px;
+  font-size: 0.88em;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+[data-theme='dark'] .obsidian-cm-host .cm-ob-tag {
+  color: #a5b4fc;
+}
+
+.obsidian-cm-host .cm-ob-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 4px;
+  vertical-align: -2px;
+  border-radius: 4px;
+  border: 1.5px solid var(--color-gray-300);
+  background-color: var(--surface-elevated);
+  color: var(--color-white);
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.obsidian-cm-host .cm-ob-checkbox:hover {
+  border-color: var(--color-gray-600);
+}
+
+.obsidian-cm-host .cm-ob-checkbox.is-checked {
+  background-color: var(--color-gray-900);
+  border-color: var(--color-gray-900);
+}
+
+.obsidian-cm-host .cm-ob-task-done {
+  text-decoration: line-through;
+  color: var(--color-gray-400);
+}
+
+.obsidian-cm-host .cm-ob-hr {
+  border: none;
+  border-top: 1px solid var(--border-control);
+  margin: 14px 0;
+}
+
+.obsidian-cm-host .cm-ob-image-wrap {
+  padding: 6px 0;
+}
+
+.obsidian-cm-host .cm-ob-image {
+  max-height: 420px;
+  max-width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  object-fit: contain;
+}

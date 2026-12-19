@@ -48,7 +48,7 @@ const FOCUS_LINKS: NavLink[] = [
 ];
 
 const WORKSPACE_LINKS: NavLink[] = [
-  { href: '/memos', label: '备忘录', icon: NotebookText },
+  { href: '/notes', label: '笔记', icon: NotebookText },
   { href: '/clipboard', label: '剪切板', icon: ClipboardList },
   { href: '/stats', label: '统计看板', icon: PieChart },
 ];

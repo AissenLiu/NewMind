@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
-import { normalizeMemoCategory, normalizeMemoTitle } from '@/lib/memos';
+import { deleteMemo, updateMemo } from '@/lib/services/memos';
 
 export async function PUT(
   req: NextRequest,
@@ -9,44 +8,21 @@ export async function PUT(
   try {
     const { id } = await params;
     const body = (await req.json()) as Record<string, unknown>;
-    const db = await getDb();
-
-    const existing = await db.get(
-      'SELECT id, title, content, category, is_pinned, created_at, updated_at FROM memos WHERE id = ?',
-      [id]
-    );
-
-    if (!existing) {
+    const updated = await updateMemo(id, {
+      title: typeof body.title === 'string' ? body.title : undefined,
+      content: typeof body.content === 'string' ? body.content : undefined,
+      category:
+        body.category !== undefined
+          ? typeof body.category === 'string'
+            ? body.category
+            : null
+          : undefined,
+      is_pinned: body.is_pinned !== undefined ? Boolean(body.is_pinned) : undefined,
+    });
+    if (!updated) {
       return NextResponse.json({ error: '备忘录不存在' }, { status: 404 });
     }
-
-    const content = typeof body.content === 'string' ? body.content : existing.content;
-    const title = normalizeMemoTitle(
-      body.title !== undefined ? body.title : existing.title,
-      content
-    );
-    const category =
-      body.category !== undefined ? normalizeMemoCategory(body.category) : existing.category || null;
-    const isPinned =
-      body.is_pinned !== undefined ? Boolean(body.is_pinned) : Boolean(existing.is_pinned);
-    const updatedAt = new Date().toISOString();
-
-    await db.run(
-      `UPDATE memos
-       SET title = ?, content = ?, category = ?, is_pinned = ?, updated_at = ?
-       WHERE id = ?`,
-      [title, content, category, isPinned ? 1 : 0, updatedAt, id]
-    );
-
-    return NextResponse.json({
-      id,
-      title,
-      content,
-      category,
-      is_pinned: isPinned,
-      created_at: existing.created_at,
-      updated_at: updatedAt,
-    });
+    return NextResponse.json(updated);
   } catch (error) {
     console.error('Failed to update memo:', error);
     return NextResponse.json({ error: 'Failed to update memo' }, { status: 500 });
@@ -59,8 +35,7 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params;
-    const db = await getDb();
-    await db.run('DELETE FROM memos WHERE id = ?', [id]);
+    await deleteMemo(id);
     return new NextResponse(null, { status: 204 });
   } catch (error) {
     console.error('Failed to delete memo:', error);

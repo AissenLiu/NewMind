@@ -1,9 +1,27 @@
+import { randomUUID } from 'node:crypto';
 import sqlite3 from 'sqlite3';
 import { open, Database } from 'sqlite';
 import path from 'path';
+import {
+  countNoteWords,
+  extractNoteTags,
+  extractWikilinks,
+  normalizeFolderName,
+  normalizeNoteTitle,
+} from '@/lib/notes';
 
 let db: Database<sqlite3.Database, sqlite3.Statement> | null = null;
 let schemaReadyPromise: Promise<void> | null = null;
+
+export function getDbPath(): string {
+  return process.env.DATABASE_PATH
+    ? path.resolve(process.env.DATABASE_PATH)
+    : path.join(process.cwd(), 'database.sqlite');
+}
+
+export function getNoteAssetsDir(): string {
+  return path.join(path.dirname(getDbPath()), 'note-assets');
+}
 
 async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statement>) {
   await currentDb.exec(`
@@ -126,6 +144,47 @@ async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statem
       id INTEGER PRIMARY KEY CHECK (id = 1),
       config_json TEXT NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS app_migrations (
+      key TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS note_folders (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      parent_id TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_expanded BOOLEAN NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS notes (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '未命名笔记',
+      content TEXT NOT NULL DEFAULT '',
+      folder_id TEXT,
+      is_pinned BOOLEAN NOT NULL DEFAULT 0,
+      is_daily BOOLEAN NOT NULL DEFAULT 0,
+      daily_date TEXT,
+      word_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS note_links (
+      source_id TEXT NOT NULL,
+      target_id TEXT,
+      target_title TEXT NOT NULL,
+      context_snippet TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS note_tags (
+      note_id TEXT NOT NULL,
+      tag TEXT NOT NULL,
+      PRIMARY KEY (note_id, tag)
     );
   `);
 
@@ -286,14 +345,112 @@ async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statem
     CREATE INDEX IF NOT EXISTS idx_memos_pinned_updated ON memos(is_pinned DESC, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_created_at ON mcp_audit_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_tasks_completed_at ON tasks(completed, completed_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_note_folders_parent ON note_folders(parent_id, sort_order ASC);
+    CREATE INDEX IF NOT EXISTS idx_notes_folder ON notes(folder_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_title ON notes(title COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_notes_daily_date ON notes(daily_date);
+    CREATE INDEX IF NOT EXISTS idx_notes_pinned_updated ON notes(is_pinned DESC, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_note_links_source ON note_links(source_id);
+    CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_id);
+    CREATE INDEX IF NOT EXISTS idx_note_links_target_title ON note_links(target_title COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);
   `);
+
+  // One-time lossless migration: memos -> notes (preserving categories as folders)
+  const migrated = await currentDb.get(
+    `SELECT key FROM app_migrations WHERE key = 'migrate_memos_to_notes_v1'`
+  );
+  if (!migrated) {
+    const existingNotesRow = await currentDb.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM notes`
+    );
+    const legacyMemos = (await currentDb.all(
+      `SELECT id, title, content, category, is_pinned, created_at, updated_at FROM memos`
+    )) as Array<{
+      id: string;
+      title: string;
+      content: string;
+      category: string | null;
+      is_pinned: number | boolean;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    if ((existingNotesRow?.count ?? 0) === 0 && legacyMemos.length > 0) {
+      const now = new Date().toISOString();
+      const folderByName = new Map<string, string>();
+
+      for (const memo of legacyMemos) {
+        let folderId: string | null = null;
+        if (memo.category && memo.category.trim()) {
+          const folderName = normalizeFolderName(memo.category);
+          const key = folderName.toLowerCase();
+          if (folderByName.has(key)) {
+            folderId = folderByName.get(key)!;
+          } else {
+            folderId = randomUUID();
+            folderByName.set(key, folderId);
+            await currentDb.run(
+              `INSERT INTO note_folders (id, name, parent_id, sort_order, is_expanded, created_at, updated_at)
+               VALUES (?, ?, NULL, ?, 1, ?, ?)`,
+              [folderId, folderName, folderByName.size - 1, now, now]
+            );
+          }
+        }
+
+        const content = String(memo.content ?? '');
+        const title = normalizeNoteTitle(memo.title, content);
+        const wordCount = countNoteWords(content);
+        const createdAt = memo.created_at || now;
+        const updatedAt = memo.updated_at || createdAt;
+
+        await currentDb.run(
+          `INSERT OR IGNORE INTO notes
+           (id, title, content, folder_id, is_pinned, is_daily, daily_date, word_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
+          [memo.id, title, content, folderId, memo.is_pinned ? 1 : 0, wordCount, createdAt, updatedAt]
+        );
+      }
+
+      // Build initial tags & wikilinks index for migrated notes
+      const allMigrated = (await currentDb.all(
+        `SELECT id, title, content FROM notes`
+      )) as Array<{ id: string; title: string; content: string }>;
+      const titleToId = new Map<string, string>();
+      for (const row of allMigrated) {
+        titleToId.set(row.title.toLowerCase(), row.id);
+      }
+
+      for (const row of allMigrated) {
+        const tags = extractNoteTags(row.content);
+        for (const tag of tags) {
+          await currentDb.run(
+            `INSERT OR IGNORE INTO note_tags (note_id, tag) VALUES (?, ?)`,
+            [row.id, tag]
+          );
+        }
+        const links = extractWikilinks(row.content);
+        for (const link of links) {
+          const targetId = titleToId.get(link.targetTitle.toLowerCase()) ?? null;
+          if (targetId === row.id) continue;
+          await currentDb.run(
+            `INSERT INTO note_links (source_id, target_id, target_title, context_snippet)
+             VALUES (?, ?, ?, ?)`,
+            [row.id, targetId, link.targetTitle, link.contextSnippet]
+          );
+        }
+      }
+    }
+
+    await currentDb.run(
+      `INSERT OR IGNORE INTO app_migrations (key) VALUES ('migrate_memos_to_notes_v1')`
+    );
+  }
 }
 
 export async function getDb() {
   if (!db) {
-    const dbPath = process.env.DATABASE_PATH
-      ? path.resolve(process.env.DATABASE_PATH)
-      : path.join(process.cwd(), 'database.sqlite');
+    const dbPath = getDbPath();
 
     db = await open({
       filename: dbPath,
