@@ -16,7 +16,7 @@ export async function GET() {
     }
 
     const zipped = zipSync(files, { level: 6 });
-    const filename = `focusflow-notes-${formatLocalDateYmd()}.zip`;
+    const filename = `newmind-notes-${formatLocalDateYmd()}.zip`;
 
     return new NextResponse(Buffer.from(zipped), {
       status: 200,

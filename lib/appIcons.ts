@@ -21,8 +21,8 @@ export type AppIconMeta = {
 };
 
 export const DEFAULT_APP_ICON: AppIconId = 'graphite';
-export const APP_ICON_STORAGE_KEY = 'focusflow-app-icon';
-export const APP_ICON_CHANGED_EVENT = 'focusflow:app-icon-changed';
+export const APP_ICON_STORAGE_KEY = 'newmind-app-icon';
+export const APP_ICON_CHANGED_EVENT = 'newmind:app-icon-changed';
 
 export const APP_ICONS: AppIconMeta[] = [
   {
@@ -32,9 +32,9 @@ export const APP_ICONS: AppIconMeta[] = [
     bgStops: ['#2c2f36', '#1b1d22', '#111216'],
     rimColor: 'rgba(255,255,255,0.16)',
     cardFill: '#ffffff',
-    cardOpacity: 0.1,
-    lineColor: 'rgba(255,255,255,0.34)',
-    accentColor: '#34d399',
+    cardOpacity: 0.08,
+    lineColor: 'rgba(255,255,255,0.88)',
+    accentColor: '#818cf8',
     checkStroke: '#ffffff',
   },
   {
@@ -44,9 +44,9 @@ export const APP_ICONS: AppIconMeta[] = [
     bgStops: ['#ffffff', '#f4f5f8', '#e6e8ee'],
     rimColor: 'rgba(15,23,42,0.09)',
     cardFill: '#0f172a',
-    cardOpacity: 0.055,
-    lineColor: 'rgba(15,23,42,0.22)',
-    accentColor: '#18181b',
+    cardOpacity: 0.045,
+    lineColor: '#18181b',
+    accentColor: '#4f46e5',
     checkStroke: '#ffffff',
     isLightSurface: true,
   },
@@ -57,8 +57,8 @@ export const APP_ICONS: AppIconMeta[] = [
     bgStops: ['#4aa3ff', '#0a84ff', '#0055d4'],
     rimColor: 'rgba(255,255,255,0.28)',
     cardFill: '#ffffff',
-    cardOpacity: 0.16,
-    lineColor: 'rgba(255,255,255,0.48)',
+    cardOpacity: 0.14,
+    lineColor: 'rgba(255,255,255,0.92)',
     accentColor: '#ffffff',
     checkStroke: '#0066eb',
   },
@@ -69,34 +69,34 @@ export const APP_ICONS: AppIconMeta[] = [
     bgStops: ['#34d399', '#10b981', '#047857'],
     rimColor: 'rgba(255,255,255,0.25)',
     cardFill: '#ffffff',
-    cardOpacity: 0.16,
-    lineColor: 'rgba(255,255,255,0.48)',
+    cardOpacity: 0.14,
+    lineColor: 'rgba(255,255,255,0.92)',
     accentColor: '#ffffff',
     checkStroke: '#059669',
   },
   {
     id: 'sunset',
     name: '琥珀暖阳',
-    tagline: '温暖活力橙红，番茄专注气息',
+    tagline: '温暖活力橙红，灵感专注气息',
     bgStops: ['#ffaa4c', '#ff6b4a', '#e03e3e'],
     rimColor: 'rgba(255,255,255,0.26)',
     cardFill: '#ffffff',
-    cardOpacity: 0.16,
-    lineColor: 'rgba(255,255,255,0.48)',
+    cardOpacity: 0.14,
+    lineColor: 'rgba(255,255,255,0.92)',
     accentColor: '#ffffff',
     checkStroke: '#ea580c',
   },
   {
     id: 'midnight',
     name: '午夜紫韵',
-    tagline: '深邃星夜靛紫，夜间沉浸灵感',
+    tagline: '深邃星夜靛紫，夜间沉浸思考',
     bgStops: ['#818cf8', '#4f46e5', '#27206b'],
     rimColor: 'rgba(255,255,255,0.24)',
     cardFill: '#ffffff',
-    cardOpacity: 0.14,
-    lineColor: 'rgba(255,255,255,0.44)',
-    accentColor: '#ffffff',
-    checkStroke: '#4338ca',
+    cardOpacity: 0.12,
+    lineColor: 'rgba(255,255,255,0.92)',
+    accentColor: '#34d399',
+    checkStroke: '#ffffff',
   },
 ];
 
@@ -112,7 +112,7 @@ export function getAppIconMeta(id: AppIconId): AppIconMeta {
 }
 
 /**
- * 生成 1024x1024 精雕 macOS 超椭圆风格 SVG 字符串（用于 favicon、静态资产与高分 PNG 栅格化）
+ * 生成 1024x1024 NewMind 精雕 macOS 超椭圆风格 SVG（抽象神经节点几何 N 星芒）
  */
 export function buildAppIconSvg(id: AppIconId, paddingMode: 'macos-dock' | 'full' = 'full'): string {
   const meta = getAppIconMeta(id);
@@ -121,7 +121,7 @@ export function buildAppIconSvg(id: AppIconId, paddingMode: 'macos-dock' | 'full
   const boxSize = 1024 - inset * 2;
   const radius = Math.round(boxSize * 0.228);
   const scale = boxSize / 1024;
-  const uid = `ff-${id}`;
+  const uid = `nm-${id}`;
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
   <defs>
@@ -134,6 +134,10 @@ export function buildAppIconSvg(id: AppIconId, paddingMode: 'macos-dock' | 'full
       <stop offset="0%" stop-color="#ffffff" stop-opacity="${meta.isLightSurface ? '0.6' : '0.24'}" />
       <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
     </radialGradient>
+    <radialGradient id="${uid}-glow" cx="68%" cy="30%" r="48%">
+      <stop offset="0%" stop-color="${meta.accentColor}" stop-opacity="${meta.isLightSurface ? '0.22' : '0.32'}" />
+      <stop offset="100%" stop-color="${meta.accentColor}" stop-opacity="0" />
+    </radialGradient>
     <filter id="${uid}-shadow" x="-15%" y="-15%" width="130%" height="135%">
       <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="${meta.isLightSurface ? '0.12' : '0.26'}" />
     </filter>
@@ -142,28 +146,30 @@ export function buildAppIconSvg(id: AppIconId, paddingMode: 'macos-dock' | 'full
   <g ${paddingMode === 'macos-dock' ? `filter="url(#${uid}-shadow)"` : ''}>
     <rect x="${inset}" y="${inset}" width="${boxSize}" height="${boxSize}" rx="${radius}" fill="url(#${uid}-bg)" />
     <rect x="${inset}" y="${inset}" width="${boxSize}" height="${boxSize}" rx="${radius}" fill="url(#${uid}-sheen)" />
+    <rect x="${inset}" y="${inset}" width="${boxSize}" height="${boxSize}" rx="${radius}" fill="url(#${uid}-glow)" />
     <rect x="${inset + 4}" y="${inset + 4}" width="${boxSize - 8}" height="${boxSize - 8}" rx="${radius - 4}" stroke="${meta.rimColor}" stroke-width="8" />
   </g>
 
   <g transform="translate(${inset}, ${inset}) scale(${scale})">
-    <!-- 柔和悬浮任务清单卡片底座 -->
-    <rect x="196" y="206" width="632" height="612" rx="132" fill="${meta.cardFill}" fill-opacity="${meta.cardOpacity}" />
-    <rect x="200" y="210" width="624" height="604" rx="128" stroke="${meta.rimColor}" stroke-width="6" />
+    <!-- 柔和上下文湖底座光环 -->
+    <rect x="196" y="196" width="632" height="632" rx="148" fill="${meta.cardFill}" fill-opacity="${meta.cardOpacity}" />
+    <rect x="200" y="200" width="624" height="624" rx="144" stroke="${meta.rimColor}" stroke-width="6" />
 
-    <!-- 上方核心完成圆徽 + 精雕对勾 -->
-    <circle cx="364" cy="402" r="98" fill="${meta.accentColor}" />
-    <path d="M320 404 L352 436 L414 370" stroke="${meta.checkStroke}" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" />
+    <!-- 细微思维脉络连接弧（象征双链与个人上下文湖） -->
+    <path d="M332 708 C 460 660, 564 364, 692 316" stroke="${meta.lineColor}" stroke-opacity="0.24" stroke-width="22" stroke-linecap="round" />
 
-    <!-- 右侧极简清单线条（代表焦点任务流） -->
-    <rect x="506" y="366" width="244" height="32" rx="16" fill="${meta.lineColor}" />
-    <rect x="506" y="422" width="166" height="24" rx="12" fill="${meta.lineColor}" fill-opacity="0.72" />
+    <!-- 主体几何 N 神经通路 -->
+    <path d="M332 708 L332 316 L692 708 L692 316" stroke="${meta.lineColor}" stroke-width="62" stroke-linecap="round" stroke-linejoin="round" />
 
-    <!-- 下方两条次级待办行 -->
-    <circle cx="326" cy="586" r="24" stroke="${meta.lineColor}" stroke-width="14" />
-    <rect x="386" y="572" width="356" height="28" rx="14" fill="${meta.lineColor}" fill-opacity="0.82" />
+    <!-- 三个基础记忆节点 -->
+    <circle cx="332" cy="708" r="56" fill="${meta.lineColor}" />
+    <circle cx="332" cy="316" r="64" fill="${meta.lineColor}" />
+    <circle cx="692" cy="708" r="56" fill="${meta.lineColor}" />
 
-    <circle cx="326" cy="696" r="24" stroke="${meta.lineColor}" stroke-width="14" stroke-opacity="0.72" />
-    <rect x="386" y="682" width="268" height="28" rx="14" fill="${meta.lineColor}" fill-opacity="0.55" />
+    <!-- 右上角 AI 灵感星芒主节点 -->
+    <circle cx="692" cy="316" r="106" fill="${meta.accentColor}" fill-opacity="0.22" />
+    <circle cx="692" cy="316" r="76" fill="${meta.accentColor}" />
+    <path d="M692 274 L703 305 L734 316 L703 327 L692 358 L681 327 L650 316 L681 305 Z" fill="${meta.checkStroke}" />
   </g>
 </svg>`;
 }

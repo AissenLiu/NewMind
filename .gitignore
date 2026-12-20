@@ -27,3 +27,9 @@ src-tauri/gen/
 # Pro 授权签名私钥（严禁入库！）
 .license-secrets/
 *.pem
+
+# WeKnora Lite 引擎构建缓存、运行时产物与本地数据目录
+.weknora-cache/
+.weknora-runtime/
+weknora-data/
+note-assets/

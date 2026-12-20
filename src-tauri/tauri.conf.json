@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "极简待办",
-  "version": "1.0.0",
-  "identifier": "com.jijian-daiban.app",
+  "productName": "NewMind",
+  "version": "2.0.0",
+  "identifier": "com.newmind.app",
   "build": {
     "frontendDist": "http://127.0.0.1:38749",
     "devUrl": "http://localhost:3000",

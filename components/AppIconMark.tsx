@@ -27,7 +27,7 @@ export default function AppIconMark({
     // eslint-disable-next-line @next/next/no-img-element
     <img
       src={getAppIconPublicSvgPath(iconId)}
-      alt={`Focusflow ${meta.name} 图标`}
+      alt={`NewMind ${meta.name} 图标`}
       width={size}
       height={size}
       draggable={false}

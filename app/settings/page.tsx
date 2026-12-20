@@ -10,6 +10,7 @@ import { APP_ICONS, type AppIconId } from '@/lib/appIcons';
 import type { LicenseStatus } from '@/lib/license';
 import CommandEditor from '@/components/CommandEditor';
 import BotEditor, { Bot } from '@/components/BotEditor';
+import KnowledgeEngineSettingsCard from '@/components/settings/KnowledgeEngineSettingsCard';
 
 const POPULAR_MODELS = [
   'gpt-4o',
@@ -109,7 +110,7 @@ export default function SettingsPage() {
 
   const mcpHttpSnippet = `{
   "mcpServers": {
-    "jijian-todo": {
+    "newmind": {
       "type": "http",
       "url": "${mcpUrl}"
     }
@@ -118,7 +119,7 @@ export default function SettingsPage() {
 
   const mcpStdioSnippet = `{
   "mcpServers": {
-    "jijian-todo": {
+    "newmind": {
       "command": "npx",
       "args": ["-y", "mcp-remote", "${mcpUrl}"]
     }
@@ -145,7 +146,7 @@ export default function SettingsPage() {
   const handleActivateLicense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!licenseInput.trim()) {
-      setLicenseMsg({ text: '请先输入 FFPRO- 开头的激活码', isError: true });
+      setLicenseMsg({ text: '请先输入 NMPRO- 开头的激活码', isError: true });
       return;
     }
     try {
@@ -160,7 +161,7 @@ export default function SettingsPage() {
       if (!res.ok) throw new Error(data?.error || '激活失败');
       setLicenseStatus(data as LicenseStatus);
       setLicenseInput('');
-      setLicenseMsg({ text: 'Focusflow Pro 激活成功！' });
+      setLicenseMsg({ text: 'NewMind Pro 激活成功！' });
     } catch (err) {
       setLicenseMsg({
         text: err instanceof Error ? err.message : '激活失败',
@@ -246,7 +247,7 @@ export default function SettingsPage() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-                  专业版授权（Focusflow Pro）
+                  专业版授权（NewMind Pro）
                 </h2>
                 <p className="text-[12px] text-gray-400 mt-0.5">
                   离线 Ed25519 签名验证，激活后解锁 Obsidian 风格知识库笔记全套能力
@@ -293,7 +294,7 @@ export default function SettingsPage() {
                   <input
                     value={licenseInput}
                     onChange={(e) => setLicenseInput(e.target.value)}
-                    placeholder="输入 FFPRO-... 离线激活码"
+                    placeholder="输入 NMPRO-... 离线激活码"
                     className="apple-input h-9 pl-9 pr-3 font-mono text-[12px]"
                   />
                 </div>
@@ -482,6 +483,9 @@ export default function SettingsPage() {
             )}
           </section>
 
+          {/* Knowledge Engine & Embedding Settings Section */}
+          <KnowledgeEngineSettingsCard />
+
           {/* Bot Settings Section */}
           <section id="bot-settings" className="apple-card p-6 space-y-5">
             <div className="flex items-center justify-between gap-3">
@@ -600,7 +604,7 @@ export default function SettingsPage() {
                 MCP 接入
               </h2>
               <p className="text-[12px] text-gray-400 mt-0.5 leading-relaxed">
-                内置 26 个工具，覆盖待办、备忘录、倒计时、番茄钟、任务统计、快捷指令与剪切板历史。粘贴配置至 Claude Code、Cursor、Cherry Studio 等客户端即可接入。
+                内置统一 MCP 服务，覆盖待办、笔记、本地知识库（WeKnora 混合检索、分段读原文及可写库沉淀/打标签，支持按库控制私密/只读/可写）、倒计时、番茄钟、统计、快捷指令与剪切板历史。粘贴配置至 Claude Code、Cursor 等客户端即可接入。
               </p>
             </div>
 

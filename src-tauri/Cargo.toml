@@ -1,7 +1,7 @@
 [package]
 name = "app"
-version = "0.1.0"
-description = "极简待办 桌面客户端"
+version = "2.0.0"
+description = "NewMind 本地 AI 第二大脑桌面客户端"
 authors = []
 license = ""
 repository = ""

@@ -14,5 +14,5 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo 正在启动极简待办...
-start "" "%~dp0极简待办.exe"
+echo 正在启动 NewMind...
+start "" "%~dp0NewMind.exe"

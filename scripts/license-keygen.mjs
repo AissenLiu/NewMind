@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 /**
- * Focusflow Pro 离线激活码签发工具（Ed25519）
+ * NewMind Pro 离线激活码签发工具（Ed25519）
  *
  * 用法：
  *   1. 初始化密钥对（仅首次执行，私钥保存在 .license-secrets/private.pem，严禁提交到 Git）：
  *      node scripts/license-keygen.mjs init
  *
  *   2. 签发一枚 Pro 激活码：
- *      node scripts/license-keygen.mjs issue --holder "买家昵称或邮箱" --order "WX2026121901"
+ *      node scripts/license-keygen.mjs issue --holder "买家昵称或邮箱" --order "WX2026122001"
  *
  *   3. 批量签发卡网专用卡密（每行 1 枚，输出至 .license-secrets/ 目录，直接导入卡网）：
- *      node scripts/license-keygen.mjs batch --count 200 --prefix WZYP --holder "Focusflow Pro 授权用户"
+ *      node scripts/license-keygen.mjs batch --count 200 --prefix WZYP --holder "NewMind Pro 授权用户"
  *
  *   4. 本地校验激活码：
- *      node scripts/license-keygen.mjs verify "FFPRO-..."
+ *      node scripts/license-keygen.mjs verify "NMPRO-..."
  */
 
 import crypto from 'node:crypto';
@@ -71,7 +71,7 @@ function signPayload(privateKeyPem, payload) {
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const signature = crypto.sign(null, Buffer.from(payloadB64, 'utf8'), privateKeyPem);
   const sigB64 = signature.toString('base64url');
-  return `FFPRO-${payloadB64}.${sigB64}`;
+  return `NMPRO-${payloadB64}.${sigB64}`;
 }
 
 function cmdIssue(args) {
@@ -100,7 +100,7 @@ function cmdIssue(args) {
   const privateKeyPem = fs.readFileSync(PRIVATE_KEY_PATH, 'utf8');
   const licenseKey = signPayload(privateKeyPem, payload);
 
-  console.log('\n🎉 Focusflow Pro 激活码签发成功：\n');
+  console.log('\n🎉 NewMind Pro 激活码签发成功：\n');
   console.log(licenseKey);
   console.log('\n授权信息：', JSON.stringify(payload, null, 2));
 }
@@ -116,11 +116,11 @@ function cmdBatch(args) {
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9_-]/g, '');
-  const holder = String(args.holder || 'Focusflow Pro 授权用户').trim();
+  const holder = String(args.holder || 'NewMind Pro 授权用户').trim();
   const issuedAt = new Date().toISOString().slice(0, 10);
   const dateCompact = issuedAt.replace(/-/g, '');
   const outName = String(
-    args.out || `focusflow-pro-keys-${dateCompact}-${count}.txt`
+    args.out || `newmind-pro-keys-${dateCompact}-${count}.txt`
   ).trim();
   const outPath = path.isAbsolute(outName) ? outName : path.join(SECRETS_DIR, outName);
 
@@ -144,7 +144,7 @@ function cmdBatch(args) {
     });
 
     // Self-verify every generated key immediately
-    const [payloadB64, sigB64] = key.slice('FFPRO-'.length).split('.');
+    const [payloadB64, sigB64] = key.slice('NMPRO-'.length).split('.');
     const ok = crypto.verify(
       null,
       Buffer.from(payloadB64, 'utf8'),
@@ -161,7 +161,7 @@ function cmdBatch(args) {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, `${keys.join('\n')}\n`, { mode: 0o600 });
 
-  console.log(`✅ 已批量签发并通过验签 ${keys.length} 枚 Focusflow Pro 离线激活码！`);
+  console.log(`✅ 已批量签发并通过验签 ${keys.length} 枚 NewMind Pro 离线激活码！`);
   console.log(`📄 导出路径（每行 1 枚，可直接导入卡网）：${outPath}`);
   console.log(`🔑 首条示例：${keys[0]}`);
   console.log(`🔑 末条示例：${keys[keys.length - 1]}`);
@@ -169,7 +169,7 @@ function cmdBatch(args) {
 
 function cmdVerify(rawKey) {
   if (!rawKey) {
-    console.error('❌ 请传入待校验的激活码：node scripts/license-keygen.mjs verify "FFPRO-..."');
+    console.error('❌ 请传入待校验的激活码：node scripts/license-keygen.mjs verify "NMPRO-..."');
     process.exit(1);
   }
   if (!fs.existsSync(PUBLIC_KEY_PATH)) {
@@ -178,12 +178,12 @@ function cmdVerify(rawKey) {
   }
 
   const trimmed = String(rawKey).trim();
-  if (!trimmed.startsWith('FFPRO-')) {
-    console.error('❌ 格式错误：激活码必须以 FFPRO- 开头');
+  if (!trimmed.startsWith('NMPRO-')) {
+    console.error('❌ 格式错误：激活码必须以 NMPRO- 开头');
     process.exit(1);
   }
 
-  const body = trimmed.slice('FFPRO-'.length);
+  const body = trimmed.slice('NMPRO-'.length);
   const [payloadB64, sigB64] = body.split('.');
   if (!payloadB64 || !sigB64) {
     console.error('❌ 格式错误：缺少载荷或签名段');
@@ -220,12 +220,12 @@ if (cmd === 'init') {
 } else if (cmd === 'verify') {
   cmdVerify(args._[1]);
 } else {
-  console.log(`Focusflow Pro 离线激活码工具
+  console.log(`NewMind Pro 离线激活码工具
 
 命令：
   node scripts/license-keygen.mjs init [--force]
   node scripts/license-keygen.mjs issue --holder "用户昵称/邮箱" [--order "订单号"]
-  node scripts/license-keygen.mjs batch --count 200 [--prefix WZYP] [--holder "Focusflow Pro 授权用户"] [--out 文件名.txt]
-  node scripts/license-keygen.mjs verify "FFPRO-..."
+  node scripts/license-keygen.mjs batch --count 200 [--prefix WZYP] [--holder "NewMind Pro 授权用户"] [--out 文件名.txt]
+  node scripts/license-keygen.mjs verify "NMPRO-..."
 `);
 }

@@ -17,6 +17,8 @@ import {
   KeyRound,
   Terminal,
   Brain,
+  Database,
+  Library,
   Server,
   PanelLeftClose,
   PanelLeftOpen,
@@ -50,6 +52,7 @@ const FOCUS_LINKS: NavLink[] = [
 
 const WORKSPACE_LINKS: NavLink[] = [
   { href: '/notes', label: '笔记', icon: NotebookText },
+  { href: '/knowledge', label: '知识库', icon: Library },
   { href: '/clipboard', label: '剪切板', icon: ClipboardList },
   { href: '/stats', label: '统计看板', icon: PieChart },
 ];
@@ -58,6 +61,7 @@ const SETTINGS_LINKS: NavLink[] = [
   { href: '/settings#license-settings', label: '专业版授权', icon: KeyRound },
   { href: '/settings#icon-settings', label: '桌面图标', icon: AppWindow },
   { href: '/settings#model-settings', label: '大模型设置', icon: Brain },
+  { href: '/settings#kb-settings', label: '知识库引擎', icon: Database },
   { href: '/settings#bot-settings', label: '机器人设置', icon: Bot },
   { href: '/settings#command-settings', label: '快捷指令', icon: Terminal },
   { href: '/settings#mcp-settings', label: 'MCP 接入', icon: Server },
@@ -105,7 +109,11 @@ export default function Sidebar() {
     const sync = () => setHash(window.location.hash);
     sync();
     window.addEventListener('hashchange', sync);
-    return () => window.removeEventListener('hashchange', sync);
+    window.addEventListener('popstate', sync);
+    return () => {
+      window.removeEventListener('hashchange', sync);
+      window.removeEventListener('popstate', sync);
+    };
   }, [pathname]);
 
   const backLink: NavLink = { href: '/', label: '返回我的任务', icon: ArrowLeft };
@@ -125,10 +133,19 @@ export default function Sidebar() {
       <Link
         key={link.href}
         href={link.href}
+        onClick={() => {
+          if (isSection && anchor) {
+            setHash(anchor);
+            const target = document.getElementById(anchor.slice(1));
+            if (target) {
+              target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          }
+        }}
         title={isCollapsed ? link.label : undefined}
         className={`flex items-center ${
           isCollapsed ? 'justify-center px-0' : 'px-2.5'
-        } py-[7px] rounded-[9px] text-[13px] transition-all ${
+        } py-[7px] rounded-[9px] text-[13px] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-400/50 ${
           isActive
             ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
             : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
@@ -187,7 +204,7 @@ export default function Sidebar() {
               className="group-hover:scale-[1.04] transition-transform"
             />
             <span className="text-[14px] font-semibold tracking-[-0.02em] text-gray-900 truncate">
-              Focusflow
+              NewMind
             </span>
           </Link>
         )}

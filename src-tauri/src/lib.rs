@@ -71,6 +71,13 @@ static SHOULD_QUIT: AtomicBool = AtomicBool::new(false);
 fn kill_server_process() {
     if let Ok(mut guard) = SERVER_PROCESS.lock() {
         if let Some(mut child) = guard.take() {
+            #[cfg(target_os = "windows")]
+            {
+                let pid = child.id().to_string();
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid, "/T", "/F"])
+                    .output();
+            }
             let _ = child.kill();
         }
     }
@@ -192,6 +199,32 @@ fn resolve_server_js(app: &AppHandle) -> std::path::PathBuf {
     candidates.remove(0)
 }
 
+/// 定位内嵌 WeKnora Lite 运行时目录（兼容 Windows 便携目录与 macOS .app Resources）
+#[cfg(not(debug_assertions))]
+fn resolve_weknora_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(ref dir) = exe_dir {
+        candidates.push(dir.join("weknora"));
+    }
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("weknora"));
+    }
+    if let Some(ref dir) = exe_dir {
+        candidates.push(dir.join("../Resources/weknora"));
+    }
+
+    for path in candidates {
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 /// 启动 Next.js Node.js 子进程
 /// Windows 下使用 CREATE_NO_WINDOW 标志隐藏控制台窗口
 #[cfg(not(debug_assertions))]
@@ -199,20 +232,25 @@ fn spawn_node_server(
     server_js: &std::path::Path,
     port: u16,
     db_path: &str,
+    weknora_dir: Option<&std::path::Path>,
 ) -> Option<std::process::Child> {
     let server_dir = server_js.parent().unwrap_or(std::path::Path::new("."));
 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("node.exe")
-            .arg(server_js)
+        let mut cmd = std::process::Command::new("node.exe");
+        cmd.arg(server_js)
             .env("PORT", port.to_string())
             .env("HOSTNAME", "127.0.0.1")
             .env("DATABASE_PATH", db_path)
+            .env("WEKNORA_PORT", "38750")
             .current_dir(server_dir)
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW：不弹出黑色控制台
-            .spawn()
+            .creation_flags(0x08000000); // CREATE_NO_WINDOW：不弹出黑色控制台
+        if let Some(wk_dir) = weknora_dir {
+            cmd.env("WEKNORA_RUNTIME_DIR", wk_dir);
+        }
+        cmd.spawn()
             .map_err(|e| eprintln!("启动 Node.js 失败: {}，请确认 node 已加入系统 PATH", e))
             .ok()
     }
@@ -234,8 +272,12 @@ fn spawn_node_server(
             .env("PORT", port.to_string())
             .env("HOSTNAME", "127.0.0.1")
             .env("DATABASE_PATH", db_path)
-            .current_dir(server_dir)
-            .spawn()
+            .env("WEKNORA_PORT", "38750")
+            .current_dir(server_dir);
+        if let Some(wk_dir) = weknora_dir {
+            cmd.env("WEKNORA_RUNTIME_DIR", wk_dir);
+        }
+        cmd.spawn()
             .map_err(|e| {
                 eprintln!(
                     "启动 Node.js ({}) 失败: {}，请确认已安装 Node.js 20.17+",
@@ -260,16 +302,19 @@ pub fn run() {
             // ── 生产模式：启动内嵌 Next.js 服务器 ─────────────────────────
             #[cfg(not(debug_assertions))]
             {
-                // 数据库存储路径（AppData\Roaming\极简待办\ on Windows）
+                // 数据库存储路径（AppData\Roaming\com.newmind.app\ on Windows）
                 let data_dir = app.path().app_data_dir()?;
                 std::fs::create_dir_all(&data_dir).ok();
                 let db_path = data_dir.join("database.sqlite");
                 let db_path_str = db_path.to_string_lossy().to_string();
 
-                // 定位内嵌 Next.js standalone server.js（兼容便携目录与 macOS .app Resources）
+                // 定位内嵌 Next.js standalone server.js 与 WeKnora Lite 运行时目录
                 let server_js = resolve_server_js(app.handle());
+                let weknora_dir = resolve_weknora_dir(app.handle());
 
-                if let Some(child) = spawn_node_server(&server_js, port, &db_path_str) {
+                if let Some(child) =
+                    spawn_node_server(&server_js, port, &db_path_str, weknora_dir.as_deref())
+                {
                     *SERVER_PROCESS.lock().unwrap() = Some(child);
                     // 等待服务器就绪，最多 15 秒
                     if !wait_for_server(port, 30) {
@@ -284,7 +329,7 @@ pub fn run() {
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
-                .tooltip("极简待办")
+                .tooltip("NewMind")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app_handle, event| match event.id.as_ref() {
@@ -335,7 +380,7 @@ pub fn run() {
                 .hidden_title(true);
 
             window_builder
-                .title("极简待办")
+                .title("NewMind")
                 .inner_size(1240.0, 840.0)
                 .min_inner_size(920.0, 600.0)
                 .center()

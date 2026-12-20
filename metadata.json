@@ -1,5 +1,5 @@
 {
-  "name": "极简待办 (Minimalist Todo)",
-  "description": "A minimalist todo application with task management, calendar view, and AI settings.",
+  "name": "NewMind",
+  "description": "Your local AI second brain and personal context lake — tasks, bi-directional notes, local WeKnora AI knowledge base, and MCP hub.",
   "requestFramePermissions": []
 }

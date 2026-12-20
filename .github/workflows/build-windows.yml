@@ -42,11 +42,22 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
-      # ── 3. 安装 Rust 工具链 ────────────────────────────────────────────
+      # ── 3. 安装 Rust 与 Go 工具链 ──────────────────────────────────────
       - name: 安装 Rust 稳定版
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+
+      - name: 安装 Go 1.26（构建 WeKnora Lite 引擎）
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: 缓存 WeKnora Lite 编译产物
+        uses: actions/cache@v4
+        with:
+          path: .weknora-runtime
+          key: weknora-v0.9.1-windows-x64-${{ hashFiles('scripts/build-weknora-lite.mjs') }}
 
       # ── 4. 缓存 Rust 编译产物（加速后续构建）──────────────────────────
       - name: 缓存 Cargo
@@ -58,12 +69,15 @@ jobs:
       - name: 安装 npm 依赖
         run: npm ci
 
-      # ── 6. 构建 Next.js standalone 资源 ────────────────────────────
+      # ── 6. 构建 Next.js standalone 资源与 WeKnora Lite 引擎 ────────────
       - name: 构建 Next.js standalone 资源
         run: npm run build:desktop-web
         env:
           # 如需内网 AI API，在 GitHub Secrets 中配置这些变量
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+      - name: 构建 WeKnora Lite 无头知识库引擎
+        run: npm run kb:build-engine
 
       # ── 7. 编译 Tauri（仅生成 exe，不打包 installer）────────────────
       - name: 构建 Tauri 可执行文件
@@ -75,25 +89,28 @@ jobs:
       - name: 打包成 zip
         shell: pwsh
         run: |
-          $OutputDir = "极简待办-windows"
+          $OutputDir = "NewMind-windows"
           New-Item -ItemType Directory -Force $OutputDir | Out-Null
           
           # 复制 Tauri exe
-          $ExePath = "src-tauri/target/release/极简待办.exe"
+          $ExePath = "src-tauri/target/release/NewMind.exe"
           if (-not (Test-Path $ExePath)) {
             # Cargo.toml name 字段决定实际 exe 名，尝试 app.exe
             $ExePath = "src-tauri/target/release/app.exe"
           }
-          Copy-Item $ExePath "$OutputDir/极简待办.exe"
+          Copy-Item $ExePath "$OutputDir/NewMind.exe"
           
-          # 复制 Next.js standalone 作为 server 子目录
+          # 复制 Next.js standalone 作为 server 子目录，并复制 WeKnora Lite 引擎
           Copy-Item -Recurse -Force .next/standalone "$OutputDir/server"
+          if (Test-Path ".weknora-runtime") {
+            Copy-Item -Recurse -Force .weknora-runtime "$OutputDir/weknora"
+          }
           
           # 复制启动脚本
           Copy-Item 启动.bat $OutputDir/
           
           # 生成 zip
-          Compress-Archive -Path $OutputDir -DestinationPath 极简待办-windows.zip -Force
+          Compress-Archive -Path $OutputDir -DestinationPath NewMind-windows-x64.zip -Force
           
           echo "打包完成，文件列表："
           Get-ChildItem $OutputDir -Recurse | Select-Object FullName
@@ -102,8 +119,8 @@ jobs:
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: 极简待办-windows-${{ inputs.tag }}
-          path: 极简待办-windows.zip
+          name: NewMind-windows-${{ inputs.tag }}
+          path: NewMind-windows-x64.zip
           retention-days: 30
 
       # ── 10. 根据手动输入的 Tag 创建 Release ─────────────────────────
@@ -112,11 +129,11 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ inputs.tag }}
-          files: 极简待办-windows.zip
-          name: "极简待办 ${{ inputs.tag }}"
+          files: NewMind-windows-x64.zip
+          name: "NewMind ${{ inputs.tag }}"
           body: |
             ## 使用方法
-            1. 下载并解压 `极简待办-windows.zip`
+            1. 下载并解压 `NewMind-windows-x64.zip`
             2. 确认电脑已安装 Node.js 20.17 或更高版本
             3. 双击 `启动.bat` 即可运行
 
@@ -139,9 +156,9 @@ jobs:
           fi
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 
-          aws s3 cp "极简待办-windows.zip" "s3://${R2_BUCKET}/latest/Focusflow-windows-x64.zip" \
+          aws s3 cp "NewMind-windows-x64.zip" "s3://${R2_BUCKET}/latest/NewMind-windows-x64.zip" \
             --endpoint-url "$ENDPOINT" \
             --content-type "application/zip" \
-            --content-disposition 'attachment; filename="Focusflow-windows-x64.zip"' \
+            --content-disposition 'attachment; filename="NewMind-windows-x64.zip"' \
             --cache-control "public, max-age=300"
-          echo "✅ Uploaded Windows x64 -> latest/Focusflow-windows-x64.zip"
+          echo "✅ Uploaded Windows x64 -> latest/NewMind-windows-x64.zip"

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { getDb } from '@/lib/db';
 
 /**
- * Focusflow Pro 离线激活码验签公钥（Ed25519 SPKI PEM）。
+ * NewMind Pro 离线激活码验签公钥（Ed25519 SPKI PEM）。
  * 对应私钥仅保存在开发者本地 `.license-secrets/private.pem`（严禁提交至代码库）。
  */
 export const LICENSE_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
@@ -32,7 +32,9 @@ export type LicenseStatus = {
 };
 
 function getPublicKeyPem(): string {
-  const envKey = process.env.FOCUSFLOW_LICENSE_PUBLIC_KEY?.trim();
+  const envKey =
+    process.env.NEWMIND_LICENSE_PUBLIC_KEY?.trim() ||
+    process.env.FOCUSFLOW_LICENSE_PUBLIC_KEY?.trim();
   if (envKey) return envKey.replace(/\\n/g, '\n');
   return LICENSE_PUBLIC_KEY_PEM;
 }
@@ -49,11 +51,11 @@ export function verifyLicenseKey(rawKey: unknown): LicenseVerifyResult {
   }
 
   const trimmed = rawKey.trim().replace(/\s+/g, '');
-  if (!trimmed.startsWith('FFPRO-')) {
-    return { valid: false, error: '激活码格式不正确（应以 FFPRO- 开头）' };
+  if (!trimmed.startsWith('NMPRO-')) {
+    return { valid: false, error: '激活码格式不正确（应以 NMPRO- 开头）' };
   }
 
-  const body = trimmed.slice('FFPRO-'.length);
+  const body = trimmed.slice('NMPRO-'.length);
   const parts = body.split('.');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     return { valid: false, error: '激活码结构不完整，请确认复制完整' };

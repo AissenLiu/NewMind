@@ -23,6 +23,10 @@ export function getNoteAssetsDir(): string {
   return path.join(path.dirname(getDbPath()), 'note-assets');
 }
 
+export function getWeKnoraDataDir(): string {
+  return path.join(path.dirname(getDbPath()), 'weknora-data');
+}
+
 async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statement>) {
   await currentDb.exec(`
     CREATE TABLE IF NOT EXISTS commands (
@@ -188,7 +192,68 @@ async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statem
       tag TEXT NOT NULL,
       PRIMARY KEY (note_id, tag)
     );
+
+    CREATE TABLE IF NOT EXISTS kb_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      engine_mode TEXT NOT NULL DEFAULT 'embedded',
+      external_base_url TEXT NOT NULL DEFAULT '',
+      external_api_key TEXT NOT NULL DEFAULT '',
+      embedding_source TEXT NOT NULL DEFAULT 'remote',
+      embedding_api_base TEXT NOT NULL DEFAULT '',
+      embedding_api_key TEXT NOT NULL DEFAULT '',
+      embedding_model TEXT NOT NULL DEFAULT '',
+      embedding_dimensions INTEGER NOT NULL DEFAULT 1536,
+      rerank_enabled BOOLEAN NOT NULL DEFAULT 0,
+      rerank_source TEXT NOT NULL DEFAULT 'remote',
+      rerank_api_base TEXT NOT NULL DEFAULT '',
+      rerank_api_key TEXT NOT NULL DEFAULT '',
+      rerank_model TEXT NOT NULL DEFAULT '',
+      vlm_enabled BOOLEAN NOT NULL DEFAULT 0,
+      vlm_api_base TEXT NOT NULL DEFAULT '',
+      vlm_api_key TEXT NOT NULL DEFAULT '',
+      vlm_model TEXT NOT NULL DEFAULT '',
+      cloud_parser_provider TEXT NOT NULL DEFAULT 'none',
+      cloud_parser_api_key TEXT NOT NULL DEFAULT '',
+      ollama_base_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:11434',
+      notes_kb_id TEXT NOT NULL DEFAULT '',
+      notes_auto_sync BOOLEAN NOT NULL DEFAULT 0,
+      weknora_embedding_model_id TEXT NOT NULL DEFAULT '',
+      weknora_chat_model_id TEXT NOT NULL DEFAULT '',
+      weknora_rerank_model_id TEXT NOT NULL DEFAULT '',
+      weknora_vlm_model_id TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS kb_permissions (
+      kb_id TEXT PRIMARY KEY,
+      mcp_access TEXT NOT NULL DEFAULT 'readonly',
+      is_notes_kb BOOLEAN NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS kb_document_meta (
+      knowledge_id TEXT PRIMARY KEY,
+      kb_id TEXT NOT NULL,
+      source_origin TEXT NOT NULL DEFAULT 'ui',
+      note_id TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS kb_note_sync (
+      note_id TEXT PRIMARY KEY,
+      kb_id TEXT NOT NULL,
+      weknora_knowledge_id TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      note_title TEXT NOT NULL DEFAULT '',
+      synced_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
+
+  await currentDb.run(`INSERT OR IGNORE INTO kb_settings (id) VALUES (1)`);
+
+  try {
+    await currentDb.run(`ALTER TABLE kb_permissions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`);
+  } catch {}
 
   await currentDb.run(`
     INSERT OR IGNORE INTO pomodoro_settings (

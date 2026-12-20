@@ -22,6 +22,7 @@ import {
   type NoteTagCount,
 } from '@/lib/notes';
 import { formatTaskGroupDate, parseTaskGroupDate } from '@/lib/taskDates';
+import { scheduleAutoNoteSync } from '@/lib/weknora/note-sync';
 
 type FolderRow = {
   id: string;
@@ -583,6 +584,7 @@ export async function createNote(input: {
 
   await syncNoteIndexes(id, content);
   await resolveIncomingLinksForTitle(id, title);
+  scheduleAutoNoteSync(id);
 
   const created = await getNote(id);
   return created!;
@@ -641,6 +643,7 @@ export async function updateNote(
     await resolveIncomingLinksForTitle(id, title);
   }
 
+  scheduleAutoNoteSync(id);
   return getNote(id);
 }
 
@@ -650,7 +653,11 @@ export async function deleteNote(id: string): Promise<boolean> {
   await db.run('DELETE FROM note_links WHERE source_id = ?', [id]);
   await db.run('UPDATE note_links SET target_id = NULL WHERE target_id = ?', [id]);
   const res = await db.run('DELETE FROM notes WHERE id = ?', [id]);
-  return (res.changes ?? 0) > 0;
+  if ((res.changes ?? 0) > 0) {
+    scheduleAutoNoteSync(id);
+    return true;
+  }
+  return false;
 }
 
 // ==================== Tags ====================

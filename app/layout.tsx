@@ -23,8 +23,8 @@ const themeInitScript = `
 `;
 
 export const metadata: Metadata = {
-  title: '极简待办 (Focusflow)',
-  description: '面向桌面端常驻的个人效率工作台，集待办、番茄钟、小组件、笔记、剪切板与统计看板于一体。',
+  title: 'NewMind — 本地 AI 第二大脑与个人上下文工作台',
+  description: '你的本地第二大脑，也是 AI 的个人上下文湖：集待办执行、番茄钟、小组件、双链笔记、本地 AI 知识库与 MCP 协议于一体。',
   icons: {
     icon: '/icons/app-icon-graphite.svg',
   },

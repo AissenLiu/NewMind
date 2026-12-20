@@ -40,13 +40,13 @@ jobs:
 
           case "${{ inputs.arch }}" in
             arm64)
-              MATRIX='{"include":[{"arch":"arm64","runner":"macos-15","target":"aarch64-apple-darwin","dmg_name":"极简待办-macos-arm64.dmg"}]}'
+              MATRIX='{"include":[{"arch":"arm64","runner":"macos-15","target":"aarch64-apple-darwin","dmg_name":"NewMind-macos-arm64.dmg"}]}'
               ;;
             x64)
-              MATRIX='{"include":[{"arch":"x64","runner":"macos-15-intel","target":"x86_64-apple-darwin","dmg_name":"极简待办-macos-x64.dmg"}]}'
+              MATRIX='{"include":[{"arch":"x64","runner":"macos-15-intel","target":"x86_64-apple-darwin","dmg_name":"NewMind-macos-x64.dmg"}]}'
               ;;
             *)
-              MATRIX='{"include":[{"arch":"arm64","runner":"macos-15","target":"aarch64-apple-darwin","dmg_name":"极简待办-macos-arm64.dmg"},{"arch":"x64","runner":"macos-15-intel","target":"x86_64-apple-darwin","dmg_name":"极简待办-macos-x64.dmg"}]}'
+              MATRIX='{"include":[{"arch":"arm64","runner":"macos-15","target":"aarch64-apple-darwin","dmg_name":"NewMind-macos-arm64.dmg"},{"arch":"x64","runner":"macos-15-intel","target":"x86_64-apple-darwin","dmg_name":"NewMind-macos-x64.dmg"}]}'
               ;;
           esac
 
@@ -78,6 +78,17 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: 安装 Go 1.26（构建 WeKnora Lite 引擎）
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: 缓存 WeKnora Lite 编译产物
+        uses: actions/cache@v4
+        with:
+          path: .weknora-runtime
+          key: weknora-v0.9.1-macos-${{ matrix.arch }}-${{ hashFiles('scripts/build-weknora-lite.mjs') }}
+
       - name: 缓存 Cargo
         uses: swatinem/rust-cache@v2
         with:
@@ -91,6 +102,9 @@ jobs:
         run: npm run build:desktop-web
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+      - name: 构建 WeKnora Lite 无头知识库引擎
+        run: npm run kb:build-engine
 
       - name: 构建 Tauri macOS .app 包
         run: npx tauri build --bundles app --target ${{ matrix.target }} --config '{"build":{"beforeBuildCommand":""}}'
@@ -109,11 +123,14 @@ jobs:
             exit 1
           fi
 
-          # 将 Next.js standalone 放入 .app/Contents/Resources/server
+          # 将 Next.js standalone 与 WeKnora Lite 放入 .app/Contents/Resources/
           RESOURCES_DIR="$APP_PATH/Contents/Resources"
           mkdir -p "$RESOURCES_DIR"
-          rm -rf "$RESOURCES_DIR/server"
+          rm -rf "$RESOURCES_DIR/server" "$RESOURCES_DIR/weknora"
           cp -R .next/standalone "$RESOURCES_DIR/server"
+          if [ -d ".weknora-runtime" ]; then
+            cp -R .weknora-runtime "$RESOURCES_DIR/weknora"
+          fi
 
           # 修改 .app 内容后重新执行 ad-hoc 签名，避免 Apple Silicon 校验失败
           codesign --force --deep --sign - "$APP_PATH"
@@ -127,7 +144,7 @@ jobs:
           ln -s /Applications "$STAGING_DIR/Applications"
 
           hdiutil create \
-            -volname "极简待办" \
+            -volname "NewMind" \
             -srcfolder "$STAGING_DIR" \
             -ov \
             -format UDZO \
@@ -138,7 +155,7 @@ jobs:
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: 极简待办-macos-${{ matrix.arch }}-${{ inputs.tag }}
+          name: NewMind-macos-${{ matrix.arch }}-${{ inputs.tag }}
           path: ${{ matrix.dmg_name }}
           retention-days: 30
 
@@ -150,7 +167,7 @@ jobs:
       - name: 下载 macOS 构建产物
         uses: actions/download-artifact@v4
         with:
-          pattern: 极简待办-macos-*
+          pattern: NewMind-macos-*
           merge-multiple: true
           path: dist
 
@@ -160,18 +177,18 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ inputs.tag }}
           files: dist/*.dmg
-          name: "极简待办 ${{ inputs.tag }}"
+          name: "NewMind ${{ inputs.tag }}"
           body: |
             ## macOS 安装说明
-            - **Apple Silicon（M1/M2/M3/M4）**：下载 `极简待办-macos-arm64.dmg`
-            - **Intel Mac**：下载 `极简待办-macos-x64.dmg`
+            - **Apple Silicon（M1/M2/M3/M4）**：下载 `NewMind-macos-arm64.dmg`
+            - **Intel Mac**：下载 `NewMind-macos-x64.dmg`
 
             ### 使用步骤
             1. 确认本机已安装 `Node.js 20.17` 或更高版本
-            2. 双击 `.dmg` 并将 `极简待办.app` 拖入 `Applications` 文件夹
+            2. 双击 `.dmg` 并将 `NewMind.app` 拖入 `Applications` 文件夹
             3. 首次打开若提示「已损坏」或「无法验证开发者」（未经过 Apple 公证），可在终端执行一次：
                ```bash
-               xattr -cr /Applications/极简待办.app
+               xattr -cr /Applications/NewMind.app
                ```
                然后重新打开即可
 
@@ -193,20 +210,20 @@ jobs:
           fi
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 
-          if [ -f "dist/极简待办-macos-arm64.dmg" ]; then
-            aws s3 cp "dist/极简待办-macos-arm64.dmg" "s3://${R2_BUCKET}/latest/Focusflow-macos-arm64.dmg" \
+          if [ -f "dist/NewMind-macos-arm64.dmg" ]; then
+            aws s3 cp "dist/NewMind-macos-arm64.dmg" "s3://${R2_BUCKET}/latest/NewMind-macos-arm64.dmg" \
               --endpoint-url "$ENDPOINT" \
               --content-type "application/x-apple-diskimage" \
-              --content-disposition 'attachment; filename="Focusflow-macos-arm64.dmg"' \
+              --content-disposition 'attachment; filename="NewMind-macos-arm64.dmg"' \
               --cache-control "public, max-age=300"
-            echo "✅ Uploaded macOS arm64 -> latest/Focusflow-macos-arm64.dmg"
+            echo "✅ Uploaded macOS arm64 -> latest/NewMind-macos-arm64.dmg"
           fi
 
-          if [ -f "dist/极简待办-macos-x64.dmg" ]; then
-            aws s3 cp "dist/极简待办-macos-x64.dmg" "s3://${R2_BUCKET}/latest/Focusflow-macos-x64.dmg" \
+          if [ -f "dist/NewMind-macos-x64.dmg" ]; then
+            aws s3 cp "dist/NewMind-macos-x64.dmg" "s3://${R2_BUCKET}/latest/NewMind-macos-x64.dmg" \
               --endpoint-url "$ENDPOINT" \
               --content-type "application/x-apple-diskimage" \
-              --content-disposition 'attachment; filename="Focusflow-macos-x64.dmg"' \
+              --content-disposition 'attachment; filename="NewMind-macos-x64.dmg"' \
               --cache-control "public, max-age=300"
-            echo "✅ Uploaded macOS x64 -> latest/Focusflow-macos-x64.dmg"
+            echo "✅ Uploaded macOS x64 -> latest/NewMind-macos-x64.dmg"
           fi

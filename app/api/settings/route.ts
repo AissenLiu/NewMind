@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { DEFAULT_APP_ICON, normalizeAppIconId } from '@/lib/appIcons';
+import { getEngineStatus } from '@/lib/weknora/runtime';
+import { syncModelsToWeKnora } from '@/lib/weknora/service';
 
 export async function GET() {
   try {
@@ -55,6 +57,16 @@ export async function POST(req: NextRequest) {
          app_icon = excluded.app_icon`,
       [nextApiBase, nextApiKey, nextModel, nextAppIcon]
     );
+
+    // 若 WeKnora 引擎正在运行，后台异步同步最新 Chat 模型配置
+    void (async () => {
+      try {
+        const status = await getEngineStatus();
+        if (status.healthy) {
+          await syncModelsToWeKnora();
+        }
+      } catch {}
+    })();
 
     return NextResponse.json({
       success: true,

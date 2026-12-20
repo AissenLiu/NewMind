@@ -39,17 +39,29 @@ const PRO_HIGHLIGHTS = [
   {
     icon: CalendarDays,
     title: '今日日记与当日待办联动',
-    desc: '一键生成当日日记并实时同步 Focusflow 待办与 AI 笔记助手',
+    desc: '一键生成当日日记并实时同步 NewMind 待办与 AI 笔记助手',
   },
 ];
 
+export type ProHighlightItem = {
+  icon: typeof FolderTree;
+  title: string;
+  desc: string;
+};
+
 type ProLicenseGateProps = {
-  existingNoteCount: number;
+  existingNoteCount?: number;
+  title?: string;
+  description?: string;
+  highlights?: ProHighlightItem[];
   onActivated: (status: LicenseStatus) => void;
 };
 
 export default function ProLicenseGate({
-  existingNoteCount,
+  existingNoteCount = 0,
+  title = '激活 Obsidian 风格笔记与本地知识库',
+  description = '一次买断、离线签名验证，无需登录云端账号。激活后同步解锁双链笔记与 WeKnora 本地知识库（含 MCP 外部 Agent 读写）。',
+  highlights = PRO_HIGHLIGHTS,
   onActivated,
 }: ProLicenseGateProps) {
   const [licenseKey, setLicenseKey] = useState('');
@@ -60,7 +72,7 @@ export default function ProLicenseGate({
     e.preventDefault();
     const cleaned = licenseKey.trim();
     if (!cleaned) {
-      setError('请先粘贴您的 Focusflow Pro 激活码');
+      setError('请先粘贴您的 NewMind Pro 激活码');
       return;
     }
     try {
@@ -90,13 +102,13 @@ export default function ProLicenseGate({
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
               <Sparkles className="h-3 w-3" />
-              Focusflow Pro 专属模块
+              NewMind Pro 专属模块
             </span>
             <h1 className="mt-2.5 text-[22px] font-bold tracking-[-0.02em] text-gray-900">
-              激活 Obsidian 风格知识库笔记
+              {title}
             </h1>
             <p className="mt-1.5 max-w-xl text-[13px] leading-6 text-gray-500">
-              一次买断、离线签名验证，无需登录云端账号。您的待办、番茄钟、小组件与剪切板仍永久免费可用。
+              {description}
             </p>
           </div>
           <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-4 py-2.5 text-right">
@@ -109,7 +121,7 @@ export default function ProLicenseGate({
         </div>
 
         <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {PRO_HIGHLIGHTS.map((item) => {
+          {highlights.map((item) => {
             const Icon = item.icon;
             return (
               <div
@@ -130,7 +142,7 @@ export default function ProLicenseGate({
 
         <form onSubmit={handleActivate} className="mt-6 space-y-3">
           <label className="block text-[12px] font-medium text-gray-700">
-            输入您的 Focusflow Pro 激活码（以 <code className="rounded bg-[var(--surface-subtle)] px-1 font-mono">FFPRO-</code> 开头）
+            输入您的 NewMind Pro 激活码（以 <code className="rounded bg-[var(--surface-subtle)] px-1 font-mono">NMPRO-</code> 开头）
           </label>
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
@@ -141,7 +153,7 @@ export default function ProLicenseGate({
                   setLicenseKey(e.target.value);
                   if (error) setError('');
                 }}
-                placeholder="粘贴 FFPRO-... 激活码"
+                placeholder="粘贴 NMPRO-... 激活码"
                 className="apple-input h-10 pl-9 pr-3 font-mono text-[12.5px]"
               />
             </div>
