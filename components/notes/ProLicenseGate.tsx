@@ -169,12 +169,12 @@ export default function ProLicenseGate({
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4 text-[12px] text-gray-500">
           <div className="flex flex-wrap items-center gap-3">
             <a
-              href="https://github.com/AissenLiu/EasyTodo"
+              href="https://wzyp.cn/item/h45d2l"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 font-medium text-gray-700 hover:text-gray-900"
+              className="inline-flex items-center gap-1 font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
             >
-              了解官网与获取激活码
+              前往发卡网购买激活码（自动秒发）
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
