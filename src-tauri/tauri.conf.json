@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Focusflow Pro",
+  "productName": "极简待办",
   "version": "1.0.0",
-  "identifier": "com.focusflow.pro",
+  "identifier": "com.jijian-daiban.app",
   "build": {
     "frontendDist": "http://127.0.0.1:38749",
     "devUrl": "http://localhost:3000",
