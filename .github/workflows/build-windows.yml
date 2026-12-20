@@ -138,15 +138,10 @@ jobs:
             exit 0
           fi
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
-          TAG="${{ inputs.tag }}"
 
-          aws s3 cp "极简待办-windows.zip" "s3://${R2_BUCKET}/releases/${TAG}/Focusflow-windows-x64.zip" \
-            --endpoint-url "$ENDPOINT" \
-            --content-type "application/zip" \
-            --content-disposition 'attachment; filename="Focusflow-windows-x64.zip"'
           aws s3 cp "极简待办-windows.zip" "s3://${R2_BUCKET}/latest/Focusflow-windows-x64.zip" \
             --endpoint-url "$ENDPOINT" \
             --content-type "application/zip" \
             --content-disposition 'attachment; filename="Focusflow-windows-x64.zip"' \
             --cache-control "public, max-age=300"
-          echo "✅ Uploaded Windows x64 -> releases/${TAG}/ & latest/"
+          echo "✅ Uploaded Windows x64 -> latest/Focusflow-windows-x64.zip"
