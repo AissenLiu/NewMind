@@ -241,11 +241,11 @@ export default function KnowledgeEngineSettingsCard() {
       if (!res.ok) throw new Error(data.error || '引擎操作失败');
       if (data.status) setStatus(data.status);
       if (action === 'sync_models') {
-        setSavedMsg('已将当前模型配置同步至 WeKnora 引擎');
+        setSavedMsg('已将当前模型配置同步至知识库引擎');
       } else if (action === 'stop') {
-        setSavedMsg('本地 WeKnora Lite 引擎已停止（下次访问知识库或 MCP 时自动按需拉起）');
+        setSavedMsg('本地知识库引擎已停止（下次访问知识库或 MCP 时自动按需拉起）');
       } else {
-        setSavedMsg('WeKnora 引擎已就绪');
+        setSavedMsg('知识库引擎已就绪');
       }
       setTimeout(() => setSavedMsg(null), 3500);
     } catch (err) {
@@ -268,7 +268,7 @@ export default function KnowledgeEngineSettingsCard() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-            知识库引擎（WeKnora）与向量模型
+            知识库引擎与向量模型
           </h2>
           <p className="text-[12px] text-gray-400 mt-0.5 leading-relaxed">
             对话模型自动复用上方「大模型设置」；知识库混合检索（含 MCP 外部 Agent 检索）需配置向量模型（Embedding）。
@@ -310,7 +310,7 @@ export default function KnowledgeEngineSettingsCard() {
                   : 'text-gray-500 hover:text-gray-900'
               }`}
             >
-              内嵌 WeKnora Lite（推荐）
+              内置本地引擎（推荐）
             </button>
             <button
               type="button"
@@ -380,7 +380,7 @@ export default function KnowledgeEngineSettingsCard() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11.5px] font-medium text-gray-500 mb-1">
-                外部 WeKnora 服务地址
+                外部知识库服务地址
               </label>
               <input
                 type="text"
@@ -392,13 +392,13 @@ export default function KnowledgeEngineSettingsCard() {
             </div>
             <div>
               <label className="block text-[11.5px] font-medium text-gray-500 mb-1">
-                WeKnora API Key（X-API-Key）
+                外部服务 API Key（X-API-Key）
               </label>
               <input
                 type="password"
                 value={settings.externalApiKey}
                 onChange={(e) => setSettings({ ...settings, externalApiKey: e.target.value })}
-                placeholder="sk-... 或 WeKnora 空间 Key"
+                placeholder="sk-... 或外部服务 API Key"
                 className="apple-input h-9 text-[12.5px]"
               />
             </div>

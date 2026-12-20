@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
       try {
         await syncModelsToWeKnora();
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '模型同步到 WeKnora 失败';
+        const msg = err instanceof Error ? err.message : '模型同步到知识库引擎失败';
         // 若旧进程尚未加载最新 SSRF 白名单，自动重启一次并重试同步
         if (updated.engineMode === 'embedded' && msg.includes('SSRF')) {
           try {
@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
             modelSyncWarning = null;
           } catch (retryErr) {
             modelSyncWarning =
-              retryErr instanceof Error ? retryErr.message : '模型同步到 WeKnora 失败';
+              retryErr instanceof Error ? retryErr.message : '模型同步到知识库引擎失败';
           }
         } else {
           modelSyncWarning = msg;

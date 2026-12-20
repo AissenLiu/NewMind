@@ -122,7 +122,7 @@ export function registerKnowledgeTools(server: McpServer) {
     {
       title: '混合检索知识库',
       description:
-        '在本地 WeKnora 知识库中执行 BM25 关键词 + 稠密向量混合检索（开启时自动重排），返回最相关的原文片段、相关度分数与来源文档信息。未指定 kb_ids 时自动搜索全部非私密知识库。',
+        '在本地知识库中执行 BM25 关键词 + 稠密向量混合检索（开启时自动重排），返回最相关的原文片段、相关度分数与来源文档信息。未指定 kb_ids 时自动搜索全部非私密知识库。',
       inputSchema: z.object({
         query: z.string().min(1).describe('检索问题或关键词'),
         kb_ids: z
@@ -502,7 +502,7 @@ export function registerKnowledgeTools(server: McpServer) {
     {
       title: '列出知识库自动 Wiki 词条',
       description:
-        '列出指定知识库由 WeKnora 自动归纳整理的 Wiki 词条目录、类型（concept/entity/summary/synthesis 等）与一句话摘要。',
+        '列出指定知识库自动归纳整理的 Wiki 词条目录、类型（concept/entity/summary/synthesis 等）与一句话摘要。',
       inputSchema: z.object({
         kb_id: z.string().min(1).describe('目标知识库 ID'),
         query: z.string().optional().describe('可选：按标题或内容关键词过滤'),

@@ -125,7 +125,7 @@ export async function POST(
     if (kbSettings.engineMode === 'external') {
       if (action === 'reveal') {
         return NextResponse.json(
-          { error: '当前连接的是外部 WeKnora 服务，源文件不在本机目录中' },
+          { error: '当前连接的是外部知识库服务，源文件不在本机目录中' },
           { status: 400 }
         );
       }

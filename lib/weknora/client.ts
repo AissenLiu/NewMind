@@ -44,7 +44,7 @@ export class WeKnoraApiError extends Error {
 async function readErrorMessage(res: Response): Promise<{ message: string; code?: string }> {
   const raw = await res.text().catch(() => '');
   if (!raw) {
-    return { message: `WeKnora 请求失败 (${res.status})` };
+    return { message: `知识库引擎请求失败 (${res.status})` };
   }
   try {
     const parsed = JSON.parse(raw) as {
@@ -62,7 +62,7 @@ async function readErrorMessage(res: Response): Promise<{ message: string; code?
       return { message: parsed.message, code: parsed.code };
     }
   } catch {}
-  return { message: `WeKnora 请求失败 (${res.status}): ${raw.slice(0, 200)}` };
+  return { message: `知识库引擎请求失败 (${res.status}): ${raw.slice(0, 200)}` };
 }
 
 async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Promise<string> {
@@ -150,7 +150,7 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
 
   if (!registerRes.ok) {
     const err = await readErrorMessage(registerRes);
-    throw new WeKnoraApiError(`初始化 WeKnora 本地账户失败: ${err.message}`, registerRes.status, err.code);
+    throw new WeKnoraApiError(`初始化本地知识库账户失败: ${err.message}`, registerRes.status, err.code);
   }
 
   const regData = (await registerRes.json()) as {
@@ -172,7 +172,7 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
     });
     if (!retryLogin.ok) {
       const err = await readErrorMessage(retryLogin);
-      throw new WeKnoraApiError(`WeKnora 本地账户登录失败: ${err.message}`, retryLogin.status, err.code);
+      throw new WeKnoraApiError(`本地知识库账户登录失败: ${err.message}`, retryLogin.status, err.code);
     }
     const retryData = (await retryLogin.json()) as {
       token?: string;
@@ -184,7 +184,7 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
   }
 
   if (!token) {
-    throw new WeKnoraApiError('WeKnora 未返回有效访问令牌', 500);
+    throw new WeKnoraApiError('知识库引擎未返回有效访问令牌', 500);
   }
 
   globalForAuth.__focusflowWeKnoraAuth = {

@@ -604,7 +604,7 @@ export default function SettingsPage() {
                 MCP 接入
               </h2>
               <p className="text-[12px] text-gray-400 mt-0.5 leading-relaxed">
-                内置统一 MCP 服务，覆盖待办、笔记、本地知识库（WeKnora 混合检索、分段读原文及可写库沉淀/打标签，支持按库控制私密/只读/可写）、倒计时、番茄钟、统计、快捷指令与剪切板历史。粘贴配置至 Claude Code、Cursor 等客户端即可接入。
+                内置统一 MCP 服务，覆盖待办、笔记、本地知识库（混合检索、分段读原文及可写库沉淀/打标签，支持按库控制私密/只读/可写）、倒计时、番茄钟、统计、快捷指令与剪切板历史。粘贴配置至 Claude Code、Cursor 等客户端即可接入。
               </p>
             </div>
 

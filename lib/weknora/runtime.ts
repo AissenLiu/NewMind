@@ -340,13 +340,13 @@ export async function ensureEngineRunning(): Promise<{
 
   if (kbSettings.engineMode === 'external') {
     if (!kbSettings.externalBaseUrl) {
-      throw new Error('外部 WeKnora 服务地址未配置，请先在「设置 → 大模型与知识库设置」中填写');
+      throw new Error('外部知识库服务地址未配置，请先在「设置 → 大模型与知识库设置」中填写');
     }
     const ok = await checkHealth(kbSettings.externalBaseUrl, 3000);
     if (!ok) {
       state.healthCache = null;
       throw new Error(
-        `无法连接到外部 WeKnora 服务 (${kbSettings.externalBaseUrl})，请确认服务已启动且地址可访问`
+        `无法连接到外部知识库服务 (${kbSettings.externalBaseUrl})，请确认服务已启动且地址可访问`
       );
     }
     state.healthCache = {
@@ -393,7 +393,7 @@ export async function ensureEngineRunning(): Promise<{
   const runtimeDir = resolveWeKnoraRuntimeDir();
   if (!runtimeDir) {
     const errMsg =
-      '未找到内置 WeKnora Lite 引擎二进制文件。本地开发请先执行 `npm run kb:build-engine` 编译引擎，或在设置中切换为连接外部 WeKnora 服务。';
+      '未找到内置知识库引擎二进制文件。本地开发请先执行 `npm run kb:build-engine` 编译引擎，或在设置中切换为连接外部知识库服务。';
     state.lastError = errMsg;
     throw new Error(errMsg);
   }
@@ -467,11 +467,11 @@ export async function ensureEngineRunning(): Promise<{
         if (state.child === child) {
           state.child = null;
         }
-        exitedEarly = `WeKnora Lite 进程已退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
+        exitedEarly = `本地知识库引擎进程已退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
       });
 
       child.once('error', (err) => {
-        exitedEarly = `启动 WeKnora Lite 进程失败: ${err.message}`;
+        exitedEarly = `启动本地知识库引擎进程失败: ${err.message}`;
       });
 
       const deadline = Date.now() + 25000;
@@ -500,7 +500,7 @@ export async function ensureEngineRunning(): Promise<{
       }
 
       const tail = state.recentLogs.slice(-6).join(' | ');
-      const timeoutMsg = `WeKnora Lite 引擎启动超时（25s）${tail ? `：${tail}` : ''}`;
+      const timeoutMsg = `本地知识库引擎启动超时（25s）${tail ? `：${tail}` : ''}`;
       state.lastError = timeoutMsg;
       await stopEmbeddedEngine();
       throw new Error(timeoutMsg);

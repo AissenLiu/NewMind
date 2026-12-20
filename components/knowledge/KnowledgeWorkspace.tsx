@@ -453,7 +453,7 @@ export default function KnowledgeWorkspace() {
           };
           setStartingEngine(false);
           if (!startRes.ok) {
-            throw new Error(startData.error || 'WeKnora 引擎启动失败');
+            throw new Error(startData.error || '知识库引擎启动失败');
           }
           if (startData.status) setEngineStatus(startData.status);
         }
@@ -1752,7 +1752,9 @@ export default function KnowledgeWorkspace() {
                 {startingEngine
                   ? '引擎启动中...'
                   : engineStatus?.healthy
-                  ? `WeKnora ${engineStatus.mode === 'external' ? '外部' : 'Lite'}`
+                  ? engineStatus.mode === 'external'
+                    ? '外部引擎运行中'
+                    : '本地引擎运行中'
                   : '引擎休眠'}
               </span>
             </div>
@@ -2116,14 +2118,14 @@ export default function KnowledgeWorkspace() {
               </div>
               <h2 className="text-[16px] font-semibold text-gray-900">
                 {engineStatus?.mode === 'external'
-                  ? '尚未连接到外部 WeKnora 服务'
+                  ? '尚未连接到外部知识库服务'
                   : engineStatus?.binaryFound
-                  ? 'WeKnora Lite 引擎处于休眠状态'
-                  : '尚未构建内置 WeKnora Lite 引擎'}
+                  ? '本地知识库引擎处于休眠状态'
+                  : '尚未构建内置知识库引擎'}
               </h2>
               <p className="text-[12.5px] leading-6 text-gray-500">
                 {engineStatus?.mode === 'external'
-                  ? '请前往「设置 → 知识库引擎」确认外部服务地址与 API Key，或切回内置 WeKnora Lite 模式。'
+                  ? '请前往「设置 → 知识库引擎」确认外部服务地址与 API Key，或切回内置本地引擎模式。'
                   : engineStatus?.binaryFound
                   ? '点击下方按钮启动本地知识库引擎。'
                   : '开发模式下请在项目根目录运行 npm run kb:build-engine 构建本地引擎，或在设置页连接外部服务。'}
@@ -2141,7 +2143,7 @@ export default function KnowledgeWorkspace() {
                     ) : (
                       <Play className="h-3.5 w-3.5" />
                     )}
-                    启动 WeKnora Lite
+                    启动本地引擎
                   </button>
                 )}
                 <Link href="/settings#kb-settings" className="apple-btn-secondary px-4 py-2 text-[12.5px]">
@@ -2347,7 +2349,7 @@ export default function KnowledgeWorkspace() {
                           {uploading ? (
                             <div className="flex items-center gap-2 text-[12.5px] text-gray-600">
                               <Loader2 className="h-4 w-4 animate-spin" />
-                              正在上传并提交 WeKnora 解析...
+                              正在上传并提交引擎解析...
                             </div>
                           ) : (
                             <>

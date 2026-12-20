@@ -169,7 +169,7 @@ export async function POST(req: NextRequest) {
         body: JSON.stringify({
           model,
           query: '什么是 NewMind 知识库',
-          documents: ['NewMind 内置 WeKnora Lite 本地知识库引擎', '今天天气晴朗适合散步'],
+          documents: ['NewMind 内置本地知识库引擎', '今天天气晴朗适合散步'],
           top_n: 2,
         }),
         signal: controller.signal,

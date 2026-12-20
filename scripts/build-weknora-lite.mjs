@@ -224,6 +224,31 @@ function tryBuildAnydoc(srcDir) {
   }
 }
 
+function ensureSqlite3HeaderDir(goBin, srcDir, baseEnv) {
+  const raw = execFileSync(goBin, ['mod', 'download', '-json', 'github.com/mattn/go-sqlite3'], {
+    cwd: srcDir,
+    env: baseEnv,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const modInfo = JSON.parse(raw);
+  const bindingHeader = modInfo?.Dir ? path.join(modInfo.Dir, 'sqlite3-binding.h') : '';
+  if (!bindingHeader || !existsSync(bindingHeader)) {
+    throw new Error(`未在 github.com/mattn/go-sqlite3 模块中找到 sqlite3-binding.h: ${modInfo?.Dir || 'unknown'}`);
+  }
+
+  const includeDir = path.join(CACHE_DIR, 'sqlite3-include');
+  mkdirSync(includeDir, { recursive: true });
+  // 使用 readFileSync + writeFileSync 写入可写副本，避免 Windows 下复写只读 Go 模块缓存文件触发 EPERM
+  writeFileSync(path.join(includeDir, 'sqlite3.h'), readFileSync(bindingHeader));
+  const extHeader = path.join(modInfo.Dir, 'sqlite3ext.h');
+  if (existsSync(extHeader)) {
+    writeFileSync(path.join(includeDir, 'sqlite3ext.h'), readFileSync(extHeader));
+  }
+  log(`已从 github.com/mattn/go-sqlite3 (${modInfo.Version || 'unknown'}) 准备 sqlite3.h: ${includeDir}`);
+  return includeDir;
+}
+
 function getBuildLdflags(srcDir) {
   const versionPkg = 'github.com/Tencent/WeKnora/internal/handler';
   const buildTime = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
@@ -284,13 +309,34 @@ async function main() {
 
   const goDir = path.dirname(goBin);
   const sep = IS_WIN ? ';' : ':';
+  const cgoFlags = [];
+  if (process.env.CGO_CFLAGS) cgoFlags.push(process.env.CGO_CFLAGS);
+  cgoFlags.push('-Wno-deprecated-declarations');
+  if (IS_WIN) {
+    cgoFlags.push('-DSQLITE_VEC_STATIC');
+  }
+
   const buildEnv = {
     ...process.env,
     PATH: `${goDir}${sep}${process.env.PATH || ''}`,
     EDITION: 'lite',
     CGO_ENABLED: '1',
-    CGO_CFLAGS: `${process.env.CGO_CFLAGS ? process.env.CGO_CFLAGS + ' ' : ''}-Wno-deprecated-declarations`,
+    CGO_CFLAGS: cgoFlags.join(' '),
   };
+
+  // Windows (MinGW) 及部分最小化 Linux 环境无系统 sqlite3.h，
+  // 复用 go-sqlite3 内置的 sqlite3-binding.h 供 sqlite-vec-go-bindings/cgo 编译。
+  if (IS_WIN || process.platform === 'linux') {
+    const sqliteIncludeDir = ensureSqlite3HeaderDir(goBin, srcDir, buildEnv);
+    const posixIncludeDir = sqliteIncludeDir.replace(/\\/g, '/');
+    buildEnv.C_INCLUDE_PATH = buildEnv.C_INCLUDE_PATH
+      ? `${posixIncludeDir}${sep}${buildEnv.C_INCLUDE_PATH}`
+      : posixIncludeDir;
+    if (!posixIncludeDir.includes(' ')) {
+      buildEnv.CGO_CFLAGS = `${buildEnv.CGO_CFLAGS} -I${posixIncludeDir}`;
+    }
+  }
+
   if (process.platform === 'darwin') {
     buildEnv.CGO_LDFLAGS = `${process.env.CGO_LDFLAGS ? process.env.CGO_LDFLAGS + ' ' : ''}-Wl,-no_warn_duplicate_libraries`;
     if (!buildEnv.SDKROOT) {

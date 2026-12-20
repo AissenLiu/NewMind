@@ -17,7 +17,7 @@ import KnowledgeWorkspace from '@/components/knowledge/KnowledgeWorkspace';
 const KB_PRO_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: Database,
-    title: '内置 WeKnora Lite 混合检索引擎',
+    title: '内置本地混合检索引擎',
     desc: '零外部依赖，SQLite FTS5 + 向量混合召回 + 可选 Rerank 重排，数据完全留在本地',
   },
   {
@@ -80,7 +80,7 @@ export default function KnowledgePageClient() {
     return (
       <ProLicenseGate
         title="激活本地知识库与 MCP 知识中枢"
-        description="基于 Tencent/WeKnora Lite 引擎打造的本地优先知识库。一次买断离线激活，同步解锁双链笔记与知识库全套能力。"
+        description="专为本地优先打造的 AI 知识库工作台。一次买断离线激活，同步解锁双链笔记与知识库全套能力。"
         highlights={KB_PRO_HIGHLIGHTS}
         onActivated={(next) => setLicense(next)}
       />

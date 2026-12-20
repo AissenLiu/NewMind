@@ -60,7 +60,7 @@ type ProLicenseGateProps = {
 export default function ProLicenseGate({
   existingNoteCount = 0,
   title = '激活 Obsidian 风格笔记与本地知识库',
-  description = '一次买断、离线签名验证，无需登录云端账号。激活后同步解锁双链笔记与 WeKnora 本地知识库（含 MCP 外部 Agent 读写）。',
+  description = '一次买断、离线签名验证，无需登录云端账号。激活后同步解锁双链笔记与本地 AI 知识库（含 MCP 外部 Agent 读写）。',
   highlights = PRO_HIGHLIGHTS,
   onActivated,
 }: ProLicenseGateProps) {
