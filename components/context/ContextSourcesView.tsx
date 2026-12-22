@@ -81,7 +81,13 @@ type SourcesObserveIngestion = {
 type SessionDetail = {
   session: AgentSessionRecord | null;
   totalTurns: number;
-  turns: Array<{ role: string; content: string }>;
+  turns: Array<{
+    index?: number;
+    role: string;
+    text?: string;
+    content?: string;
+    timestamp?: string;
+  }>;
   memories: Array<{
     id: string;
     project_key: string;
@@ -161,6 +167,7 @@ export default function ContextSourcesView() {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [expandedTurns, setExpandedTurns] = useState<Record<number, boolean>>({});
 
   const [scanning, setScanning] = useState(false);
   const [extractingAll, setExtractingAll] = useState(false);
@@ -236,6 +243,7 @@ export default function ContextSourcesView() {
   }, [loadAll]);
 
   useEffect(() => {
+    setExpandedTurns({});
     if (!selectedSessionId) {
       setSessionDetail(null);
       return;
@@ -1074,19 +1082,54 @@ export default function ContextSourcesView() {
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {sessionDetail.turns.slice(-10).map((turn, idx) => (
-                        <div
-                          key={idx}
-                          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3.5 py-2.5 space-y-1"
-                        >
-                          <div className="text-[10.5px] font-mono text-gray-400">
-                            {turn.role === 'user' ? '用户' : 'AI'}
+                      {sessionDetail.turns.map((turn, idx) => {
+                        const body = (turn.text ?? turn.content ?? '').trim();
+                        const isLong = body.length > 260 || body.split('\n').length > 6;
+                        const expanded = Boolean(expandedTurns[idx]);
+                        const isUser = turn.role === 'user';
+                        return (
+                          <div
+                            key={`${turn.index ?? idx}-${idx}`}
+                            className={`rounded-xl border px-3.5 py-2.5 space-y-1 ${
+                              isUser
+                                ? 'border-gray-900/15 dark:border-white/15 bg-[var(--surface-canvas)]'
+                                : 'border-[var(--border-hairline)] bg-[var(--surface-elevated)]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-gray-400">
+                              <span className={isUser ? 'font-semibold text-gray-700 dark:text-gray-200' : ''}>
+                                {isUser ? '用户' : 'AI'} · #{(turn.index ?? idx) + 1}
+                              </span>
+                              {turn.timestamp && (
+                                <span>
+                                  {new Date(turn.timestamp).toLocaleTimeString('zh-CN', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                            <p
+                              className={`text-[12px] text-gray-700 dark:text-gray-200 whitespace-pre-wrap break-words leading-relaxed ${
+                                !expanded && isLong ? 'line-clamp-6' : ''
+                              }`}
+                            >
+                              {body || '（空消息）'}
+                            </p>
+                            {isLong && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedTurns((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                }
+                                className="text-[11px] font-medium text-gray-500 hover:text-gray-900 pt-0.5"
+                              >
+                                {expanded ? '收起' : '展开全部'}
+                              </button>
+                            )}
                           </div>
-                          <p className="text-[12px] text-gray-700 whitespace-pre-wrap leading-relaxed line-clamp-5">
-                            {turn.content}
-                          </p>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

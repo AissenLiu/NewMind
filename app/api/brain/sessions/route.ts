@@ -6,7 +6,7 @@ import { getBrainSettings } from '@/lib/brain/settings';
 import {
   importWebConversations,
   listAgentSessions,
-  readSessionTranscriptSlice,
+  readSessionTranscriptForPreview,
   scanLocalAgentSessions,
 } from '@/lib/brain/sessions/scanner';
 import { distillPendingSessions, distillSessionById } from '@/lib/brain/distiller';
@@ -28,8 +28,8 @@ export async function GET(request: Request) {
     const sessionId = url.searchParams.get('sessionId')?.trim();
     if (sessionId) {
       const db = await getDb();
-      const [slice, memories] = await Promise.all([
-        readSessionTranscriptSlice(sessionId, 16_000).catch(() => null),
+      const [preview, memories] = await Promise.all([
+        readSessionTranscriptForPreview(sessionId, 80).catch(() => null),
         db.all<
           Array<{
             id: string;
@@ -50,13 +50,10 @@ export async function GET(request: Request) {
           [sessionId]
         ),
       ]);
-      const turns = slice
-        ? [...slice.contextTurns, ...slice.newTurns].slice(-24)
-        : [];
       return NextResponse.json({
-        session: slice?.session ?? null,
-        totalTurns: slice?.totalTurns ?? 0,
-        turns,
+        session: preview?.session ?? null,
+        totalTurns: preview?.totalTurns ?? 0,
+        turns: preview?.turns ?? [],
         memories,
       });
     }

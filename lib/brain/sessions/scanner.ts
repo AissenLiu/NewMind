@@ -9,7 +9,7 @@ import {
 import { deriveProjectDisplayName, resolveProjectFromCwd } from '@/lib/brain/sessions/project';
 import { parseWebConversationPayload } from '@/lib/brain/sessions/web-import';
 import { getBrainSettings } from '@/lib/brain/settings';
-import { isPathBlocked } from '@/lib/brain/privacy';
+import { isPathBlocked, redactForExternalLlm } from '@/lib/brain/privacy';
 import { upsertFtsSession } from '@/lib/brain/fts';
 
 export interface LocalScanPreview {
@@ -356,6 +356,69 @@ export async function readSessionTranscriptSlice(
     nextCursorHash: nextHash,
     totalTurns: turns.length,
     hasMore: endOffset < turns.length,
+  };
+}
+
+/**
+ * 读取会话完整原文用于 UI 预览（不受增量提炼 cursor_offset 截断，并应用脱敏保护）。
+ */
+export async function readSessionTranscriptForPreview(
+  sessionId: string,
+  limit = 80
+): Promise<{
+  session: AgentSessionRecord;
+  totalTurns: number;
+  turns: Array<{
+    index: number;
+    role: 'user' | 'assistant';
+    text: string;
+    content: string;
+    timestamp?: string;
+  }>;
+}> {
+  const [db, settings] = await Promise.all([getDb(), getBrainSettings()]);
+  const row = (await db.get(`SELECT * FROM agent_sessions WHERE id = ?`, [sessionId])) as
+    | (AgentSessionRecord & { raw_transcript?: string })
+    | undefined;
+
+  if (!row) {
+    throw new Error('会话记录不存在');
+  }
+
+  let turns: TranscriptTurn[] = [];
+  if (row.agent_type === 'web_import') {
+    try {
+      turns = JSON.parse(row.raw_transcript || '[]') as TranscriptTurn[];
+    } catch {
+      turns = [];
+    }
+  } else {
+    const adapter = LOCAL_SESSION_ADAPTERS[row.agent_type];
+    if (adapter && row.file_path) {
+      turns = await adapter.readTurns(row.file_path, row.external_id);
+    }
+  }
+
+  const sliced = turns.length > limit ? turns.slice(-limit) : turns;
+  const safeTurns = sliced.map((t, i) => {
+    const redacted = redactForExternalLlm(t.text || '', {
+      enabled: settings.privacy_redact_enabled,
+      rules: settings.privacy_rules,
+      isLocalModel: false,
+    }).text;
+    return {
+      index: typeof t.index === 'number' ? t.index : i,
+      role: t.role,
+      text: redacted,
+      content: redacted,
+      timestamp: t.timestamp,
+    };
+  });
+
+  return {
+    session: row,
+    totalTurns: turns.length,
+    turns: safeTurns,
   };
 }
 
