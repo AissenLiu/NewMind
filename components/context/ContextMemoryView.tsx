@@ -1,11 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   Archive,
   ArrowUpRight,
+  BookOpen,
   Check,
+  CheckCheck,
   Download,
   FolderGit2,
   Globe,
@@ -35,6 +37,7 @@ import {
 } from '@/lib/brain/types';
 import type { ContextGraphResponse } from '@/lib/brain/graph';
 import ContextGraphCanvas from '@/components/context/ContextGraphCanvas';
+import ContextWikiView from '@/components/context/ContextWikiView';
 
 const SOURCE_LAYER_LABEL: Record<MemorySourceLayer, string> = {
   tasks: '待办',
@@ -85,12 +88,15 @@ const KIND_LABEL: Record<MemoryKind, string> = {
 };
 
 type StatusTab = 'active' | 'candidate' | 'archived';
-type MainViewMode = 'list' | 'graph';
+type MainViewMode = 'list' | 'graph' | 'wiki';
 
 export default function ContextMemoryView() {
   const searchParams = useSearchParams();
   const initialTab = searchParams.get('tab') === 'inbox' ? 'candidate' : 'active';
-  const initialView: MainViewMode = searchParams.get('view') === 'graph' ? 'graph' : 'list';
+  const viewParamInit = searchParams.get('view');
+  const initialView: MainViewMode =
+    viewParamInit === 'graph' ? 'graph' : viewParamInit === 'wiki' ? 'wiki' : 'list';
+  const inspectorTextRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [viewMode, setViewMode] = useState<MainViewMode>(initialView);
   const [statusTab, setStatusTab] = useState<StatusTab>(initialTab);
@@ -188,6 +194,8 @@ export default function ContextMemoryView() {
       setViewMode('list');
     } else if (viewParam === 'graph') {
       setViewMode('graph');
+    } else if (viewParam === 'wiki') {
+      setViewMode('wiki');
     }
   }, [searchParams]);
 
@@ -229,12 +237,116 @@ export default function ContextMemoryView() {
     [memories, selectedId]
   );
 
-  const selectMemory = (mem: BrainMemoryRecord) => {
+  const selectMemory = useCallback((mem: BrainMemoryRecord) => {
     setSelectedId(mem.id);
     setDraftText(mem.text);
     setDraftWhy(mem.why);
     setDraftKind(mem.kind);
     setDraftProject(mem.project_key);
+  }, []);
+
+  // 键盘流高速分诊（↑/↓ 切换，待确认模式支持 Enter 批准 / P 批准并置顶 / E 聚焦编辑 / X 忽略进黑名单）
+  useEffect(() => {
+    if (viewMode !== 'list' || showCreate || settingsOpen) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (filtered.length === 0) return;
+
+      const curIdx = filtered.findIndex((m) => m.id === selectedId);
+
+      if (e.key === 'ArrowDown' || e.key === 'j') {
+        e.preventDefault();
+        const next = filtered[curIdx < 0 ? 0 : Math.min(filtered.length - 1, curIdx + 1)];
+        if (next) selectMemory(next);
+        return;
+      }
+
+      if (e.key === 'ArrowUp' || e.key === 'k') {
+        e.preventDefault();
+        const prev = filtered[curIdx <= 0 ? 0 : curIdx - 1];
+        if (prev) selectMemory(prev);
+        return;
+      }
+
+      const current = curIdx >= 0 ? filtered[curIdx] : null;
+      if (!current) return;
+
+      if (e.key === 'e' || e.key === 'E') {
+        e.preventDefault();
+        inspectorTextRef.current?.focus();
+        return;
+      }
+
+      if (statusTab !== 'candidate') return;
+
+      const nextAfterRemove = filtered[curIdx + 1] ?? filtered[curIdx - 1] ?? null;
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void fetch(`/api/brain/memories/${current.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'active' }),
+        }).then(async (res) => {
+          if (res.ok) {
+            if (nextAfterRemove) selectMemory(nextAfterRemove);
+            else setSelectedId(null);
+            await refresh();
+            notify('已批准保留');
+          }
+        });
+      } else if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        void fetch(`/api/brain/memories/${current.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'active', is_pinned: true }),
+        }).then(async (res) => {
+          if (res.ok) {
+            if (nextAfterRemove) selectMemory(nextAfterRemove);
+            else setSelectedId(null);
+            await refresh();
+            notify('已批准并置顶');
+          }
+        });
+      } else if (e.key === 'x' || e.key === 'X') {
+        e.preventDefault();
+        void fetch(`/api/brain/memories/${current.id}?dismiss=1`, { method: 'DELETE' }).then(
+          async (res) => {
+            if (res.ok) {
+              if (nextAfterRemove) selectMemory(nextAfterRemove);
+              else setSelectedId(null);
+              await refresh();
+              notify('已忽略并加入防重复黑名单');
+            }
+          }
+        );
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewMode, showCreate, settingsOpen, filtered, selectedId, statusTab, selectMemory, refresh, notify]);
+
+  const handleApproveAllCandidates = async () => {
+    if (statusTab !== 'candidate' || filtered.length === 0) return;
+    if (!window.confirm(`确定批量批准当前显示的 ${filtered.length} 条待确认记忆吗？`)) return;
+    for (const mem of filtered) {
+      await fetch(`/api/brain/memories/${mem.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'active' }),
+      });
+    }
+    setSelectedId(null);
+    await refresh();
+    notify(`已批量批准 ${filtered.length} 条记忆`);
   };
 
   const handleSaveInspector = async () => {
@@ -527,6 +639,18 @@ export default function ContextMemoryView() {
                 <Network className="h-3.5 w-3.5" />
                 知识图谱
               </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('wiki')}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  viewMode === 'wiki'
+                    ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-xs'
+                    : 'text-gray-500 hover:text-gray-900'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                个人百科
+              </button>
             </div>
 
             {toast && <span className="text-[11.5px] text-gray-400 truncate">· {toast}</span>}
@@ -648,14 +772,32 @@ export default function ContextMemoryView() {
           </div>
         )}
 
-        {/* 主内容区：图谱画布 OR 精简记忆与技能列表 */}
+        {/* 主内容区：图谱画布 OR 个人百科 OR 精简记忆列表 */}
         {viewMode === 'graph' ? (
           <ContextGraphCanvas
             graph={graphData}
             loading={loadingGraph}
             onRefresh={() => void loadGraph()}
           />
+        ) : viewMode === 'wiki' ? (
+          <ContextWikiView onNotify={notify} />
         ) : (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {statusTab === 'candidate' && filtered.length > 0 && (
+            <div className="px-5 py-2 border-b border-[var(--border-hairline)] bg-amber-500/5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] shrink-0">
+              <span className="text-gray-600 font-mono">
+                键盘流分诊：↑/↓ 切换 · Enter 批准 · P 批准并置顶 · E 编辑 · X 忽略
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleApproveAllCandidates()}
+                className="inline-flex items-center gap-1 font-medium text-gray-800 hover:text-gray-900"
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                批量批准 ({filtered.length})
+              </button>
+            </div>
+          )}
         <div className="flex-1 overflow-y-auto">
           {/* 晋升建议条（仅在待确认 tab 且存在建议时出现） */}
           {statusTab === 'candidate' && promotions.length > 0 && (
@@ -773,6 +915,7 @@ export default function ContextMemoryView() {
             </div>
           )}
         </div>
+        </div>
         )}
       </div>
 
@@ -822,6 +965,7 @@ export default function ContextMemoryView() {
             <div className="space-y-1.5">
               <label className="text-[11px] text-gray-400">内容</label>
               <textarea
+                ref={inspectorTextRef}
                 value={draftText}
                 onChange={(e) => setDraftText(e.target.value)}
                 rows={5}

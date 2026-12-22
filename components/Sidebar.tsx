@@ -40,8 +40,8 @@ import { useResizablePane } from '@/hooks/useResizablePane';
 import { formatTimerSeconds, getSessionLabel } from '@/lib/pomodoro';
 import { isMacDesktop } from '@/lib/notifications';
 
-const SIDEBAR_STORAGE_KEY = 'focusflow-sidebar-collapsed';
-const SIDEBAR_WIDTH_STORAGE_KEY = 'focusflow-sidebar-width';
+const SIDEBAR_STORAGE_KEY = 'newmind-sidebar-collapsed';
+const SIDEBAR_WIDTH_STORAGE_KEY = 'newmind-sidebar-width';
 const LAST_WORKSPACE_ROUTE_KEY = 'newmind-last-workspace-route';
 const LAST_CONTEXT_ROUTE_KEY = 'newmind-last-context-route';
 const COLLAPSED_SIDEBAR_WIDTH = 60;
@@ -73,18 +73,17 @@ const WORKSPACE_EXTENSION_LINKS: NavLink[] = [
 const CONTEXT_LINKS: NavLink[] = [
   { href: '/context', label: '概览', icon: Activity },
   { href: '/context/memory', label: '记忆', icon: Sparkles },
-  { href: '/context/observe', label: '观测', icon: Radar },
+  { href: '/context/sources', label: '来源', icon: Database },
   { href: '/context/connect', label: '接入', icon: Plug },
+  { href: '/context/observe', label: '观测', icon: Radar },
 ];
 
 const SETTINGS_LINKS: NavLink[] = [
-  { href: '/settings#license-settings', label: '专业版授权', icon: KeyRound },
-  { href: '/settings#icon-settings', label: '桌面图标', icon: AppWindow },
-  { href: '/settings#model-settings', label: '大模型设置', icon: Brain },
-  { href: '/settings#kb-settings', label: '知识库引擎', icon: Database },
-  { href: '/settings#bot-settings', label: '机器人设置', icon: Bot },
-  { href: '/settings#command-settings', label: '快捷指令', icon: Terminal },
-  { href: '/settings#mcp-settings', label: 'MCP 接入', icon: Server },
+  { href: '/settings?tab=models', label: '模型池与引擎', icon: Brain },
+  { href: '/settings?tab=license', label: '授权与试用', icon: KeyRound },
+  { href: '/settings?tab=appearance', label: '外观与图标', icon: AppWindow },
+  { href: '/settings?tab=backup', label: '快照备份', icon: Server },
+  { href: '/settings?tab=automation', label: '机器人与指令', icon: Bot },
 ];
 
 export default function Sidebar() {
@@ -176,12 +175,13 @@ export default function Sidebar() {
   };
 
   useEffect(() => {
-    const sync = () => setHash(window.location.hash);
+    const sync = () => {
+      const sp = new URLSearchParams(window.location.search);
+      setHash(sp.get('tab') || 'models');
+    };
     sync();
-    window.addEventListener('hashchange', sync);
     window.addEventListener('popstate', sync);
     return () => {
-      window.removeEventListener('hashchange', sync);
       window.removeEventListener('popstate', sync);
     };
   }, [pathname]);
@@ -211,12 +211,9 @@ export default function Sidebar() {
 
   const renderLink = (link: NavLink, isSection: boolean) => {
     const Icon = link.icon;
-    const anchor = link.href.includes('#') ? `#${link.href.split('#')[1]}` : '';
     const isActive = isSection
-      ? anchor
-        ? hash
-          ? hash === anchor
-          : link.href === SETTINGS_LINKS[0].href
+      ? link.href.includes('?tab=')
+        ? hash === link.href.split('?tab=')[1]
         : false
       : pathname === link.href;
 
@@ -225,12 +222,8 @@ export default function Sidebar() {
         key={link.href}
         href={link.href}
         onClick={() => {
-          if (isSection && anchor) {
-            setHash(anchor);
-            const target = document.getElementById(anchor.slice(1));
-            if (target) {
-              target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
+          if (isSection && link.href.includes('?tab=')) {
+            setHash(link.href.split('?tab=')[1]);
           }
         }}
         title={isCollapsed ? link.label : undefined}

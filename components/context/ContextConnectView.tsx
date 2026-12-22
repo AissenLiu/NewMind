@@ -8,9 +8,13 @@ import {
   Copy,
   FileCode2,
   Loader2,
+  Plug,
   RefreshCw,
   Search,
+  ShieldCheck,
   Terminal,
+  Trash2,
+  X,
 } from 'lucide-react';
 import type {
   BrainLayer,
@@ -18,6 +22,7 @@ import type {
   DigestTargetConfig,
   RecallContextResponse,
 } from '@/lib/brain/types';
+import type { ClientInstallStatus, InstallableClientId } from '@/lib/brain/client-installer';
 import { MCP_CORE_TOOLS_CATALOG } from '@/lib/mcp/catalog';
 
 const SOURCE_OPTIONS: Array<{ key: BrainLayer; label: string }> = [
@@ -70,17 +75,44 @@ export default function ContextConnectView() {
   const [searching, setSearching] = useState(false);
   const [result, setResult] = useState<RecallContextResponse | null>(null);
 
+  // One-click safe client installer
+  const [installClients, setInstallClients] = useState<ClientInstallStatus[]>([]);
+  const [installReadonly, setInstallReadonly] = useState(false);
+  const [diffModal, setDiffModal] = useState<{
+    kind: 'mcp' | 'hook';
+    clientId?: InstallableClientId;
+    title: string;
+    filePath: string;
+    action: 'install' | 'uninstall';
+    beforeContent: string;
+    afterContent: string;
+  } | null>(null);
+  const [applyingInstall, setApplyingInstall] = useState(false);
+
   const [toast, setToast] = useState<string | null>(null);
   const notify = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((c) => (c === msg ? null : c)), 3500);
   };
 
+  const loadClients = async (currentOrigin: string, ro: boolean) => {
+    if (!currentOrigin) return;
+    const res = await fetch(
+      `/api/brain/install?origin=${encodeURIComponent(currentOrigin)}&readonly=${ro ? '1' : '0'}`
+    );
+    if (res.ok) {
+      const data = await res.json();
+      setInstallClients(data.clients || []);
+    }
+  };
+
   useEffect(() => {
-    setOrigin(window.location.origin);
+    const orig = window.location.origin;
+    setOrigin(orig);
     Promise.all([
       fetch('/api/brain/digest').then((r) => (r.ok ? r.json() : null)),
       fetch('/api/brain/overview').then((r) => (r.ok ? r.json() : null)),
+      loadClients(orig, false),
     ])
       .then(([dig, ov]) => {
         if (dig) {
@@ -96,6 +128,98 @@ export default function ContextConnectView() {
       })
       .finally(() => setLoadingDigest(false));
   }, []);
+
+  const handlePreviewMcp = async (client: ClientInstallStatus, action: 'install' | 'uninstall') => {
+    try {
+      const res = await fetch('/api/brain/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'preview_mcp',
+          clientId: client.id,
+          origin,
+          readonly: installReadonly,
+          op: action,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || '生成配置预览失败');
+      setDiffModal({
+        kind: 'mcp',
+        clientId: client.id,
+        title: `${action === 'install' ? '一键写入' : '安全卸载'} ${client.label} MCP 配置`,
+        filePath: client.configPath,
+        action,
+        beforeContent: data.beforeContent || '',
+        afterContent: data.afterContent || '',
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '预览失败');
+    }
+  };
+
+  const handlePreviewHook = async (action: 'install' | 'uninstall') => {
+    try {
+      const res = await fetch('/api/brain/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'preview_hook',
+          origin,
+          op: action,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || '生成 Hook 预览失败');
+      setDiffModal({
+        kind: 'hook',
+        title: `${action === 'install' ? '安装' : '卸载'} Claude Code 对话结束自动入湖 Hook`,
+        filePath: data.hookPath,
+        action,
+        beforeContent: data.beforeContent || '',
+        afterContent: data.afterContent || '',
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '预览失败');
+    }
+  };
+
+  const handleConfirmApply = async () => {
+    if (!diffModal) return;
+    try {
+      setApplyingInstall(true);
+      const body =
+        diffModal.kind === 'mcp'
+          ? {
+              action: diffModal.action === 'install' ? 'install_mcp' : 'uninstall_mcp',
+              clientId: diffModal.clientId,
+              origin,
+              readonly: installReadonly,
+            }
+          : {
+              action: diffModal.action === 'install' ? 'install_hook' : 'uninstall_hook',
+              origin,
+            };
+      const res = await fetch('/api/brain/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || '写入失败');
+      setDiffModal(null);
+      await loadClients(origin, installReadonly);
+      notify(
+        diffModal.action === 'install'
+          ? '已安全写入配置（原文件已自动备份为 .newmind.bak）'
+          : '已安全移除 NewMind 配置项'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setApplyingInstall(false);
+    }
+  };
 
   const mcpUrl = origin
     ? `${origin}/api/mcp${clientTag ? `?client=${clientTag}` : ''}`
@@ -187,10 +311,106 @@ export default function ContextConnectView() {
       </header>
 
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
-        {/* 左栏：MCP 端点 + 提示词同步 */}
+        {/* 左栏：一键安全写入 + MCP 端点 + 提示词同步 */}
         <div className="lg:col-span-5 overflow-y-auto p-6 space-y-7">
+          {/* 一键安全接入主流 AI 客户端 */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[12.5px] font-semibold text-gray-900">
+                <Plug className="h-3.5 w-3.5 text-gray-400" />
+                一键安全接入本机 AI 客户端
+              </div>
+              <label className="flex items-center gap-1.5 text-[11px] text-gray-500 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={installReadonly}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setInstallReadonly(next);
+                    void loadClients(origin, next);
+                  }}
+                  className="rounded accent-gray-900"
+                />
+                只读模式
+              </label>
+            </div>
+            <p className="text-[11px] text-gray-400 leading-relaxed">
+              写入前展示完整配置 Diff 并自动备份 <code className="font-mono">.newmind.bak</code>，绝不覆盖你原有的其他 MCP 服务。
+            </p>
+            <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
+              {installClients.map((client) => (
+                <div key={client.id} className="px-3.5 py-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                            client.installed
+                              ? 'bg-emerald-500'
+                              : client.detected
+                              ? 'bg-gray-900 dark:bg-white'
+                              : 'bg-gray-300'
+                          }`}
+                        />
+                        <span className="text-[12.5px] font-medium text-gray-900">{client.label}</span>
+                        {client.installed ? (
+                          <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                            已接入
+                          </span>
+                        ) : client.detected ? (
+                          <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-gray-500">
+                            已探测
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="pl-3.5 text-[10.5px] font-mono text-gray-400 truncate">
+                        {client.configPath}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handlePreviewMcp(client, 'install')}
+                        className="apple-btn-secondary h-7 px-2.5 text-[11px]"
+                      >
+                        {client.installed ? '更新' : '一键接入'}
+                      </button>
+                      {client.installed && (
+                        <button
+                          type="button"
+                          onClick={() => void handlePreviewMcp(client, 'uninstall')}
+                          title="安全卸载"
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-gray-400 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {client.supportsHook && (
+                    <div className="pl-3.5 pt-1 flex items-center justify-between gap-2 text-[11px] border-t border-dashed border-[var(--border-hairline)]">
+                      <span className="text-gray-500">
+                        可选 Stop Hook（对话结束自动触发增量入湖）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handlePreviewHook(client.hookInstalled ? 'uninstall' : 'install')
+                        }
+                        className="font-medium text-gray-700 hover:text-gray-900 shrink-0"
+                      >
+                        {client.hookInstalled ? '卸载 Hook' : '安装 Hook →'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
           {/* MCP 服务 */}
-          <section className="space-y-3.5">
+          <section className="space-y-3.5 border-t border-[var(--border-hairline)] pt-6">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-[12.5px] font-semibold text-gray-900">
                 <Terminal className="h-3.5 w-3.5 text-gray-400" />
@@ -536,6 +756,80 @@ export default function ContextConnectView() {
           </div>
         </div>
       </div>
+
+      {/* 安全写入 Diff 预览确认弹窗 */}
+      {diffModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+          onClick={() => setDiffModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+          >
+            <div className="h-13 px-5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="h-4 w-4 text-emerald-500 shrink-0" />
+                <span className="text-[13.5px] font-semibold text-gray-900 truncate">
+                  {diffModal.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiffModal(null)}
+                className="text-gray-400 hover:text-gray-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-3">
+              <div className="text-[11.5px] font-mono text-gray-500 bg-[var(--surface-subtle)] rounded-lg px-3 py-2 break-all">
+                目标文件：{diffModal.filePath}（写入前自动备份至 .newmind.bak）
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-gray-400">写入前（原配置）</div>
+                  <pre className="h-64 overflow-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-3 text-[11px] font-mono text-gray-500 whitespace-pre-wrap">
+                    {diffModal.beforeContent || '（文件尚不存在，将新建）'}
+                  </pre>
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    写入后（增量合并预览）
+                  </div>
+                  <pre className="h-64 overflow-auto rounded-xl border border-emerald-500/30 bg-[var(--surface-inspector)] p-3 text-[11px] font-mono text-gray-800 whitespace-pre-wrap">
+                    {diffModal.afterContent}
+                  </pre>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-[var(--border-hairline)] flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDiffModal(null)}
+                className="apple-btn-secondary h-8.5 px-3.5 text-[12px]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={applyingInstall}
+                onClick={handleConfirmApply}
+                className="apple-btn-primary h-8.5 px-4 text-[12px]"
+              >
+                {applyingInstall ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" />
+                )}
+                {diffModal.action === 'install' ? '确认安全写入' : '确认安全卸载'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
