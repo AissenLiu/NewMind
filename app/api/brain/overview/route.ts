@@ -292,9 +292,6 @@ export async function GET(request: Request) {
       settings: {
         auto_distill_enabled: settings.auto_distill_enabled,
         dream_enabled: settings.dream_enabled,
-        digest_enabled: settings.digest_enabled,
-        digest_last_published_at: settings.digest_last_published_at,
-        digest_synced_count: settings.digest_targets.filter((t) => t.synced).length,
         dream_last_run_at: settings.dream_last_run_at,
         privacy_redact_enabled: settings.privacy_redact_enabled,
       },

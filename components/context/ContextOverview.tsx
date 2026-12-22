@@ -59,9 +59,6 @@ type OverviewPayload = {
   };
   mcpClients: McpClientTelemetry[];
   recentMcpLogs: McpTraceLog[];
-  settings: {
-    digest_synced_count: number;
-  };
 };
 
 function nameToClientKey(name: string): string {
@@ -369,7 +366,7 @@ export default function ContextOverview() {
                     <div>
                       <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
                         <span>STEP 02</span>
-                        {data.settings.digest_synced_count > 0 && (
+                        {activeAgents.length > 0 && (
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                         )}
                       </div>
@@ -433,7 +430,6 @@ export default function ContextOverview() {
             candidateMemories: data.counts.candidateMemories,
             projectsCount: data.counts.projectsCount,
             todayMcpCalls: data.counts.todayMcpCalls,
-            digestSyncedCount: data.settings.digest_synced_count,
             hasLiveTraffic,
           }}
           activeTrace={latestTrace}

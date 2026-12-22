@@ -100,7 +100,6 @@ const JOB_LABELS: Record<DaemonJobKey, { title: string; desc: string }> = {
   sync_worker: { title: '语义索引更新', desc: '将最新记忆、笔记与会话同步到语义搜索引擎' },
   four_source_ingest: { title: '定时上下文同步', desc: '按设定频率扫描待办、笔记、知识库与本机 AI 对话' },
   dream_and_wiki: { title: '定期整理与百科更新', desc: '合并重复记忆、归档过时条目，并按需刷新个人百科' },
-  digest_publish: { title: '全局提示词自动更新', desc: '记忆变动后自动更新已启用的 CLAUDE.md / AGENTS.md 等文件' },
 };
 
 const JOB_STATUS_LABEL: Record<string, string> = {
@@ -821,7 +820,7 @@ export default function ContextObserveView() {
               )}
 
               <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-                {(['sync_worker', 'four_source_ingest', 'dream_and_wiki', 'digest_publish'] as DaemonJobKey[]).map(
+                {(['sync_worker', 'four_source_ingest', 'dream_and_wiki'] as DaemonJobKey[]).map(
                   (key) => {
                     const st = jobMap.get(key);
                     const meta = JOB_LABELS[key];

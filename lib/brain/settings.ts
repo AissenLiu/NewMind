@@ -1,6 +1,3 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { getDb } from '@/lib/db';
 import {
   DEFAULT_PRIVACY_RULES,
@@ -14,9 +11,6 @@ import type {
   WikiSynthesisMode,
 } from '@/lib/brain/types';
 
-export const DIGEST_START_MARKER = '<!-- NEWMIND:BRAIN:START -->';
-export const DIGEST_END_MARKER = '<!-- NEWMIND:BRAIN:END -->';
-
 const DEFAULT_ENABLED_AGENTS: Record<AgentSourceType, boolean> = {
   claude_code: true,
   codex: true,
@@ -28,48 +22,6 @@ const DEFAULT_ENABLED_AGENTS: Record<AgentSourceType, boolean> = {
   cline: true,
   web_import: true,
 };
-
-export function buildDefaultDigestTargets(): DigestTargetConfig[] {
-  const home = os.homedir();
-  return [
-    {
-      id: 'claude-code',
-      label: 'Claude Code 全局指令',
-      filePath: path.join(home, '.claude', 'CLAUDE.md'),
-      enabled: false,
-    },
-    {
-      id: 'codex-cli',
-      label: 'Codex CLI 全局指令',
-      filePath: path.join(home, '.codex', 'AGENTS.md'),
-      enabled: false,
-    },
-    {
-      id: 'gemini-cli',
-      label: 'Gemini / Antigravity 全局指令',
-      filePath: path.join(home, '.gemini', 'GEMINI.md'),
-      enabled: false,
-    },
-  ];
-}
-
-async function inspectDigestTarget(target: DigestTargetConfig): Promise<DigestTargetConfig> {
-  try {
-    const content = await fs.readFile(target.filePath, 'utf8');
-    return {
-      ...target,
-      exists: true,
-      synced:
-        content.includes(DIGEST_START_MARKER) && content.includes(DIGEST_END_MARKER),
-    };
-  } catch {
-    return {
-      ...target,
-      exists: false,
-      synced: false,
-    };
-  }
-}
 
 function normalizeWikiMode(raw: unknown): WikiSynthesisMode {
   if (raw === 'off' || raw === 'nightly_digest') return raw;
@@ -90,23 +42,11 @@ export async function getBrainSettings(): Promise<BrainSettingsRecord> {
     enabledAgents = { ...DEFAULT_ENABLED_AGENTS, ...parsed };
   } catch {}
 
-  let storedTargets: DigestTargetConfig[] = [];
-  try {
-    const parsed = JSON.parse(String(row?.digest_targets_json || '[]'));
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      storedTargets = parsed;
-    }
-  } catch {}
-
   let privacyRules: PrivacyRulesConfig = { ...DEFAULT_PRIVACY_RULES };
   try {
     const parsed = JSON.parse(String(row?.privacy_rules_json || '{}'));
     privacyRules = normalizePrivacyRules(parsed);
   } catch {}
-
-  const mergedTargets: DigestTargetConfig[] =
-    storedTargets.length > 0 ? storedTargets : buildDefaultDigestTargets();
-  const inspectedTargets = await Promise.all(mergedTargets.map(inspectDigestTarget));
 
   return {
     enabled_agents: enabledAgents,
@@ -119,11 +59,11 @@ export async function getBrainSettings(): Promise<BrainSettingsRecord> {
     distill_model_override: String(row?.distill_model_override || ''),
     dream_enabled: Boolean(row?.dream_enabled),
     dream_last_run_at: (row?.dream_last_run_at as string | null) ?? null,
-    digest_enabled: Boolean(row?.digest_enabled),
-    digest_budget_chars: Math.min(12000, Math.max(1500, Number(row?.digest_budget_chars || 6000))),
-    digest_include_why: row?.digest_include_why !== 0 && row?.digest_include_why !== false,
-    digest_targets: inspectedTargets,
-    digest_last_published_at: (row?.digest_last_published_at as string | null) ?? null,
+    digest_enabled: false,
+    digest_budget_chars: 6000,
+    digest_include_why: true,
+    digest_targets: [],
+    digest_last_published_at: null,
     privacy_redact_enabled:
       row?.privacy_redact_enabled !== 0 && row?.privacy_redact_enabled !== false,
     privacy_rules: privacyRules,

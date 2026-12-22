@@ -49,7 +49,7 @@ export async function POST(request: Request) {
 
     if (
       action === 'run_job' &&
-      ['sync_worker', 'four_source_ingest', 'dream_and_wiki', 'digest_publish'].includes(
+      ['sync_worker', 'four_source_ingest', 'dream_and_wiki'].includes(
         String(body?.jobKey || '')
       )
     ) {

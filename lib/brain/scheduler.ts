@@ -9,14 +9,12 @@ import {
 } from '@/lib/brain/lake-sync';
 import { ingestAllFourSources } from '@/lib/brain/ingest';
 import { runBrainDream } from '@/lib/brain/dreamer';
-import { publishBrainDigest } from '@/lib/brain/digest';
 import { syncPersonalWikiSnapshots } from '@/lib/brain/wiki-bridge';
 
 export type DaemonJobKey =
   | 'sync_worker'
   | 'four_source_ingest'
-  | 'dream_and_wiki'
-  | 'digest_publish';
+  | 'dream_and_wiki';
 
 export interface SchedulerJobState {
   job_key: DaemonJobKey;
@@ -32,7 +30,6 @@ interface DaemonGlobalState {
   started: boolean;
   syncTimer: ReturnType<typeof setInterval> | null;
   slowTimer: ReturnType<typeof setInterval> | null;
-  digestDebounceTimer: ReturnType<typeof setTimeout> | null;
   runningJobs: Set<DaemonJobKey>;
   lastGcAt: number;
 }
@@ -45,7 +42,6 @@ function getDaemonState(): DaemonGlobalState {
       started: false,
       syncTimer: null,
       slowTimer: null,
-      digestDebounceTimer: null,
       runningJobs: new Set(),
       lastGcAt: 0,
     };
@@ -181,11 +177,7 @@ export async function runDaemonJob(
       const queued = await enqueueMissingLakeSyncs(40).catch(() => 0);
       const totalMem = results.reduce((s, r) => s + (r.memoriesCreated || 0), 0);
       const totalCand = results.reduce((s, r) => s + (r.candidatesCreated || 0), 0);
-      const summary = `四源入库完成：生效 +${totalMem}、待审 +${totalCand}${queued > 0 ? `、补录向量队列 ${queued}` : ''}`;
-
-      if (totalMem > 0) {
-        scheduleDebouncedDigestPublish();
-      }
+      const summary = `同步完成：生效 +${totalMem}、待审 +${totalCand}${queued > 0 ? `、补录索引 ${queued}` : ''}`;
 
       const nextMs = Date.now() + Math.max(15, settings.distill_interval_minutes || 30) * 60 * 1000;
       await updateJobState(jobKey, {
@@ -205,9 +197,6 @@ export async function runDaemonJob(
       if (options?.force || settings.dream_enabled) {
         const dreamRes = await runBrainDream();
         parts.push(dreamRes.summary);
-        if (dreamRes.mergedCount > 0 || dreamRes.archivedCount > 0) {
-          scheduleDebouncedDigestPublish();
-        }
       }
 
       if (options?.force || settings.wiki_synthesis_mode === 'nightly_digest') {
@@ -231,19 +220,6 @@ export async function runDaemonJob(
       return { ok: true, summary };
     }
 
-    if (jobKey === 'digest_publish') {
-      const res = await publishBrainDigest();
-      const synced = res.results.filter((r) => r.action === 'synced').length;
-      const summary = synced > 0 ? `已自动同步 ${synced} 个 AI 提示词文件` : '无已启用的同步目标';
-      await updateJobState(jobKey, {
-        status: 'ok',
-        summary,
-        error: null,
-        markRunNow: true,
-      });
-      return { ok: true, summary };
-    }
-
     return { ok: false, summary: '未知调度任务' };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '执行失败';
@@ -256,23 +232,6 @@ export async function runDaemonJob(
     return { ok: false, summary: msg };
   } finally {
     state.runningJobs.delete(jobKey);
-  }
-}
-
-/**
- * 防抖 30 秒发布 Digest 至已启用的 CLAUDE.md / AGENTS.md / GEMINI.md。
- */
-export function scheduleDebouncedDigestPublish(): void {
-  const state = getDaemonState();
-  if (state.digestDebounceTimer) {
-    clearTimeout(state.digestDebounceTimer);
-  }
-  state.digestDebounceTimer = setTimeout(() => {
-    state.digestDebounceTimer = null;
-    void runDaemonJob('digest_publish');
-  }, 30_000);
-  if (typeof state.digestDebounceTimer.unref === 'function') {
-    state.digestDebounceTimer.unref();
   }
 }
 
@@ -332,10 +291,8 @@ export function stopBrainDaemon(): void {
   const state = getDaemonState();
   if (state.syncTimer) clearInterval(state.syncTimer);
   if (state.slowTimer) clearInterval(state.slowTimer);
-  if (state.digestDebounceTimer) clearTimeout(state.digestDebounceTimer);
   state.syncTimer = null;
   state.slowTimer = null;
-  state.digestDebounceTimer = null;
   state.started = false;
 }
 

@@ -175,27 +175,7 @@ export default function CommandPalette() {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ source: 'all' }),
             });
-            setFeedback(res.ok ? '四源入湖已完成' : '请先激活 Pro 或开启 14 天试用');
-          } finally {
-            setSubmitting(false);
-          }
-        },
-      },
-      {
-        id: 'sync_digest',
-        label: '同步全局提示词（Digest）',
-        hint: '更新 CLAUDE.md / AGENTS.md / GEMINI.md',
-        icon: RefreshCw,
-        keywords: '提示词 digest claude agents gemini',
-        run: async () => {
-          setSubmitting(true);
-          try {
-            const res = await fetch('/api/brain/digest', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({}),
-            });
-            setFeedback(res.ok ? '提示词已同步' : '同步失败');
+            setFeedback(res.ok ? '上下文同步已完成' : '请先激活 Pro 或开启 14 天试用');
           } finally {
             setSubmitting(false);
           }

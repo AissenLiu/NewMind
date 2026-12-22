@@ -64,7 +64,6 @@ type Props = {
     candidateMemories: number;
     projectsCount: number;
     todayMcpCalls: number;
-    digestSyncedCount: number;
     hasLiveTraffic: boolean;
   };
   activeTrace: ActiveRouteTrace | null;
@@ -396,11 +395,7 @@ export default function ContextFlowCanvas({
                 <span>
                   {agentCount > 0 ? `${agentCount} 个活跃外部 AI` : '本机上下文池已就绪'}
                 </span>
-                <span>
-                  {lake.digestSyncedCount > 0
-                    ? `已同步 ${lake.digestSyncedCount} 端提示词`
-                    : '点击上方数字管理记忆'}
-                </span>
+                <span>点击上方数字管理记忆</span>
               </div>
 
               {/* 底部动态分发锚点（与当前在用 Agent 数量严格一致） */}
