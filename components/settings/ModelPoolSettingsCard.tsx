@@ -836,8 +836,19 @@ export default function ModelPoolSettingsCard() {
             按使用场景选择模型
           </h2>
           <p className="text-[12px] text-gray-400 mt-0.5">
-            配好「日常 AI 助手」即可用上全部基础功能；配好「语义搜索」即可按意思检索知识库与记忆
+            不配也能用；按需配置下面两项即可覆盖全部核心体验
           </p>
+        </div>
+
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 px-4 py-3 text-[11.5px] text-gray-600 leading-relaxed space-y-1">
+          <div>
+            <strong className="text-gray-900">· 只配「日常 AI 助手」</strong>
+            ：NewMind 内部所有 AI 功能与后台记忆提炼都能运行；外部 AI 调 MCP 检索时走免费本地关键词搜索，且不会重复消耗你的对话模型。
+          </div>
+          <div>
+            <strong className="text-gray-900">· 再配「语义搜索（向量模型）」</strong>
+            ：知识库与外部 AI 调 MCP 同步升级为语义混合检索，换个说法也能精准搜中。
+          </div>
         </div>
 
         <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
