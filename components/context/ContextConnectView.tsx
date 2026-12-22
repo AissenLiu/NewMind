@@ -41,18 +41,8 @@ const SOURCE_BADGE: Record<BrainLayer, string> = {
   sessions: '会话',
 };
 
-const CLIENT_PRESETS: Array<{ key: string; label: string; hint?: string }> = [
-  { key: '', label: '通用 AI' },
-  { key: 'claude_code', label: 'Claude Code', hint: '~/.claude.json' },
-  { key: 'cursor', label: 'Cursor', hint: '~/.cursor/mcp.json' },
-  { key: 'antigravity', label: 'Antigravity', hint: '~/.gemini/antigravity/mcp_config.json' },
-  { key: 'codex', label: 'Codex CLI', hint: '~/.codex/config.toml' },
-  { key: 'workbuddy', label: 'WorkBuddy' },
-];
-
 export default function ContextConnectView() {
   const [origin, setOrigin] = useState('');
-  const [clientTag, setClientTag] = useState('');
   const [readonlyMode, setReadonlyMode] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -131,39 +121,28 @@ export default function ContextConnectView() {
 
   const activeUrl = useMemo(() => {
     if (!origin) return '';
-    const params = new URLSearchParams();
-    if (readonlyMode) params.set('mode', 'readonly');
-    if (clientTag) params.set('client', clientTag);
-    const qs = params.toString();
-    return `${origin}/api/mcp${qs ? `?${qs}` : ''}`;
-  }, [origin, readonlyMode, clientTag]);
-
-  const selectedPreset = useMemo(
-    () => CLIENT_PRESETS.find((p) => p.key === clientTag) ?? CLIENT_PRESETS[0],
-    [clientTag]
-  );
+    return `${origin}/api/mcp${readonlyMode ? '?mode=readonly' : ''}`;
+  }, [origin, readonlyMode]);
 
   const connectPrompt = useMemo(() => {
     const url = activeUrl || 'http://127.0.0.1:38749/api/mcp';
-    const targetName = selectedPreset.key ? `${selectedPreset.label} ` : '当前 AI 客户端';
-    const pathTip = selectedPreset.hint ? `（配置文件通常位于 ${selectedPreset.hint}）` : '';
     const modeNote = readonlyMode
       ? '（只读模式：仅检索上下文，不会写入或修改数据）'
       : '';
 
     return [
-      `请帮我把本地的 NewMind MCP 服务接入到${targetName}配置中${pathTip}：`,
+      `请帮我把本地的 NewMind MCP 服务接入到你的配置中：`,
       '',
       `- 服务名：newmind`,
       `- 类型：http（Streamable HTTP）`,
       `- 地址：${url}${modeNote}`,
       '',
       `要求：`,
-      `1. 增量添加到已有 MCP 配置中，不要覆盖其他已配置的 MCP 服务。`,
+      `1. 增量添加到现有 MCP 配置中，不要覆盖其他已有的 MCP 服务（可在 URL 上追加你的客户端标识，如 ${readonlyMode ? '&' : '?'}client=claude_code / cursor / codex / antigravity）。`,
       `2. 以后遇到需要了解我的习惯、项目背景、笔记、待办或知识库资料的问题时，优先调用 newmind 的 recall_context 检索上下文。`,
       `3. 配置完成后，请立刻调用一次 recall_context 验证连通性。`,
     ].join('\n');
-  }, [activeUrl, selectedPreset, readonlyMode]);
+  }, [activeUrl, readonlyMode]);
 
   const mcpSnippet = JSON.stringify(
     { mcpServers: { newmind: { type: 'http', url: activeUrl } } },
@@ -371,27 +350,6 @@ export default function ContextConnectView() {
                 />
                 仅允许读取（只读）
               </label>
-            </div>
-
-            {/* 客户端标签（可选，用于区分观测来源与路径提示） */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {CLIENT_PRESETS.map((preset) => {
-                const active = clientTag === preset.key;
-                return (
-                  <button
-                    key={preset.key || 'generic'}
-                    type="button"
-                    onClick={() => setClientTag(preset.key)}
-                    className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                      active
-                        ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
-                        : 'bg-[var(--surface-subtle)] text-gray-500 hover:text-gray-900'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
             </div>
 
             {/* 提示词预览框 */}
