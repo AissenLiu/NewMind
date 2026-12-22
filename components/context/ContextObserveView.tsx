@@ -1,14 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   Activity,
+  ArrowUpRight,
   Check,
   Copy,
   Cpu,
   Loader2,
   Play,
+  Plug,
   RefreshCw,
   Search,
   Terminal,
@@ -94,20 +97,28 @@ const RANGE_OPTIONS: Array<{ id: ObserveRange; label: string }> = [
 ];
 
 const JOB_LABELS: Record<DaemonJobKey, { title: string; desc: string }> = {
-  sync_worker: { title: 'Outbox 向量同步器', desc: '将记忆、笔记与会话摘要幂等同步至隐藏语义库' },
-  four_source_ingest: { title: '四源增量入湖调度', desc: '定时扫描待办、笔记、资料库与本机 AI 对话' },
-  dream_and_wiki: { title: '夜间整理与百科更新', desc: '可撤销重复合并、衰减归档与可选百科快照更新' },
-  digest_publish: { title: '全局提示词防抖同步', desc: '更新 CLAUDE.md / AGENTS.md / GEMINI.md 围栏块' },
+  sync_worker: { title: '语义索引更新', desc: '将最新记忆、笔记与会话同步到语义搜索引擎' },
+  four_source_ingest: { title: '定时上下文同步', desc: '按设定频率扫描待办、笔记、知识库与本机 AI 对话' },
+  dream_and_wiki: { title: '定期整理与百科更新', desc: '合并重复记忆、归档过时条目，并按需刷新个人百科' },
+  digest_publish: { title: '全局提示词自动更新', desc: '记忆变动后自动更新已启用的 CLAUDE.md / AGENTS.md 等文件' },
+};
+
+const JOB_STATUS_LABEL: Record<string, string> = {
+  idle: '空闲',
+  ok: '正常',
+  running: '运行中',
+  error: '异常',
+  skipped: '已跳过',
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
-  distill_sessions: '会话记忆蒸馏',
-  ingest_notes: '笔记与待办入湖',
-  ingest_kb: '资料库摘要提炼',
-  dream: 'Dreaming 整理',
-  wiki: '个人百科编译',
-  embed_sync: '语义向量同步',
-  chat: '主力交互问答',
+  distill_sessions: '对话记忆提炼',
+  ingest_notes: '笔记与待办同步',
+  ingest_kb: '知识库摘要提炼',
+  dream: '自动去重整理',
+  wiki: '个人百科更新',
+  embed_sync: '语义索引构建',
+  chat: 'AI 对话问答',
 };
 
 function formatLocalTs(iso: string, isToday: boolean): string {
@@ -274,7 +285,7 @@ export default function ContextObserveView() {
               }`}
             >
               <Activity className="h-3.5 w-3.5" />
-              MCP 调用遥测
+              MCP 调用记录
             </button>
             <button
               type="button"
@@ -286,7 +297,7 @@ export default function ContextObserveView() {
               }`}
             >
               <Cpu className="h-3.5 w-3.5" />
-              后台引擎与账本
+              后台任务与用量
             </button>
           </div>
           {toast && <span className="text-[11.5px] text-gray-400 truncate">· {toast}</span>}
@@ -324,8 +335,25 @@ export default function ContextObserveView() {
       </header>
 
       {tab === 'calls' ? (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border-hairline)] bg-[var(--surface-inspector)]/50 space-y-4 shrink-0">
+        observe.stats.totalCalls === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center px-6 text-center max-w-md mx-auto space-y-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--surface-subtle)] text-gray-500">
+              <Plug className="h-5 w-5" />
+            </div>
+            <h3 className="text-[14.5px] font-semibold text-gray-900">
+              当前时间范围内暂无外部 AI 调用记录
+            </h3>
+            <p className="text-[12px] text-gray-400 leading-relaxed">
+              将 Claude Code、Cursor、Antigravity 或 Codex 接入 NewMind 后，每次检索与命中明细都会实时记录在这里。
+            </p>
+            <Link href="/context/connect" className="apple-btn-primary h-8.5 px-4 text-[12px]">
+              前往接入外部 AI
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        ) : (
+        <div className="flex-1 overflow-y-auto flex flex-col">
+          <div className="px-6 py-4 border-b border-[var(--border-hairline)] bg-[var(--surface-inspector)]/50 space-y-3.5 shrink-0">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-4 py-3">
                 <div className="text-[11px] text-gray-400">MCP 调用次数</div>
@@ -474,7 +502,7 @@ export default function ContextObserveView() {
             </div>
           </div>
 
-          <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
+          <div className="grid grid-cols-1 lg:grid-cols-12 h-[540px] lg:h-[600px] shrink-0 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
             <div className="lg:col-span-7 flex flex-col min-h-0 overflow-hidden">
               <div className="px-5 py-2.5 border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-2 shrink-0">
                 <div className="flex items-center gap-1 flex-wrap">
@@ -534,8 +562,21 @@ export default function ContextObserveView() {
 
               <div className="flex-1 overflow-y-auto">
                 {filteredLogs.length === 0 ? (
-                  <div className="flex h-48 items-center justify-center text-[12.5px] text-gray-400">
-                    当前时间范围内暂无匹配的 MCP 调用记录
+                  <div className="flex h-48 flex-col items-center justify-center gap-2 text-[12.5px] text-gray-400">
+                    <span>没有符合当前筛选条件的调用记录</span>
+                    {(clientFilter || statusFilter !== 'all' || callSearch.trim()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClientFilter(null);
+                          setStatusFilter('all');
+                          setCallSearch('');
+                        }}
+                        className="apple-btn-secondary h-7 px-2.5 text-[11.5px]"
+                      >
+                        重置筛选
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--border-hairline)]">
@@ -719,11 +760,12 @@ export default function ContextObserveView() {
             </div>
           </div>
         </div>
+        )
       ) : (
-        /* ==================== 视角二：Node BrainDaemon 调度与 7 日 Token 账本 ==================== */
+        /* ==================== 视角二：后台同步任务与 7 日模型用量 ==================== */
         <div className="flex-1 overflow-y-auto p-6">
           <div className="mx-auto max-w-5xl space-y-6">
-            {/* 1. Outbox 派生索引状态 */}
+            {/* 1. 后台同步与语义索引状态 */}
             <section className="apple-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
@@ -734,10 +776,10 @@ export default function ContextObserveView() {
                   />
                   <div>
                     <div className="text-[14px] font-semibold text-gray-900">
-                      服务端常驻 BrainDaemon & Outbox 向量索引队列
+                      后台同步与语义索引
                     </div>
                     <div className="text-[11.5px] text-gray-400">
-                      窗口最小化到托盘后仍在 Node 服务端稳定运行；72 小时软删宽限期支持零重算撤销
+                      最小化到托盘后仍在后台安静运行，自动保持上下文与语义搜索最新
                     </div>
                   </div>
                 </div>
@@ -752,18 +794,18 @@ export default function ContextObserveView() {
                   ) : (
                     <RefreshCw className="h-3.5 w-3.5" />
                   )}
-                  补录并立即同步向量队列
+                  刷新语义索引
                 </button>
               </div>
 
               {daemon && (
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   {[
-                    { label: '待同步 Outbox', value: daemon.syncQueue.pending + daemon.syncQueue.retryWait },
-                    { label: '已向量化记忆', value: daemon.syncQueue.syncedMemories },
-                    { label: '已向量化笔记', value: daemon.syncQueue.syncedNotes },
-                    { label: '已向量化会话', value: daemon.syncQueue.syncedSessions },
-                    { label: '72h 软删待回收', value: daemon.syncQueue.softDeleted },
+                    { label: '待建立索引', value: daemon.syncQueue.pending + daemon.syncQueue.retryWait },
+                    { label: '已索引记忆', value: daemon.syncQueue.syncedMemories },
+                    { label: '已索引笔记', value: daemon.syncQueue.syncedNotes },
+                    { label: '已索引会话', value: daemon.syncQueue.syncedSessions },
+                    { label: '待清理回收', value: daemon.syncQueue.softDeleted },
                   ].map((item) => (
                     <div
                       key={item.label}
@@ -784,6 +826,7 @@ export default function ContextObserveView() {
                     const st = jobMap.get(key);
                     const meta = JOB_LABELS[key];
                     const busy = runningAction === key || daemon?.runningJobs.includes(key);
+                    const rawStatus = st?.last_status || 'idle';
                     return (
                       <div
                         key={key}
@@ -792,8 +835,8 @@ export default function ContextObserveView() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
                             <span className="font-medium text-gray-900">{meta.title}</span>
-                            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-gray-500">
-                              {st?.last_status || 'idle'}
+                            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] text-gray-500">
+                              {JOB_STATUS_LABEL[rawStatus] || rawStatus}
                             </span>
                           </div>
                           <div className="text-[11px] text-gray-400 truncate mt-0.5">
@@ -816,7 +859,7 @@ export default function ContextObserveView() {
                             className="apple-btn-secondary h-7 px-2.5 text-[11px]"
                           >
                             {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-                            运行
+                            立即运行
                           </button>
                         </div>
                       </div>
@@ -826,18 +869,18 @@ export default function ContextObserveView() {
               </div>
             </section>
 
-            {/* 2. 7 日 Token 与向量化成本账本 */}
+            {/* 2. 近 7 天模型用量统计 */}
             {daemon?.ledger && (
               <section className="apple-card p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-[14px] font-semibold text-gray-900">7 日后台模型与向量成本账本</div>
+                    <div className="text-[14px] font-semibold text-gray-900">近 7 天模型用量统计</div>
                     <div className="text-[11.5px] text-gray-400">
-                      区分云端计费 Token 与本机 Ollama 免费 Token，按场景透明统计
+                      区分云端 API 消耗与本机 Ollama 免费用量，方便掌控成本
                     </div>
                   </div>
                   <span className="font-mono text-[11px] text-gray-400">
-                    今日预算使用 {daemon.ledger.today.llmPercent}%
+                    今日限额已用 {daemon.ledger.today.llmPercent}%
                   </span>
                 </div>
 

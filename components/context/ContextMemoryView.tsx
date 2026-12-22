@@ -8,7 +8,6 @@ import {
   BookOpen,
   Check,
   CheckCheck,
-  Download,
   FolderGit2,
   Globe,
   Layers,
@@ -19,19 +18,15 @@ import {
   Plus,
   RotateCcw,
   Search,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
   Wand2,
   X,
 } from 'lucide-react';
 import {
-  AGENT_SOURCE_META,
-  type AgentSourceType,
   type BrainMemoryRecord,
   type BrainProjectSummary,
   type BrainPromotionSuggestion,
-  type BrainSettingsRecord,
   type MemoryKind,
   type MemorySourceLayer,
 } from '@/lib/brain/types';
@@ -48,24 +43,6 @@ const SOURCE_LAYER_LABEL: Record<MemorySourceLayer, string> = {
   agent: 'Agent',
   imported: '导入',
 };
-
-const LOCAL_AGENTS: Array<Exclude<AgentSourceType, 'web_import'>> = [
-  'antigravity',
-  'workbuddy',
-  'claude_code',
-  'codex',
-  'cursor',
-  'codebuddy',
-  'opencode',
-  'cline',
-];
-
-const LOOKBACK_OPTIONS = [
-  { value: -1, label: '全部历史' },
-  { value: 90, label: '最近 90 天' },
-  { value: 30, label: '最近 30 天' },
-  { value: 7, label: '最近 7 天' },
-];
 
 const KIND_OPTIONS: MemoryKind[] = [
   'rule',
@@ -138,9 +115,6 @@ export default function ContextMemoryView() {
   const [creating, setCreating] = useState(false);
 
   const [tidying, setTidying] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [lakeSettings, setLakeSettings] = useState<BrainSettingsRecord | null>(null);
-  const [importingExt, setImportingExt] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = useCallback((msg: string) => {
@@ -150,10 +124,9 @@ export default function ContextMemoryView() {
 
   const refresh = useCallback(async () => {
     try {
-      const [ovRes, memRes, setRes] = await Promise.all([
+      const [ovRes, memRes] = await Promise.all([
         fetch('/api/brain/overview'),
         fetch(`/api/brain/memories?status=${statusTab}&limit=400`),
-        fetch('/api/brain/settings'),
       ]);
       if (ovRes.ok) {
         const ov = await ovRes.json();
@@ -165,9 +138,6 @@ export default function ContextMemoryView() {
       if (memRes.ok) {
         const m = await memRes.json();
         setMemories(m.memories || []);
-      }
-      if (setRes.ok) {
-        setLakeSettings((await setRes.json()) as BrainSettingsRecord);
       }
     } finally {
       setLoading(false);
@@ -218,6 +188,16 @@ export default function ContextMemoryView() {
     return map;
   }, [projects]);
 
+  // 按当前状态 Tab 实时汇总每个项目的记忆数，确保生效中 / 待确认 / 已归档三态数字完全准确
+  const projectCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of memories) {
+      const key = m.project_key || 'global';
+      map.set(key, (map.get(key) || 0) + 1);
+    }
+    return map;
+  }, [memories]);
+
   const filtered = useMemo(() => {
     return memories.filter((m) => {
       if (selectedProject !== 'all' && m.project_key !== selectedProject) return false;
@@ -247,7 +227,7 @@ export default function ContextMemoryView() {
 
   // 键盘流高速分诊（↑/↓ 切换，待确认模式支持 Enter 批准 / P 批准并置顶 / E 聚焦编辑 / X 忽略进黑名单）
   useEffect(() => {
-    if (viewMode !== 'list' || showCreate || settingsOpen) return;
+    if (viewMode !== 'list' || showCreate) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -332,7 +312,7 @@ export default function ContextMemoryView() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewMode, showCreate, settingsOpen, filtered, selectedId, statusTab, selectMemory, refresh, notify]);
+  }, [viewMode, showCreate, filtered, selectedId, statusTab, selectMemory, refresh, notify]);
 
   const handleApproveAllCandidates = async () => {
     if (statusTab !== 'candidate' || filtered.length === 0) return;
@@ -488,41 +468,6 @@ export default function ContextMemoryView() {
     notify('已设为全局通用');
   };
 
-  const patchLakeSettings = async (patch: Record<string, unknown>, msg?: string) => {
-    const res = await fetch('/api/brain/settings', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    if (res.ok) {
-      setLakeSettings((await res.json()) as BrainSettingsRecord);
-      if (msg) notify(msg);
-    }
-  };
-
-  const handleImportExt = async (action: 'import_magpie' | 'import_claudemem') => {
-    try {
-      setImportingExt(action);
-      const res = await fetch('/api/brain/sessions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || '导入失败');
-      await refresh();
-      notify(
-        !json.foundDir && !json.foundDb
-          ? '本机未检测到对应目录'
-          : `已导入 ${json.imported} 条记忆（跳过 ${json.skipped}）`
-      );
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '导入失败');
-    } finally {
-      setImportingExt(null);
-    }
-  };
-
   const handlePromoteNote = async (id: string) => {
     const res = await fetch(`/api/brain/memories/${id}`, {
       method: 'PATCH',
@@ -538,12 +483,12 @@ export default function ContextMemoryView() {
 
   return (
     <div className="flex h-full w-full min-w-0 bg-[var(--surface-canvas)] overflow-hidden">
-      {/* 左栏：One Brain 轻量项目筛选（无需手动建空间，项目由会话与代码库自动识别） */}
+      {/* 左栏：轻量项目筛选（项目由会话与代码库自动识别） */}
       {viewMode === 'list' && (
-      <aside className="w-[205px] shrink-0 border-r border-[var(--border-hairline)] bg-[var(--surface-inspector)] flex flex-col overflow-hidden">
-        <div className="h-14 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
-          <span className="text-[12px] font-medium text-gray-500">项目筛选</span>
-          <span className="font-mono text-[10.5px] text-gray-400">One Brain</span>
+      <aside className="w-[180px] shrink-0 border-r border-[var(--border-hairline)] bg-[var(--surface-inspector)] flex flex-col overflow-hidden">
+        <div className="h-14 px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
+          <span className="text-[12px] font-medium text-gray-500">按项目筛选</span>
+          <span className="font-mono text-[10.5px] text-gray-400 tabular-nums">{projects.length}</span>
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
@@ -566,6 +511,7 @@ export default function ContextMemoryView() {
           {projects.map((proj) => {
             const active = selectedProject === proj.project_key;
             const isGlobal = proj.project_key === 'global';
+            const displayCount = projectCountMap.get(proj.project_key) ?? 0;
             return (
               <div
                 key={proj.project_key}
@@ -589,14 +535,14 @@ export default function ContextMemoryView() {
                     <span className="truncate">{isGlobal ? '通用' : proj.name}</span>
                   </span>
                   <span className="font-mono text-[11px] text-gray-400 tabular-nums shrink-0">
-                    {statusTab === 'candidate' ? proj.candidate_count ?? 0 : proj.memory_count ?? 0}
+                    {displayCount}
                   </span>
                 </button>
-                {!isGlobal && proj.memory_count > 0 && (
+                {!isGlobal && statusTab === 'active' && displayCount > 0 && (
                   <button
                     type="button"
                     onClick={() => void handleArchiveProject(proj.project_key, proj.name)}
-                    title={`一键归档「${proj.name}」的旧记忆`}
+                    title={`一键归档「${proj.name}」的活跃记忆`}
                     className="hidden group-hover:flex h-6 w-6 mr-1 items-center justify-center rounded text-gray-400 hover:text-gray-900 shrink-0"
                   >
                     <Archive className="h-3 w-3" />
@@ -656,50 +602,41 @@ export default function ContextMemoryView() {
             {toast && <span className="text-[11.5px] text-gray-400 truncate">· {toast}</span>}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {viewMode === 'list' && latestDream && !latestDream.undone && latestDream.change_count > 0 && (
-              <button
-                type="button"
-                onClick={handleUndoTidy}
-                title="撤销上次整理"
-                className="apple-btn-secondary h-7.5 px-2.5 text-[12px]"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {viewMode === 'list' && (
+          {viewMode === 'list' && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {latestDream && !latestDream.undone && latestDream.change_count > 0 && (
+                <button
+                  type="button"
+                  onClick={handleUndoTidy}
+                  title="撤销上次整理"
+                  className="apple-btn-secondary h-7.5 px-2.5 text-[12px]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleTidy}
                 disabled={tidying}
-                title="去重整理"
+                title="合并重复记忆并归档过时条目"
                 className="apple-btn-secondary h-7.5 px-2.5 text-[12px]"
               >
                 {tidying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
-                整理
+                去重整理
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              title="Context Lake 核心设置"
-              className="apple-btn-secondary h-7.5 px-2.5 text-[12px]"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              湖区设置
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setNewProject(selectedProject === 'all' ? 'global' : selectedProject);
-                setShowCreate(true);
-              }}
-              className="apple-btn-primary h-7.5 px-2.5 text-[12px]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新建
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewProject(selectedProject === 'all' ? 'global' : selectedProject);
+                  setShowCreate(true);
+                }}
+                className="apple-btn-primary h-7.5 px-2.5 text-[12px]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新建记忆
+              </button>
+            </div>
+          )}
         </header>
 
         {/* 二级筛选条（仅列表模式，所有筛选控件在任意桌面宽度均可见、不拥挤） */}
@@ -726,7 +663,9 @@ export default function ContextMemoryView() {
                 >
                   <span>{t.label}</span>
                   {typeof t.count === 'number' && t.count > 0 && (
-                    <span className="inline-flex h-1.5 w-1.5 rounded-full bg-amber-500" />
+                    <span className="inline-flex items-center rounded-full bg-amber-500/15 px-1.5 py-0 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
+                      {t.count}
+                    </span>
                   )}
                 </button>
               ))}
@@ -921,7 +860,7 @@ export default function ContextMemoryView() {
 
       {/* 右栏：极简详情检查器（仅在列表模式选中记忆时展示） */}
       {viewMode === 'list' && selectedMemory && (
-        <aside className="w-[320px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--surface-inspector)] flex flex-col overflow-hidden">
+        <aside className="w-[300px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--surface-inspector)] flex flex-col overflow-hidden">
           <div className="h-14 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
             <span className="text-[12px] font-medium text-gray-500">详情</span>
             <button
@@ -1158,174 +1097,6 @@ export default function ContextMemoryView() {
               </div>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* 右侧滑出：Context Lake 核心设置抽屉 */}
-      {settingsOpen && lakeSettings && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/25 backdrop-blur-[1px]"
-          onClick={() => setSettingsOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[430px] h-full bg-[var(--surface-elevated)] border-l border-[var(--border-hairline)] shadow-2xl flex flex-col overflow-hidden"
-          >
-            <div className="h-14 px-5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
-              <span className="text-[13.5px] font-semibold text-gray-900">Context Lake 核心设置</span>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="text-gray-400 hover:text-gray-900"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-6">
-              {/* 1. 自动化策略 */}
-              <div className="space-y-3.5">
-                <div className="text-[11.5px] font-medium text-gray-400">自动化策略</div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-[13px] font-medium text-gray-900">后台定时全源入库</div>
-                    <div className="text-[11.5px] text-gray-400">每 30 分钟增量同步待办、笔记、知识库与 AI 会话</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patchLakeSettings(
-                        { auto_distill_enabled: !lakeSettings.auto_distill_enabled },
-                        lakeSettings.auto_distill_enabled ? '已关闭后台提炼' : '已开启后台提炼'
-                      )
-                    }
-                    className={`h-7 px-3 rounded-lg text-[11.5px] font-medium border transition-colors shrink-0 ${
-                      lakeSettings.auto_distill_enabled
-                        ? 'bg-gray-900 text-white border-gray-900 dark:bg-white dark:text-gray-900'
-                        : 'border-[var(--border-hairline)] text-gray-500'
-                    }`}
-                  >
-                    {lakeSettings.auto_distill_enabled ? '已开启' : '未开启'}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-[13px] font-medium text-gray-900">定期自动去重整理</div>
-                    <div className="text-[11.5px] text-gray-400">合并重复条目、归档过时记忆（可随时撤销）</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patchLakeSettings(
-                        { dream_enabled: !lakeSettings.dream_enabled },
-                        lakeSettings.dream_enabled ? '已关闭自动整理' : '已开启自动整理'
-                      )
-                    }
-                    className={`h-7 px-3 rounded-lg text-[11.5px] font-medium border transition-colors shrink-0 ${
-                      lakeSettings.dream_enabled
-                        ? 'bg-gray-900 text-white border-gray-900 dark:bg-white dark:text-gray-900'
-                        : 'border-[var(--border-hairline)] text-gray-500'
-                    }`}
-                  >
-                    {lakeSettings.dream_enabled ? '已开启' : '未开启'}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-[13px] font-medium text-gray-900">会话扫描回溯范围</div>
-                    <div className="text-[11.5px] text-gray-400">读取本机历史 AI 对话的时间窗口</div>
-                  </div>
-                  <select
-                    value={lakeSettings.distill_lookback_days}
-                    onChange={(e) =>
-                      patchLakeSettings(
-                        { distill_lookback_days: Number(e.target.value) },
-                        '已更新扫描范围'
-                      )
-                    }
-                    className="apple-input h-8 w-28 text-[12px]"
-                  >
-                    {LOOKBACK_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* 2. 本机 AI 采集源 */}
-              <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-5">
-                <div className="text-[11.5px] font-medium text-gray-400">本机只读对话采集源</div>
-                <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-                  {LOCAL_AGENTS.map((agent) => {
-                    const enabled = Boolean(lakeSettings.enabled_agents[agent]);
-                    return (
-                      <div key={agent} className="flex items-center justify-between px-3 py-2.5">
-                        <div className="min-w-0 pr-3">
-                          <div className="text-[12.5px] font-medium text-gray-900">
-                            {AGENT_SOURCE_META[agent].label}
-                          </div>
-                          <div className="text-[10.5px] font-mono text-gray-400 truncate">
-                            {AGENT_SOURCE_META[agent].defaultPathsHint}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            patchLakeSettings({ enabled_agents: { [agent]: !enabled } })
-                          }
-                          className={`shrink-0 h-6 px-2.5 rounded-md text-[11px] font-medium border ${
-                            enabled
-                              ? 'border-gray-900/20 bg-gray-900/5 text-gray-900 dark:border-white/20 dark:bg-white/10 dark:text-white'
-                              : 'border-[var(--border-hairline)] text-gray-400'
-                          }`}
-                        >
-                          {enabled ? '启用' : '关闭'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 3. 迁移已有记忆库 */}
-              <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-5">
-                <div className="text-[11.5px] font-medium text-gray-400">迁移外部记忆库</div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={importingExt !== null}
-                    onClick={() => handleImportExt('import_magpie')}
-                    className="apple-btn-secondary h-8.5 text-[12px]"
-                  >
-                    {importingExt === 'import_magpie' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    导入 Magpie
-                  </button>
-                  <button
-                    type="button"
-                    disabled={importingExt !== null}
-                    onClick={() => handleImportExt('import_claudemem')}
-                    className="apple-btn-secondary h-8.5 text-[12px]"
-                  >
-                    {importingExt === 'import_claudemem' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    导入 claude-mem
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       )}
     </div>

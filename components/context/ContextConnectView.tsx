@@ -54,11 +54,13 @@ export default function ContextConnectView() {
   const [origin, setOrigin] = useState('');
   const [clientTag, setClientTag] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showManualSection, setShowManualSection] = useState(false);
   const [showJsonConfig, setShowJsonConfig] = useState(false);
 
   // Prompt digest sync
   const [loadingDigest, setLoadingDigest] = useState(true);
   const [publishing, setPublishing] = useState(false);
+  const [digestDirty, setDigestDirty] = useState(false);
   const [digestText, setDigestText] = useState('');
   const [charCount, setCharCount] = useState(0);
   const [budgetChars, setBudgetChars] = useState(6000);
@@ -242,6 +244,7 @@ export default function ContextConnectView() {
 
   const toggleTarget = (id: string) => {
     setTargets((prev) => prev.map((t) => (t.id === id ? { ...t, enabled: !t.enabled } : t)));
+    setDigestDirty(true);
   };
 
   const handlePublish = async () => {
@@ -257,6 +260,7 @@ export default function ContextConnectView() {
       setDigestText(data.digest?.markdown || '');
       setCharCount(data.digest?.charCount || 0);
       setTargets(data.targets || targets);
+      setDigestDirty(false);
       const synced = (data.results || []).filter(
         (r: { action: string }) => r.action === 'synced'
       ).length;
@@ -298,29 +302,35 @@ export default function ContextConnectView() {
     }
   };
 
+  const installedCount = installClients.filter((c) => c.installed).length;
+
   return (
     <div className="flex h-full w-full flex-col bg-[var(--surface-canvas)] overflow-hidden">
       <header className="h-14 px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3">
-          <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900">接入与检索</h1>
-          {toast && <span className="text-[11.5px] text-gray-400">· {toast}</span>}
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900">接入外部 AI</h1>
+          <span className="h-3.5 w-[1px] bg-[var(--border-hairline)]" />
+          <span className="text-[12px] text-gray-400 truncate">
+            一键配置 MCP 客户端与全局提示词同步
+          </span>
+          {toast && <span className="text-[11.5px] text-gray-500 truncate">· {toast}</span>}
         </div>
-        <span className="font-mono text-[11px] text-gray-400">
-          MCP · {MCP_CORE_TOOLS_CATALOG.length} tools
+        <span className="font-mono text-[11px] text-gray-400 shrink-0">
+          {installedCount > 0 ? `已接入 ${installedCount} 个客户端` : '暂未接入客户端'}
         </span>
       </header>
 
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
-        {/* 左栏：一键安全写入 + MCP 端点 + 提示词同步 */}
-        <div className="lg:col-span-5 overflow-y-auto p-6 space-y-7">
-          {/* 一键安全接入主流 AI 客户端 */}
+        {/* 左主栏（7/12）：一键接入 → 全局提示词同步 → 折叠的开发者手动配置 */}
+        <div className="lg:col-span-7 overflow-y-auto p-6 space-y-7">
+          {/* 1. 一键安全接入主流 AI 客户端 */}
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[12.5px] font-semibold text-gray-900">
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-900">
                 <Plug className="h-3.5 w-3.5 text-gray-400" />
                 一键安全接入本机 AI 客户端
               </div>
-              <label className="flex items-center gap-1.5 text-[11px] text-gray-500 cursor-pointer">
+              <label className="flex items-center gap-1.5 text-[11.5px] text-gray-500 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={installReadonly}
@@ -331,16 +341,21 @@ export default function ContextConnectView() {
                   }}
                   className="rounded accent-gray-900"
                 />
-                只读模式
+                以只读模式接入
               </label>
             </div>
-            <p className="text-[11px] text-gray-400 leading-relaxed">
-              写入前展示完整配置 Diff 并自动备份 <code className="font-mono">.newmind.bak</code>，绝不覆盖你原有的其他 MCP 服务。
+            <p className="text-[11.5px] text-gray-400 leading-relaxed">
+              写入前会展示完整 Diff 预览并自动备份原文件（<code className="font-mono">.newmind.bak</code>），绝不覆盖你原有的其他 MCP 服务。
             </p>
+            {installReadonly && (
+              <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11.5px] text-amber-700 dark:text-amber-400">
+                当前为只读模式：接下来点击「一键接入 / 更新」写入的配置，外部 AI 仅可检索上下文，无法写入或修改记忆。
+              </div>
+            )}
             <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
               {installClients.map((client) => (
-                <div key={client.id} className="px-3.5 py-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                <div key={client.id} className="px-4 py-3 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span
@@ -352,18 +367,18 @@ export default function ContextConnectView() {
                               : 'bg-gray-300'
                           }`}
                         />
-                        <span className="text-[12.5px] font-medium text-gray-900">{client.label}</span>
+                        <span className="text-[13px] font-medium text-gray-900">{client.label}</span>
                         {client.installed ? (
                           <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
                             已接入
                           </span>
                         ) : client.detected ? (
                           <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-gray-500">
-                            已探测
+                            已检测到
                           </span>
                         ) : null}
                       </div>
-                      <div className="pl-3.5 text-[10.5px] font-mono text-gray-400 truncate">
+                      <div className="pl-3.5 text-[10.5px] font-mono text-gray-400 truncate mt-0.5">
                         {client.configPath}
                       </div>
                     </div>
@@ -371,27 +386,31 @@ export default function ContextConnectView() {
                       <button
                         type="button"
                         onClick={() => void handlePreviewMcp(client, 'install')}
-                        className="apple-btn-secondary h-7 px-2.5 text-[11px]"
+                        className={
+                          client.installed
+                            ? 'apple-btn-secondary h-7.5 px-2.5 text-[11.5px]'
+                            : 'apple-btn-primary h-7.5 px-3 text-[11.5px]'
+                        }
                       >
-                        {client.installed ? '更新' : '一键接入'}
+                        {client.installed ? '更新配置' : '一键接入'}
                       </button>
                       {client.installed && (
                         <button
                           type="button"
                           onClick={() => void handlePreviewMcp(client, 'uninstall')}
                           title="安全卸载"
-                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-gray-400 hover:text-red-600"
+                          className="flex h-7.5 w-7.5 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-gray-400 hover:text-red-600"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
                   </div>
 
                   {client.supportsHook && (
-                    <div className="pl-3.5 pt-1 flex items-center justify-between gap-2 text-[11px] border-t border-dashed border-[var(--border-hairline)]">
+                    <div className="pl-3.5 pt-1.5 flex items-center justify-between gap-2 text-[11px] border-t border-dashed border-[var(--border-hairline)]">
                       <span className="text-gray-500">
-                        可选 Stop Hook（对话结束自动触发增量入湖）
+                        可选自动触发：对话结束时自动通知 NewMind 同步最新记录
                       </span>
                       <button
                         type="button"
@@ -409,137 +428,31 @@ export default function ContextConnectView() {
             </div>
           </section>
 
-          {/* MCP 服务 */}
-          <section className="space-y-3.5 border-t border-[var(--border-hairline)] pt-6">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[12.5px] font-semibold text-gray-900">
-                <Terminal className="h-3.5 w-3.5 text-gray-400" />
-                MCP Endpoint
-              </div>
-              <span className="font-mono text-[11px] text-gray-400">
-                7 个核心工具 · 只读 4 个
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1">
-              {CLIENT_PRESETS.map((preset) => {
-                const active = clientTag === preset.key;
-                return (
-                  <button
-                    key={preset.key || 'generic'}
-                    type="button"
-                    onClick={() => setClientTag(preset.key)}
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      active
-                        ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
-                        : 'text-gray-500 hover:text-gray-900 hover:bg-[var(--surface-subtle)]'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-3 py-2">
-                <code className="text-[11.5px] font-mono text-gray-800 truncate">{mcpUrl || '...'}</code>
-                <button
-                  type="button"
-                  onClick={() => copy('mcp', mcpUrl)}
-                  className="text-gray-400 hover:text-gray-900 shrink-0"
-                  title="复制默认端点"
-                >
-                  {copiedKey === 'mcp' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-3 py-1.5">
-                <code className="text-[11px] font-mono text-gray-500 truncate">{readonlyUrl || '...'}</code>
-                <button
-                  type="button"
-                  onClick={() => copy('ro', readonlyUrl)}
-                  className="text-[11px] text-gray-400 hover:text-gray-900 shrink-0"
-                >
-                  {copiedKey === 'ro' ? '已复制' : '只读'}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowJsonConfig((v) => !v)}
-                className="inline-flex items-center gap-1 text-[11.5px] text-gray-400 hover:text-gray-900"
-              >
-                {showJsonConfig ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                客户端 JSON 配置
-              </button>
-              {showJsonConfig && (
-                <div className="mt-2 relative">
-                  <pre className="rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-hairline)] p-3 text-[11px] font-mono text-gray-600 overflow-x-auto">
-                    {mcpSnippet}
-                  </pre>
-                  <button
-                    type="button"
-                    onClick={() => copy('json', mcpSnippet)}
-                    className="absolute right-2 top-2 rounded-md bg-[var(--surface-elevated)] border border-[var(--border-hairline)] px-2 py-0.5 text-[10.5px] text-gray-600"
-                  >
-                    {copiedKey === 'json' ? '已复制' : '复制'}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* 7 个核心工具清单与作用说明 */}
-            <div className="space-y-2 pt-1">
-              <div className="text-[11.5px] font-medium text-gray-500">
-                开放工具清单（{MCP_CORE_TOOLS_CATALOG.length}）
-              </div>
-              <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60">
-                {MCP_CORE_TOOLS_CATALOG.map((tool) => (
-                  <div key={tool.name} className="px-3.5 py-2.5 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <code className="font-mono text-[11.5px] font-semibold text-gray-900">
-                          {tool.name}
-                        </code>
-                        <span className="text-[11.5px] text-gray-500 truncate">{tool.label}</span>
-                      </div>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
-                          tool.readOnly
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : 'bg-[var(--surface-subtle)] text-gray-500'
-                        }`}
-                      >
-                        {tool.readOnly ? '只读' : '写入'}
-                      </span>
-                    </div>
-                    <p className="text-[11.5px] text-gray-500 leading-relaxed">
-                      {tool.description}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </section>
-
-          {/* 提示词自动同步 */}
+          {/* 2. 全局提示词同步（紧跟一键接入，不再被开发文档隔开） */}
           <section className="space-y-3.5 border-t border-[var(--border-hairline)] pt-6">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[12.5px] font-semibold text-gray-900">
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-900">
                 <FileCode2 className="h-3.5 w-3.5 text-gray-400" />
-                全局提示词同步
+                全局提示词文件同步（可选）
+                {digestDirty && (
+                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                    未保存
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2.5">
                 <span className="font-mono text-[11px] text-gray-400 tabular-nums">
-                  {charCount} / {budgetChars}
+                  {charCount} / {budgetChars} 字
                 </span>
                 <button
                   type="button"
                   onClick={handlePublish}
                   disabled={publishing}
-                  className="apple-btn-primary h-7 px-2.5 text-[11.5px]"
+                  className={
+                    digestDirty
+                      ? 'apple-btn-primary h-7.5 px-3 text-[11.5px]'
+                      : 'apple-btn-secondary h-7.5 px-3 text-[11.5px]'
+                  }
                 >
                   {publishing ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -550,6 +463,9 @@ export default function ContextConnectView() {
                 </button>
               </div>
             </div>
+            <p className="text-[11.5px] text-gray-400 leading-relaxed">
+              将核心置顶记忆以安全区块写入 CLAUDE.md / AGENTS.md / GEMINI.md，即使不触发 MCP 调用也能生效。
+            </p>
 
             <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
               {targets.map((t) => (
@@ -557,7 +473,7 @@ export default function ContextConnectView() {
                   key={t.id}
                   type="button"
                   onClick={() => toggleTarget(t.id)}
-                  className="w-full text-left flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-[var(--surface-inspector)] transition-colors first:rounded-t-xl last:rounded-b-xl"
+                  className="w-full text-left flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--surface-inspector)] transition-colors first:rounded-t-xl last:rounded-b-xl"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
@@ -574,78 +490,221 @@ export default function ContextConnectView() {
                       {t.filePath}
                     </div>
                   </div>
-                  <span className="text-[11px] text-gray-400 shrink-0">
-                    {t.enabled ? '已选' : '未选'}
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium shrink-0 ${
+                      t.enabled
+                        ? 'bg-gray-900/5 text-gray-900 dark:bg-white/10 dark:text-white'
+                        : 'text-gray-400'
+                    }`}
+                  >
+                    {t.enabled ? '已启用' : '未启用'}
                   </span>
                 </button>
               ))}
             </div>
 
-            <div className="flex items-center justify-between gap-3 text-[11.5px] text-gray-500">
+            <div className="flex flex-wrap items-center justify-between gap-3 text-[11.5px] text-gray-500">
               <div className="flex items-center gap-2">
-                <span>上限</span>
+                <span>字数上限</span>
                 <input
                   type="range"
                   min={2000}
                   max={10000}
                   step={500}
                   value={budgetChars}
-                  onChange={(e) => setBudgetChars(Number(e.target.value))}
-                  className="w-24 accent-gray-900 dark:accent-white"
+                  onChange={(e) => {
+                    setBudgetChars(Number(e.target.value));
+                    setDigestDirty(true);
+                  }}
+                  className="w-28 accent-gray-900 dark:accent-white"
                 />
               </div>
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={includeWhy}
-                  onChange={(e) => setIncludeWhy(e.target.checked)}
+                  onChange={(e) => {
+                    setIncludeWhy(e.target.checked);
+                    setDigestDirty(true);
+                  }}
                   className="rounded accent-gray-900"
                 />
-                含背景说明
+                包含背景说明
               </label>
-            </div>
-
-            <div>
               <button
                 type="button"
                 onClick={() => setShowPreview((v) => !v)}
-                className="inline-flex items-center gap-1 text-[11.5px] text-gray-400 hover:text-gray-900"
+                className="inline-flex items-center gap-1 text-[11.5px] text-gray-500 hover:text-gray-900"
               >
                 {showPreview ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                预览编译内容
+                预览生成内容
               </button>
-              {showPreview && (
-                <pre className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-3 text-[11px] font-mono text-gray-600 whitespace-pre-wrap leading-relaxed">
-                  {loadingDigest ? '加载中...' : digestText || '暂无可同步内容'}
-                </pre>
-              )}
             </div>
+
+            {showPreview && (
+              <pre className="max-h-56 overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-3 text-[11px] font-mono text-gray-600 whitespace-pre-wrap leading-relaxed">
+                {loadingDigest ? '加载中...' : digestText || '暂无可同步内容'}
+              </pre>
+            )}
+          </section>
+
+          {/* 3. 手动配置与开放工具说明（默认折叠，供开发者或其他客户端使用） */}
+          <section className="border-t border-[var(--border-hairline)] pt-5">
+            <button
+              type="button"
+              onClick={() => setShowManualSection((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 text-left group"
+            >
+              <div className="flex items-center gap-2 text-[12.5px] font-medium text-gray-600 group-hover:text-gray-900">
+                <Terminal className="h-3.5 w-3.5 text-gray-400" />
+                手动配置 MCP 地址与开放工具说明（开发者）
+              </div>
+              <span className="inline-flex items-center gap-1 text-[11px] text-gray-400">
+                {MCP_CORE_TOOLS_CATALOG.length} 个工具
+                {showManualSection ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              </span>
+            </button>
+
+            {showManualSection && (
+              <div className="mt-4 space-y-4">
+                <div className="flex flex-wrap items-center gap-1">
+                  {CLIENT_PRESETS.map((preset) => {
+                    const active = clientTag === preset.key;
+                    return (
+                      <button
+                        key={preset.key || 'generic'}
+                        type="button"
+                        onClick={() => setClientTag(preset.key)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                            : 'text-gray-500 hover:text-gray-900 hover:bg-[var(--surface-subtle)]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-3 py-2">
+                    <code className="text-[11.5px] font-mono text-gray-800 truncate">{mcpUrl || '...'}</code>
+                    <button
+                      type="button"
+                      onClick={() => copy('mcp', mcpUrl)}
+                      className="text-gray-400 hover:text-gray-900 shrink-0"
+                      title="复制默认端点"
+                    >
+                      {copiedKey === 'mcp' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-3 py-1.5">
+                    <code className="text-[11px] font-mono text-gray-500 truncate">{readonlyUrl || '...'}</code>
+                    <button
+                      type="button"
+                      onClick={() => copy('ro', readonlyUrl)}
+                      className="text-[11px] text-gray-400 hover:text-gray-900 shrink-0"
+                    >
+                      {copiedKey === 'ro' ? '已复制' : '复制只读'}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowJsonConfig((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11.5px] text-gray-500 hover:text-gray-900"
+                  >
+                    {showJsonConfig ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                    查看 JSON 配置片段
+                  </button>
+                  {showJsonConfig && (
+                    <div className="mt-2 relative">
+                      <pre className="rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-hairline)] p-3 text-[11px] font-mono text-gray-600 overflow-x-auto">
+                        {mcpSnippet}
+                      </pre>
+                      <button
+                        type="button"
+                        onClick={() => copy('json', mcpSnippet)}
+                        className="absolute right-2 top-2 rounded-md bg-[var(--surface-elevated)] border border-[var(--border-hairline)] px-2 py-0.5 text-[10.5px] text-gray-600"
+                      >
+                        {copiedKey === 'json' ? '已复制' : '复制'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <div className="text-[11.5px] font-medium text-gray-500">
+                    开放的 MCP 工具（{MCP_CORE_TOOLS_CATALOG.length}）
+                  </div>
+                  <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60">
+                    {MCP_CORE_TOOLS_CATALOG.map((tool) => (
+                      <div key={tool.name} className="px-3.5 py-2.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <code className="font-mono text-[11.5px] font-semibold text-gray-900">
+                              {tool.name}
+                            </code>
+                            <span className="text-[11.5px] text-gray-500 truncate">{tool.label}</span>
+                          </div>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
+                              tool.readOnly
+                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                                : 'bg-[var(--surface-subtle)] text-gray-500'
+                            }`}
+                          >
+                            {tool.readOnly ? '只读' : '写入'}
+                          </span>
+                        </div>
+                        <p className="text-[11.5px] text-gray-500 leading-relaxed">
+                          {tool.description}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
         </div>
 
-        {/* 右栏：Spotlight 风格的上下文检索试炼场 */}
-        <div className="lg:col-span-7 flex flex-col min-h-0 overflow-hidden bg-[var(--surface-inspector)]/40">
-          <div className="p-6 border-b border-[var(--border-hairline)] bg-[var(--surface-canvas)] space-y-3 shrink-0">
+        {/* 右侧辅栏（5/12）：检索效果测试 */}
+        <div className="lg:col-span-5 flex flex-col min-h-0 overflow-hidden bg-[var(--surface-inspector)]/40">
+          <div className="p-5 border-b border-[var(--border-hairline)] bg-[var(--surface-canvas)] space-y-3 shrink-0">
             <div className="flex items-center justify-between">
-              <span className="text-[12.5px] font-semibold text-gray-900">检索试炼场</span>
-              <span className="font-mono text-[11px] text-gray-400">recall_context</span>
+              <span className="text-[13px] font-semibold text-gray-900">检索效果测试</span>
+              <span className="text-[11px] text-gray-400">预览外部 AI 会搜到什么</span>
             </div>
 
             <form onSubmit={handleSearch} className="space-y-2.5">
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
                   <input
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="模拟外部 AI 提问，测试上下文命中效果..."
-                    className="apple-input h-9.5 pl-9 pr-3 text-[13px]"
+                    placeholder="输入问题或关键词测试命中..."
+                    className="apple-input h-9 pl-8.5 pr-3 text-[12.5px]"
                   />
                 </div>
+                <button
+                  type="submit"
+                  disabled={searching || !query.trim()}
+                  className="apple-btn-primary h-9 px-3.5 text-[12px] shrink-0"
+                >
+                  {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '测试'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                 <select
                   value={project}
                   onChange={(e) => setProject(e.target.value)}
-                  className="apple-input h-9.5 w-36 text-[12px]"
+                  className="apple-input h-7 w-28 text-[11.5px]"
                 >
                   <option value="">自动项目</option>
                   {projects
@@ -656,32 +715,23 @@ export default function ContextConnectView() {
                       </option>
                     ))}
                 </select>
-                <button
-                  type="submit"
-                  disabled={searching || !query.trim()}
-                  className="apple-btn-primary h-9.5 px-4 text-[12.5px] shrink-0"
-                >
-                  {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : '检索'}
-                </button>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                 <div className="flex items-center rounded-lg bg-[var(--surface-subtle)] p-0.5">
                   <button
                     type="button"
                     onClick={() => setRouteMode('auto')}
-                    className={`rounded-md px-2.5 py-0.5 font-medium ${
+                    className={`rounded-md px-2 py-0.5 font-medium ${
                       routeMode === 'auto'
                         ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-xs'
                         : 'text-gray-500'
                     }`}
                   >
-                    自动路由
+                    自动选择
                   </button>
                   <button
                     type="button"
                     onClick={() => setRouteMode('explicit')}
-                    className={`rounded-md px-2.5 py-0.5 font-medium ${
+                    className={`rounded-md px-2 py-0.5 font-medium ${
                       routeMode === 'explicit'
                         ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-xs'
                         : 'text-gray-500'
@@ -715,8 +765,8 @@ export default function ContextConnectView() {
 
           <div className="flex-1 overflow-y-auto">
             {!result ? (
-              <div className="flex h-full items-center justify-center p-8 text-[12.5px] text-gray-400">
-                输入关键词测试外部 AI 将会获取的上下文片段与排序
+              <div className="flex h-full items-center justify-center p-8 text-center text-[12px] text-gray-400 leading-relaxed">
+                在这里输入一个问题，验证外部 AI 调用 NewMind 时会收到哪些记忆、笔记或资料
               </div>
             ) : result.items.length === 0 ? (
               <div className="flex h-full items-center justify-center p-8 text-[12.5px] text-gray-400">
@@ -724,21 +774,21 @@ export default function ContextConnectView() {
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">
-                <div className="px-6 py-2.5 bg-[var(--surface-inspector)] flex items-center justify-between text-[11px] font-mono text-gray-400">
+                <div className="px-5 py-2 bg-[var(--surface-inspector)] flex items-center justify-between text-[11px] font-mono text-gray-400">
                   <span>
-                    {result.total} hits · {result.routed_mode}
+                    命中 {result.total} 条
                     {result.matched_project ? ` · ${result.matched_project.name}` : ''}
                   </span>
                   <span>{result.searched_layers.map((l) => SOURCE_BADGE[l]).join(' / ')}</span>
                 </div>
                 {result.items.map((item) => (
-                  <div key={`${item.layer}-${item.id}`} className="px-6 py-4 space-y-1.5 bg-[var(--surface-canvas)]">
+                  <div key={`${item.layer}-${item.id}`} className="px-5 py-3.5 space-y-1.5 bg-[var(--surface-canvas)]">
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-gray-600 shrink-0">
                           {SOURCE_BADGE[item.layer]}
                         </span>
-                        <span className="text-[13px] font-medium text-gray-900 truncate">
+                        <span className="text-[12.5px] font-medium text-gray-900 truncate">
                           {item.title}
                         </span>
                       </div>
@@ -746,7 +796,7 @@ export default function ContextConnectView() {
                         {Math.round(item.score * 100)}%
                       </span>
                     </div>
-                    <p className="text-[12.5px] text-gray-500 whitespace-pre-wrap leading-relaxed">
+                    <p className="text-[12px] text-gray-500 whitespace-pre-wrap leading-relaxed line-clamp-4">
                       {item.snippet}
                     </p>
                   </div>

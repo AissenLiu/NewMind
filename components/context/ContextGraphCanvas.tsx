@@ -534,11 +534,15 @@ export default function ContextGraphCanvas({ graph, loading, onRefresh }: Props)
             <Loader2 className="h-5 w-5 animate-spin" />
           </div>
         ) : filteredGraph.nodes.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-center px-6">
-            <p className="text-[13px] text-gray-500">当前图谱暂无节点</p>
-            <p className="text-[11.5px] text-gray-400">
-              在「观测 → 入库观测」执行全源一键入库后，笔记、知识库文档、记忆与会话会自动编织成全局知识图谱
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-center px-6">
+            <p className="text-[13px] font-medium text-gray-600">当前图谱暂无节点</p>
+            <p className="text-[11.5px] text-gray-400 max-w-md leading-relaxed">
+              在「来源」页点击「同步上下文」后，笔记、知识库文档、长期记忆与 AI 对话会自动关联成全局知识图谱
             </p>
+            <Link href="/context/sources" className="apple-btn-secondary h-8 px-3 text-[12px]">
+              前往来源页同步
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
           </div>
         ) : (
           <canvas

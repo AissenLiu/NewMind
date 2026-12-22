@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowUpRight, CheckCircle2, Loader2, Plug, Radar, RefreshCw, Search, Sparkles, X } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, Loader2, Plug, Radar, Search, Sparkles, X } from 'lucide-react';
 import type { McpTraceLayer, McpTraceSummary } from '@/lib/mcp/audit';
 import ContextFlowCanvas, {
   LAYER_SHORT_LABEL,
@@ -78,12 +78,26 @@ export default function ContextOverview() {
   const [data, setData] = useState<OverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [ingesting, setIngesting] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(true);
   const [quickQuery, setQuickQuery] = useState('');
   const [quickTesting, setQuickTesting] = useState(false);
   const [quickHitText, setQuickHitText] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      setOnboardingDismissed(localStorage.getItem('newmind-context-onboarding-dismissed') === '1');
+    } catch {
+      setOnboardingDismissed(false);
+    }
+  }, []);
+
+  const dismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    try {
+      localStorage.setItem('newmind-context-onboarding-dismissed', '1');
+    } catch {}
+  };
 
   const handleQuickTestRecall = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,7 +112,9 @@ export default function ContextOverview() {
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || '试搜失败');
       setQuickHitText(
-        `命中 ${json.total ?? 0} 条（引擎：${json.engine_tier || 'sqlite_fts5'}）`
+        json.total > 0
+          ? `命中 ${json.total} 条相关上下文`
+          : '暂未命中，先点左方「同步上下文」再试'
       );
     } catch (err) {
       setQuickHitText(err instanceof Error ? err.message : '试搜失败');
@@ -151,33 +167,11 @@ export default function ContextOverview() {
       }>;
       const m = results.reduce((s, r) => s + (r.memoriesCreated || 0), 0);
       const c = results.reduce((s, r) => s + (r.candidatesCreated || 0), 0);
-      showToast(`四源入库完成：生效 ${m} 条，待确认 ${c} 条`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '入库失败');
-    } finally {
-      setIngesting(false);
-    }
-  };
-
-  const handleQuickSyncDigest = async () => {
-    try {
-      setSyncing(true);
-      const res = await fetch('/api/brain/digest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || '同步失败');
-      await load();
-      const synced = (json.results || []).filter(
-        (r: { action: string }) => r.action === 'synced'
-      ).length;
-      showToast(synced > 0 ? `已同步至 ${synced} 个 AI 提示词` : '请先在「接入」页勾选目标 AI');
+      showToast(`同步完成：新增 ${m} 条生效记忆，${c} 条待确认`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '同步失败');
     } finally {
-      setSyncing(false);
+      setIngesting(false);
     }
   };
 
@@ -187,10 +181,10 @@ export default function ContextOverview() {
       {
         id: 'tasks',
         label: '待办',
-        sublabel: '高频碎片与当下行动',
+        sublabel: '日常行动与优先级',
         count: data.counts.activeTasks,
         unit: '未完',
-        href: '/',
+        href: '/context/sources?source=tasks',
         active: data.counts.activeTasks > 0,
       },
       {
@@ -199,25 +193,25 @@ export default function ContextOverview() {
         sublabel: '沉淀的个人经验',
         count: data.counts.notesTotal,
         unit: '篇',
-        href: '/notes',
+        href: '/context/sources?source=notes',
         active: data.counts.notesTotal > 0,
       },
       {
         id: 'kb',
         label: '知识库',
-        sublabel: '文档与体系资料',
+        sublabel: '外部文档与参考资料',
         count: data.counts.kbDocsTotal,
         unit: '文档',
-        href: '/knowledge',
+        href: '/context/sources?source=kb',
         active: data.counts.kbDocsTotal > 0 || data.counts.kbTotal > 0,
       },
       {
         id: 'sessions',
         label: 'AI 会话',
-        sublabel: '自动采集的对话记录',
+        sublabel: '本机 AI 聊天记录',
         count: data.counts.sessionsTotal,
         unit: '段',
-        href: '/context/sources',
+        href: '/context/sources?source=sessions',
         active: data.counts.sessionsTotal > 0,
       },
     ];
@@ -282,11 +276,11 @@ export default function ContextOverview() {
       <header className="h-14 px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900">
-            Context Lake
+            Context 概览
           </h1>
           <span className="h-3.5 w-[1px] bg-[var(--border-hairline)]" />
           <span className="text-[12px] text-gray-400 truncate">
-            全局上下文流向大屏
+            个人上下文汇总与外部 AI 路由流向
           </span>
           {toast && (
             <span className="ml-2 text-[11.5px] text-gray-500 truncate">· {toast}</span>
@@ -301,22 +295,136 @@ export default function ContextOverview() {
             className="apple-btn-secondary h-8 px-3 text-[12px]"
           >
             {ingesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            全源入库
+            同步上下文
           </button>
-          <button
-            type="button"
-            onClick={handleQuickSyncDigest}
-            disabled={syncing}
+          <Link
+            href="/context/connect"
             className="apple-btn-primary h-8 px-3 text-[12px]"
           >
-            {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            同步提示词
-          </button>
+            <Plug className="h-3.5 w-3.5" />
+            接入外部 AI
+          </Link>
         </div>
       </header>
 
-      {/* 全屏居中大屏舞台（无滚动割裂感） */}
-      <div className="relative flex-1 flex flex-col min-h-0 overflow-hidden">
+      {/* 主舞台（空态引导采用自然流排版，绝不遮挡画布） */}
+      <div className="relative flex-1 flex flex-col min-h-0 overflow-y-auto">
+        {!onboardingDismissed &&
+          data.counts.activeMemories === 0 &&
+          activeAgents.length === 0 && (
+            <div className="mx-6 mt-4 shrink-0">
+              <div className="mx-auto max-w-[1000px] rounded-2xl border border-gray-900/12 dark:border-white/15 bg-[var(--surface-elevated)] p-4 shadow-xs">
+                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)]">
+                  <div className="flex items-center gap-2 text-[12.5px] font-semibold text-gray-900">
+                    <Sparkles className="h-3.5 w-3.5 text-gray-500" />
+                    3 步开启个人 AI 上下文中心（无需配置 API Key 也可先体验）
+                  </div>
+                  <button
+                    type="button"
+                    onClick={dismissOnboarding}
+                    className="text-gray-400 hover:text-gray-900"
+                    title="收起引导"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {/* Step 1 */}
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
+                        <span>STEP 01</span>
+                        {data.counts.sessionsTotal > 0 && (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        )}
+                      </div>
+                      <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
+                        汇总本机工作上下文
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-gray-500 leading-relaxed">
+                        已发现 {data.counts.sessionsTotal} 段 AI 对话、{data.counts.notesTotal} 篇笔记、{data.counts.activeTasks} 条待办。
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={ingesting}
+                        onClick={handleQuickIngestAll}
+                        className="apple-btn-primary h-7 px-2.5 text-[11px] flex-1 justify-center"
+                      >
+                        {ingesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Radar className="h-3 w-3" />}
+                        同步上下文
+                      </button>
+                      <Link
+                        href="/context/sources"
+                        className="apple-btn-secondary h-7 px-2 text-[11px]"
+                      >
+                        管理来源
+                      </Link>
+                    </div>
+                  </div>
+
+                  {/* Step 2 */}
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
+                        <span>STEP 02</span>
+                        {data.settings.digest_synced_count > 0 && (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        )}
+                      </div>
+                      <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
+                        一键接入外部 AI
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-gray-500 leading-relaxed">
+                        自动安全写入 Claude Code / Cursor / Antigravity / Codex，修改前先预览并备份原配置。
+                      </p>
+                    </div>
+                    <Link
+                      href="/context/connect"
+                      className="apple-btn-secondary h-7 px-2.5 text-[11px] justify-center"
+                    >
+                      <Plug className="h-3 w-3" />
+                      前往接入 →
+                    </Link>
+                  </div>
+
+                  {/* Step 3 */}
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-mono text-gray-400">STEP 03</div>
+                      <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
+                        试搜验证命中效果
+                      </div>
+                    </div>
+                    <form onSubmit={handleQuickTestRecall} className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          value={quickQuery}
+                          onChange={(e) => setQuickQuery(e.target.value)}
+                          placeholder="搜一条待办或笔记关键词..."
+                          className="apple-input h-7 text-[11.5px] flex-1"
+                        />
+                        <button
+                          type="submit"
+                          disabled={quickTesting || !quickQuery.trim()}
+                          className="apple-btn-primary h-7 px-2.5 text-[11px] shrink-0"
+                        >
+                          {quickTesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />}
+                        </button>
+                      </div>
+                      {quickHitText && (
+                        <div className="text-[10.5px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                          {quickHitText}
+                        </div>
+                      )}
+                    </form>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
         <ContextFlowCanvas
           sources={flowSources}
           agents={activeAgents}
@@ -330,121 +438,6 @@ export default function ContextOverview() {
           }}
           activeTrace={latestTrace}
         />
-
-        {/* 新用户 3 分钟首秀闭环：空态自动内嵌，跑通或关闭后自动收起 */}
-        {!onboardingDismissed &&
-          data.counts.activeMemories === 0 &&
-          activeAgents.length === 0 && (
-            <div className="pointer-events-auto absolute inset-x-6 bottom-5 z-20 mx-auto max-w-4xl rounded-2xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-elevated)]/96 backdrop-blur-xl p-4 shadow-2xl">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-hairline)]">
-                <div className="flex items-center gap-2 text-[12.5px] font-semibold text-gray-900">
-                  <Sparkles className="h-3.5 w-3.5 text-gray-500" />
-                  3 分钟启动你的本地 AI 第二大脑（零 API Key 也可先体验）
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOnboardingDismissed(true)}
-                  className="text-gray-400 hover:text-gray-900"
-                  title="暂时收起"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3">
-                {/* Step 1 */}
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2.5">
-                  <div>
-                    <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
-                      <span>STEP 01</span>
-                      {data.counts.sessionsTotal > 0 && (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      )}
-                    </div>
-                    <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
-                      扫描与入湖本机上下文
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-gray-500 leading-relaxed">
-                      已探测 {data.counts.sessionsTotal} 段本机 AI 会话、{data.counts.notesTotal} 篇笔记与 {data.counts.activeTasks} 条待办。
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={ingesting}
-                      onClick={handleQuickIngestAll}
-                      className="apple-btn-primary h-7 px-2.5 text-[11px] flex-1 justify-center"
-                    >
-                      {ingesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Radar className="h-3 w-3" />}
-                      一键全源入湖
-                    </button>
-                    <Link
-                      href="/context/sources"
-                      className="apple-btn-secondary h-7 px-2 text-[11px]"
-                    >
-                      查看来源
-                    </Link>
-                  </div>
-                </div>
-
-                {/* Step 2 */}
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2.5">
-                  <div>
-                    <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
-                      <span>STEP 02</span>
-                      {data.settings.digest_synced_count > 0 && (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      )}
-                    </div>
-                    <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
-                      一键接入外部 AI 客户端
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-gray-500 leading-relaxed">
-                      预览 Diff 安全写入 Claude Code / Cursor / Antigravity / Codex，自动备份原配置。
-                    </p>
-                  </div>
-                  <Link
-                    href="/context/connect"
-                    className="apple-btn-secondary h-7 px-2.5 text-[11px] justify-center"
-                  >
-                    <Plug className="h-3 w-3" />
-                    前往一键接入 MCP →
-                  </Link>
-                </div>
-
-                {/* Step 3 */}
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2">
-                  <div>
-                    <div className="text-[11px] font-mono text-gray-400">STEP 03</div>
-                    <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
-                      当场试搜验证命中
-                    </div>
-                  </div>
-                  <form onSubmit={handleQuickTestRecall} className="space-y-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        value={quickQuery}
-                        onChange={(e) => setQuickQuery(e.target.value)}
-                        placeholder="搜一条待办或笔记词..."
-                        className="apple-input h-7 text-[11.5px] flex-1"
-                      />
-                      <button
-                        type="submit"
-                        disabled={quickTesting || !quickQuery.trim()}
-                        className="apple-btn-primary h-7 px-2.5 text-[11px] shrink-0"
-                      >
-                        {quickTesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />}
-                      </button>
-                    </div>
-                    {quickHitText && (
-                      <div className="text-[10.5px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
-                        {quickHitText}
-                      </div>
-                    )}
-                  </form>
-                </div>
-              </div>
-            </div>
-          )}
       </div>
 
       {/* 底部极简实时状态 HUD 条 */}
@@ -486,7 +479,7 @@ export default function ContextOverview() {
             </p>
           ) : (
             <p className="truncate text-gray-400">
-              当前暂无外部 Agent 调用记录
+              MCP 服务就绪 · 接入外部 AI 后这里会实时显示每次检索与命中记录
             </p>
           )}
         </div>

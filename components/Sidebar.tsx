@@ -98,6 +98,7 @@ export default function Sidebar() {
   const [extensionsOpen, setExtensionsOpen] = useState(false);
   const [pendingInboxCount, setPendingInboxCount] = useState(0);
   const [hasLiveMcp, setHasLiveMcp] = useState(false);
+  const [todayMcpCalls, setTodayMcpCalls] = useState(0);
 
   const isExtensionRoute = pathname.startsWith('/pomodoro') || pathname.startsWith('/widgets');
   const showExtensions = extensionsOpen || isExtensionRoute;
@@ -193,6 +194,7 @@ export default function Sidebar() {
       .then((data) => {
         if (!active || !data) return;
         setPendingInboxCount(data?.proActive ? Number(data?.counts?.candidateMemories || 0) : 0);
+        setTodayMcpCalls(data?.proActive ? Number(data?.counts?.todayMcpCalls || 0) : 0);
         setHasLiveMcp(
           Boolean(
             data?.proActive &&
@@ -452,13 +454,27 @@ export default function Sidebar() {
         {isContextMode && !isCollapsed && (
           <Link
             href="/context/connect"
-            className="mb-2 flex items-center justify-between rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-2.5 py-2 text-[11px] font-mono text-gray-500 hover:text-gray-900 transition-colors"
+            className="mb-2 flex items-center justify-between rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-2.5 py-2 text-[11px] text-gray-500 hover:text-gray-900 transition-colors"
           >
-            <span className="flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              MCP
+            <span className="flex items-center gap-1.5 font-medium">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  hasLiveMcp
+                    ? 'bg-emerald-500 animate-pulse'
+                    : todayMcpCalls > 0
+                    ? 'bg-emerald-500/70'
+                    : 'bg-gray-300 dark:bg-gray-600'
+                }`}
+              />
+              MCP 服务
             </span>
-            <span>7 tools</span>
+            <span className="font-mono text-[10.5px] text-gray-400">
+              {hasLiveMcp
+                ? '调用中'
+                : todayMcpCalls > 0
+                ? `今日 ${todayMcpCalls} 次`
+                : '去接入 →'}
+            </span>
           </Link>
         )}
 

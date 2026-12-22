@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Check,
   Database,
+  Download,
   LayoutList,
   Loader2,
   MessageSquare,
@@ -11,7 +13,7 @@ import {
   Play,
   Radar,
   Search,
-  Shield,
+  SlidersHorizontal,
   Sparkles,
   Upload,
   X,
@@ -134,7 +136,15 @@ const LOCAL_AGENTS: Array<Exclude<AgentSourceType, 'web_import'>> = [
   'cline',
 ];
 
+const LOOKBACK_OPTIONS = [
+  { value: -1, label: '全部历史' },
+  { value: 90, label: '最近 90 天' },
+  { value: 30, label: '最近 30 天' },
+  { value: 7, label: '最近 7 天' },
+];
+
 export default function ContextSourcesView() {
+  const searchParams = useSearchParams();
   const [loading, setLoading] = useState(true);
   const [ingestion, setIngestion] = useState<SourcesObserveIngestion | null>(null);
   const [sessions, setSessions] = useState<AgentSessionRecord[]>([]);
@@ -156,14 +166,15 @@ export default function ContextSourcesView() {
   const [extractingAll, setExtractingAll] = useState(false);
   const [extractingId, setExtractingId] = useState<string | null>(null);
 
-  // Import web drawer
+  // Import web & external memory drawer
   const [importDrawerOpen, setImportDrawerOpen] = useState(false);
   const [webTitle, setWebTitle] = useState('');
   const [webProjectKey, setWebProjectKey] = useState('global');
   const [webRawText, setWebRawText] = useState('');
   const [importingWeb, setImportingWeb] = useState(false);
+  const [importingExt, setImportingExt] = useState<string | null>(null);
 
-  // Privacy blacklist & scanner settings drawer
+  // Unified automation, privacy & scanner settings drawer
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [blockedPathsText, setBlockedPathsText] = useState('');
   const [blockedTagsText, setBlockedTagsText] = useState('');
@@ -176,6 +187,16 @@ export default function ContextSourcesView() {
     setToast(msg);
     window.setTimeout(() => setToast((c) => (c === msg ? null : c)), 3500);
   }, []);
+
+  useEffect(() => {
+    const src = searchParams.get('source');
+    if (src === 'sessions') {
+      setSubTab('sessions');
+    } else if (src === 'tasks' || src === 'notes' || src === 'kb') {
+      setSubTab('pipeline');
+      setLayerFilter(src);
+    }
+  }, [searchParams]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -276,10 +297,10 @@ export default function ContextSourcesView() {
       } else {
         const m = results.reduce((s, r) => s + (r.memoriesCreated || 0), 0);
         const c = results.reduce((s, r) => s + (r.candidatesCreated || 0), 0);
-        notify(`全源入库完成：新增 ${m} 条生效记忆、${c} 条待确认`);
+        notify(`同步完成：新增 ${m} 条生效记忆、${c} 条待确认`);
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : '入库失败');
+      notify(err instanceof Error ? err.message : '同步失败');
     } finally {
       setIngestingSource(null);
     }
@@ -447,17 +468,45 @@ export default function ContextSourcesView() {
     }
   };
 
-  const toggleAgentEnabled = async (agent: Exclude<AgentSourceType, 'web_import'>) => {
-    if (!settings) return;
-    const nextVal = !settings.enabled_agents[agent];
+  const patchSettingsInstant = async (patch: Record<string, unknown>, msg?: string) => {
     const res = await fetch('/api/brain/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled_agents: { [agent]: nextVal } }),
+      body: JSON.stringify(patch),
     });
     if (res.ok) {
       setSettings((await res.json()) as BrainSettingsRecord);
+      if (msg) notify(msg);
     }
+  };
+
+  const handleImportExt = async (action: 'import_magpie' | 'import_claudemem') => {
+    try {
+      setImportingExt(action);
+      const res = await fetch('/api/brain/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || '导入失败');
+      await loadAll();
+      notify(
+        !json.foundDir && !json.foundDb
+          ? '本机未检测到对应目录'
+          : `已导入 ${json.imported} 条记忆（跳过 ${json.skipped}）`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '导入失败');
+    } finally {
+      setImportingExt(null);
+    }
+  };
+
+  const toggleAgentEnabled = async (agent: Exclude<AgentSourceType, 'web_import'>) => {
+    if (!settings) return;
+    const nextVal = !settings.enabled_agents[agent];
+    await patchSettingsInstant({ enabled_agents: { [agent]: nextVal } });
   };
 
   if (loading || !ingestion) {
@@ -477,7 +526,7 @@ export default function ContextSourcesView() {
           </h1>
           <span className="h-3.5 w-[1px] bg-[var(--border-hairline)]" />
           <span className="text-[12px] text-gray-400 truncate">
-            L1~L4 四源增量入湖、本机 AI 会话与隐私屏蔽
+            管理待办、笔记、知识库与本机 AI 对话的同步和隐私规则
           </span>
           {toast && <span className="text-[11.5px] text-gray-500 truncate">· {toast}</span>}
         </div>
@@ -488,8 +537,8 @@ export default function ContextSourcesView() {
             onClick={() => setPrivacyOpen(true)}
             className="apple-btn-secondary h-8 px-2.5 text-[12px]"
           >
-            <Shield className="h-3.5 w-3.5" />
-            隐私与采集源
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            采集与隐私设置
           </button>
           <button
             type="button"
@@ -497,16 +546,7 @@ export default function ContextSourcesView() {
             className="apple-btn-secondary h-8 px-2.5 text-[12px]"
           >
             <Upload className="h-3.5 w-3.5" />
-            导入网页对话
-          </button>
-          <button
-            type="button"
-            onClick={handleScan}
-            disabled={scanning}
-            className="apple-btn-secondary h-8 px-2.5 text-[12px]"
-          >
-            {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}
-            扫描本机
+            导入对话
           </button>
           <button
             type="button"
@@ -519,12 +559,12 @@ export default function ContextSourcesView() {
             ) : (
               <Sparkles className="h-3.5 w-3.5" />
             )}
-            全源一键入湖
+            同步上下文
           </button>
         </div>
       </header>
 
-      {/* 顶部四源管道卡片 */}
+      {/* 顶部四源状态卡片 */}
       <div className="px-6 py-4 border-b border-[var(--border-hairline)] bg-[var(--surface-inspector)]/50 grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
         {(ingestion.sources ?? []).map((src) => {
           const meta = INGEST_SOURCE_META[src.source];
@@ -543,7 +583,12 @@ export default function ContextSourcesView() {
               key={src.source}
               onClick={() => {
                 if (src.source === 'sessions') {
-                  setSubTab('sessions');
+                  if (subTab === 'sessions') {
+                    setSubTab('pipeline');
+                    setLayerFilter('all');
+                  } else {
+                    setSubTab('sessions');
+                  }
                 } else {
                   setSubTab('pipeline');
                   setLayerFilter((prev) => (prev === src.source ? 'all' : src.source));
@@ -569,7 +614,7 @@ export default function ContextSourcesView() {
                   }}
                   className="rounded-md border border-[var(--border-hairline)] px-2 py-0.5 text-[10.5px] font-medium text-gray-600 hover:bg-gray-900 hover:text-white dark:hover:bg-white dark:hover:text-gray-900 transition-colors disabled:opacity-50"
                 >
-                  {busy ? '入湖中...' : '立即入湖'}
+                  {busy ? '同步中...' : '立即同步'}
                 </button>
               </div>
 
@@ -583,7 +628,7 @@ export default function ContextSourcesView() {
                   </span>
                 </div>
                 <span className="font-mono text-[10.5px] text-emerald-600 dark:text-emerald-400 tabular-nums">
-                  产记忆 {src.memoriesProduced}
+                  已产记忆 {src.memoriesProduced}
                 </span>
               </div>
 
@@ -595,7 +640,13 @@ export default function ContextSourcesView() {
                   />
                 </div>
                 <div className="flex items-center justify-between text-[10.5px] text-gray-400">
-                  <span>{src.pendingItems > 0 ? `待处理 ${src.pendingItems}` : '已全部同步'}</span>
+                  <span>
+                    {src.totalItems === 0
+                      ? '暂无内容'
+                      : src.pendingItems > 0
+                      ? `可更新 ${src.pendingItems} 项`
+                      : '已是最新'}
+                  </span>
                   <span className="font-mono tabular-nums">{pct}%</span>
                 </div>
               </div>
@@ -621,7 +672,7 @@ export default function ContextSourcesView() {
                     : 'text-gray-500 hover:text-gray-900'
                 }`}
               >
-                四源入湖流水
+                同步记录
               </button>
               <button
                 type="button"
@@ -632,7 +683,7 @@ export default function ContextSourcesView() {
                     : 'text-gray-500 hover:text-gray-900'
                 }`}
               >
-                AI 会话队列 ({sessions.length})
+                本机 AI 会话 ({sessions.length})
               </button>
             </div>
 
@@ -664,7 +715,7 @@ export default function ContextSourcesView() {
                 >
                   <option value="all">全部状态</option>
                   <option value="discovered">待提炼</option>
-                  <option value="distilled">已入湖</option>
+                  <option value="distilled">已同步</option>
                   <option value="error">异常</option>
                 </select>
                 <div className="relative w-36">
@@ -681,77 +732,104 @@ export default function ContextSourcesView() {
           </div>
 
           {subTab === 'pipeline' ? (
-            <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
-              {(ingestion.recentLogs ?? [])
-                .filter((l) => layerFilter === 'all' || l.source_layer === layerFilter)
-                .map((log) => (
-                  <div
-                    key={log.id}
-                    className="px-5 py-3 flex items-center justify-between gap-3 text-[12px]"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                          log.ok ? 'bg-emerald-500' : 'bg-red-500'
-                        }`}
-                      />
-                      <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-gray-600 shrink-0">
-                        {SOURCE_BADGE_MAP[log.source_layer] || log.source_layer}
-                      </span>
-                      <span className="text-gray-800 truncate">{log.summary}</span>
+            <div className="flex-1 overflow-y-auto">
+              {(() => {
+                const logs = (ingestion.recentLogs ?? []).filter(
+                  (l) => layerFilter === 'all' || l.source_layer === layerFilter
+                );
+                const items = (ingestion.recentItems ?? []).filter(
+                  (it) => layerFilter === 'all' || it.source_layer === layerFilter
+                );
+                if (logs.length === 0 && items.length === 0) {
+                  return (
+                    <div className="flex h-52 flex-col items-center justify-center gap-2.5 text-center px-6">
+                      <p className="text-[12.5px] text-gray-400">
+                        还没有同步记录（已发现 {ingestion.sessionsTotal} 段本机 AI 对话）
+                      </p>
+                      <button
+                        type="button"
+                        disabled={ingestingSource !== null}
+                        onClick={() => handleRunIngest('all')}
+                        className="apple-btn-primary h-8 px-3.5 text-[12px]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        立即同步上下文
+                      </button>
                     </div>
-                    <div className="flex items-center gap-2.5 shrink-0 font-mono text-[10.5px] text-gray-400 tabular-nums">
-                      <span>{log.duration_ms}ms</span>
-                      <span>
-                        {new Date(log.created_at_iso).toLocaleTimeString('zh-CN', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                }
+                return (
+                  <>
+                    {logs.length > 0 && (
+                      <div>
+                        <div className="sticky top-0 z-10 px-5 py-1.5 bg-[var(--surface-inspector)]/90 backdrop-blur-xs border-b border-[var(--border-hairline)] text-[10.5px] font-medium text-gray-400">
+                          最近同步任务 ({logs.length})
+                        </div>
+                        <div className="divide-y divide-[var(--border-hairline)]">
+                          {logs.map((log) => (
+                            <div
+                              key={log.id}
+                              className="px-5 py-2.5 flex items-center justify-between gap-3 text-[12px]"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                    log.ok ? 'bg-emerald-500' : 'bg-red-500'
+                                  }`}
+                                />
+                                <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-gray-600 shrink-0">
+                                  {SOURCE_BADGE_MAP[log.source_layer] || log.source_layer}
+                                </span>
+                                <span className="text-gray-800 truncate">{log.summary}</span>
+                              </div>
+                              <div className="flex items-center gap-2.5 shrink-0 font-mono text-[10.5px] text-gray-400 tabular-nums">
+                                <span>{log.duration_ms}ms</span>
+                                <span>
+                                  {new Date(log.created_at_iso).toLocaleTimeString('zh-CN', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
-              {(ingestion.recentItems ?? [])
-                .filter((it) => layerFilter === 'all' || it.source_layer === layerFilter)
-                .map((it) => (
-                  <div
-                    key={it.id}
-                    className="px-5 py-2.5 flex items-center justify-between gap-3 text-[12px] bg-[var(--surface-inspector)]/30"
-                  >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <span className="rounded border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] text-gray-500 shrink-0">
-                        {SOURCE_BADGE_MAP[it.source_layer] || it.source_layer}
-                      </span>
-                      <span className="text-gray-900 truncate">{it.title}</span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0 font-mono text-[10.5px] text-gray-400 tabular-nums">
-                      {it.memories_created > 0 && (
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          +{it.memories_created} 记忆
-                        </span>
-                      )}
-                      <span>已入湖</span>
-                    </div>
-                  </div>
-                ))}
-
-              {(ingestion.recentLogs ?? []).length === 0 && (ingestion.recentItems ?? []).length === 0 && (
-                <div className="flex h-52 flex-col items-center justify-center gap-2.5 text-center px-6">
-                  <p className="text-[12.5px] text-gray-400">
-                    还没有四源入湖流水记录（已发现 {ingestion.sessionsTotal} 段本机 AI 对话）
-                  </p>
-                  <button
-                    type="button"
-                    disabled={ingestingSource !== null}
-                    onClick={() => handleRunIngest('all')}
-                    className="apple-btn-primary h-8 px-3.5 text-[12px]"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    执行全源一键入湖
-                  </button>
-                </div>
-              )}
+                    {items.length > 0 && (
+                      <div>
+                        <div className="sticky top-0 z-10 px-5 py-1.5 bg-[var(--surface-inspector)]/90 backdrop-blur-xs border-y border-[var(--border-hairline)] text-[10.5px] font-medium text-gray-400">
+                          已同步条目 ({items.length})
+                        </div>
+                        <div className="divide-y divide-[var(--border-hairline)]">
+                          {items.map((it) => (
+                            <div
+                              key={it.id}
+                              className="px-5 py-2.5 flex items-center justify-between gap-3 text-[12px]"
+                            >
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <span className="rounded border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] text-gray-500 shrink-0">
+                                  {SOURCE_BADGE_MAP[it.source_layer] || it.source_layer}
+                                </span>
+                                <span className="text-gray-900 truncate">{it.title}</span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 font-mono text-[10.5px] text-gray-400 tabular-nums">
+                                {it.memories_created > 0 && (
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    +{it.memories_created} 记忆
+                                  </span>
+                                )}
+                                <span>已同步</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           ) : (
             <>
@@ -787,14 +865,25 @@ export default function ContextSourcesView() {
                       </button>
                     );
                   })}
-                <button
-                  type="button"
-                  onClick={handleExtractBatch}
-                  disabled={extractingAll}
-                  className="ml-auto text-[11px] font-medium text-gray-700 hover:text-gray-900"
-                >
-                  {extractingAll ? '批量提炼中...' : '批量提炼前 5 段 →'}
-                </button>
+                <div className="ml-auto flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleScan}
+                    disabled={scanning}
+                    className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-gray-900"
+                  >
+                    {scanning ? <Loader2 className="h-3 w-3 animate-spin" /> : <Radar className="h-3 w-3" />}
+                    扫描新对话
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExtractBatch}
+                    disabled={extractingAll}
+                    className="text-[11px] font-medium text-gray-800 hover:text-gray-900"
+                  >
+                    {extractingAll ? '批量提炼中...' : '批量提炼前 5 段 →'}
+                  </button>
+                </div>
               </div>
 
               <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
@@ -1006,14 +1095,14 @@ export default function ContextSourcesView() {
           ) : (
             <>
               <div className="flex items-center justify-between text-[12px] font-medium text-gray-600">
-                <span>最近四源入湖记忆</span>
+                <span>最近同步产出的记忆</span>
                 <span className="font-mono text-[11px] text-gray-400">
                   {ingestion.recentMemories.length} 条
                 </span>
               </div>
               {ingestion.recentMemories.length === 0 ? (
                 <div className="flex h-48 items-center justify-center text-[12px] text-gray-400">
-                  点击上方「全源一键入湖」即可从待办、笔记、知识库与本机对话沉淀长期记忆
+                  点击右上角「同步上下文」即可从待办、笔记、知识库与本机对话沉淀长期记忆
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)]">
@@ -1076,7 +1165,7 @@ export default function ContextSourcesView() {
         </div>
       </div>
 
-      {/* 右侧抽屉 1：网页 AI 对话导入 */}
+      {/* 右侧抽屉 1：导入网页对话与外部记忆 */}
       {importDrawerOpen && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/25 backdrop-blur-[1px]"
@@ -1084,10 +1173,10 @@ export default function ContextSourcesView() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[430px] h-full bg-[var(--surface-elevated)] border-l border-[var(--border-hairline)] shadow-2xl flex flex-col overflow-hidden"
+            className="w-full max-w-[440px] h-full bg-[var(--surface-elevated)] border-l border-[var(--border-hairline)] shadow-2xl flex flex-col overflow-hidden"
           >
             <div className="h-14 px-5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
-              <span className="text-[13.5px] font-semibold text-gray-900">导入网页 AI 对话</span>
+              <span className="text-[13.5px] font-semibold text-gray-900">导入对话与外部记忆</span>
               <button
                 type="button"
                 onClick={() => setImportDrawerOpen(false)}
@@ -1096,67 +1185,101 @@ export default function ContextSourcesView() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleImportWeb} className="flex-1 overflow-y-auto p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] text-gray-500">支持 ChatGPT / Claude 导出 JSON、Markdown 或纯文本</span>
-                <label className="text-[11.5px] font-medium text-gray-800 hover:underline cursor-pointer shrink-0">
-                  选择文件
+            <div className="flex-1 overflow-y-auto p-5 space-y-6">
+              <form onSubmit={handleImportWeb} className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] text-gray-500">支持 ChatGPT / Claude 导出 JSON、Markdown 或纯文本</span>
+                  <label className="text-[11.5px] font-medium text-gray-800 hover:underline cursor-pointer shrink-0">
+                    选择文件
+                    <input
+                      type="file"
+                      accept=".json,.md,.txt"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setWebRawText(await file.text());
+                        if (!webTitle) setWebTitle(file.name.replace(/\.[^.]+$/, ''));
+                      }}
+                    />
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
                   <input
-                    type="file"
-                    accept=".json,.md,.txt"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      setWebRawText(await file.text());
-                      if (!webTitle) setWebTitle(file.name.replace(/\.[^.]+$/, ''));
-                    }}
+                    value={webTitle}
+                    onChange={(e) => setWebTitle(e.target.value)}
+                    placeholder="标题（可选）"
+                    className="apple-input h-8.5 text-[12px]"
                   />
-                </label>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  value={webTitle}
-                  onChange={(e) => setWebTitle(e.target.value)}
-                  placeholder="标题（可选）"
-                  className="apple-input h-8.5 text-[12px]"
+                  <select
+                    value={webProjectKey}
+                    onChange={(e) => setWebProjectKey(e.target.value)}
+                    className="apple-input h-8.5 text-[12px]"
+                  >
+                    <option value="global">通用</option>
+                    {projects
+                      .filter((p) => p.project_key !== 'global')
+                      .map((p) => (
+                        <option key={p.project_key} value={p.project_key}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <textarea
+                  value={webRawText}
+                  onChange={(e) => setWebRawText(e.target.value)}
+                  rows={9}
+                  placeholder="粘贴导出 JSON 或对话内容..."
+                  className="apple-input w-full py-2 text-[11.5px] font-mono"
                 />
-                <select
-                  value={webProjectKey}
-                  onChange={(e) => setWebProjectKey(e.target.value)}
-                  className="apple-input h-8.5 text-[12px]"
+                <button
+                  type="submit"
+                  disabled={importingWeb || !webRawText.trim()}
+                  className="apple-btn-primary w-full h-9 text-[12.5px]"
                 >
-                  <option value="global">通用</option>
-                  {projects
-                    .filter((p) => p.project_key !== 'global')
-                    .map((p) => (
-                      <option key={p.project_key} value={p.project_key}>
-                        {p.name}
-                      </option>
-                    ))}
-                </select>
+                  {importingWeb ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                  导入到会话列表
+                </button>
+              </form>
+
+              <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-5">
+                <div className="text-[11.5px] font-medium text-gray-400">从其他本地记忆工具迁移</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={importingExt !== null}
+                    onClick={() => handleImportExt('import_magpie')}
+                    className="apple-btn-secondary h-8.5 text-[12px]"
+                  >
+                    {importingExt === 'import_magpie' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    导入 Magpie
+                  </button>
+                  <button
+                    type="button"
+                    disabled={importingExt !== null}
+                    onClick={() => handleImportExt('import_claudemem')}
+                    className="apple-btn-secondary h-8.5 text-[12px]"
+                  >
+                    {importingExt === 'import_claudemem' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    导入 claude-mem
+                  </button>
+                </div>
               </div>
-              <textarea
-                value={webRawText}
-                onChange={(e) => setWebRawText(e.target.value)}
-                rows={10}
-                placeholder="粘贴导出 JSON 或对话内容..."
-                className="apple-input w-full py-2 text-[11.5px] font-mono"
-              />
-              <button
-                type="submit"
-                disabled={importingWeb || !webRawText.trim()}
-                className="apple-btn-primary w-full h-9 text-[12.5px]"
-              >
-                {importingWeb ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                导入到会话队列
-              </button>
-            </form>
+            </div>
           </div>
         </div>
       )}
 
-      {/* 右侧抽屉 2：隐私黑名单与本机采集源 */}
+      {/* 右侧抽屉 2：统一采集策略、隐私黑名单与本机采集源 */}
       {privacyOpen && settings && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/25 backdrop-blur-[1px]"
@@ -1167,7 +1290,7 @@ export default function ContextSourcesView() {
             className="w-full max-w-[460px] h-full bg-[var(--surface-elevated)] border-l border-[var(--border-hairline)] shadow-2xl flex flex-col overflow-hidden"
           >
             <div className="h-14 px-5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
-              <span className="text-[13.5px] font-semibold text-gray-900">隐私黑名单与本机采集源</span>
+              <span className="text-[13.5px] font-semibold text-gray-900">采集与隐私设置</span>
               <button
                 type="button"
                 onClick={() => setPrivacyOpen(false)}
@@ -1177,16 +1300,96 @@ export default function ContextSourcesView() {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 text-[11.5px] text-gray-600 leading-relaxed">
-                <strong className="text-gray-900">L0 硬密钥防线永久开启</strong>：API Key、私钥块、数据库连接串、JWT 与高熵密钥在离开本机前自动拦截或脱敏。
+            <div className="flex-1 overflow-y-auto p-5 space-y-6">
+              {/* 1. 自动后台策略（实时生效） */}
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] font-medium text-gray-400">自动同步策略</span>
+                  <span className="text-[10.5px] text-gray-400">切换立即生效</span>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[12.5px] font-medium text-gray-900">后台定时同步上下文</div>
+                    <div className="text-[11px] text-gray-400">每 30 分钟自动扫描更新待办、笔记、知识库与 AI 会话</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchSettingsInstant(
+                        { auto_distill_enabled: !settings.auto_distill_enabled },
+                        settings.auto_distill_enabled ? '已关闭定时同步' : '已开启定时同步'
+                      )
+                    }
+                    className={`h-7 px-3 rounded-lg text-[11.5px] font-medium border transition-colors shrink-0 ${
+                      settings.auto_distill_enabled
+                        ? 'bg-gray-900 text-white border-gray-900 dark:bg-white dark:text-gray-900'
+                        : 'border-[var(--border-hairline)] text-gray-500'
+                    }`}
+                  >
+                    {settings.auto_distill_enabled ? '已开启' : '未开启'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[12.5px] font-medium text-gray-900">定期自动去重整理</div>
+                    <div className="text-[11px] text-gray-400">自动合并重复记忆、归档过时条目（支持一键撤销）</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchSettingsInstant(
+                        { dream_enabled: !settings.dream_enabled },
+                        settings.dream_enabled ? '已关闭自动整理' : '已开启自动整理'
+                      )
+                    }
+                    className={`h-7 px-3 rounded-lg text-[11.5px] font-medium border transition-colors shrink-0 ${
+                      settings.dream_enabled
+                        ? 'bg-gray-900 text-white border-gray-900 dark:bg-white dark:text-gray-900'
+                        : 'border-[var(--border-hairline)] text-gray-500'
+                    }`}
+                  >
+                    {settings.dream_enabled ? '已开启' : '未开启'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[12.5px] font-medium text-gray-900">历史对话扫描范围</div>
+                    <div className="text-[11px] text-gray-400">扫描本机 AI 历史对话的时间窗口</div>
+                  </div>
+                  <select
+                    value={settings.distill_lookback_days}
+                    onChange={(e) =>
+                      patchSettingsInstant(
+                        { distill_lookback_days: Number(e.target.value) },
+                        '已更新扫描范围'
+                      )
+                    }
+                    className="apple-input h-8 w-28 text-[12px]"
+                  >
+                    {LOOKBACK_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <div className="space-y-3">
+              {/* 2. 隐私保护与屏蔽规则 */}
+              <div className="space-y-3 border-t border-[var(--border-hairline)] pt-5">
+                <div className="text-[11.5px] font-medium text-gray-400">隐私防线与屏蔽规则</div>
+
+                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 text-[11.5px] text-gray-600 leading-relaxed">
+                  <strong className="text-gray-900">密钥硬拦截永久开启</strong>：API Key、私钥、数据库连接串、JWT 等凭证绝不会入库或发送给任何模型。
+                </div>
+
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <div>
-                    <div className="text-[12.5px] font-medium text-gray-900">L1 个人 PII 自动脱敏</div>
-                    <div className="text-[11px] text-gray-400">外发云端模型前自动隐藏手机号、身份证与银行卡号（本地 Ollama 自动放宽）</div>
+                    <div className="text-[12.5px] font-medium text-gray-900">个人敏感信息自动脱敏</div>
+                    <div className="text-[11px] text-gray-400">调用云端模型前自动隐藏手机号、身份证与银行卡号（本地 Ollama 不受限）</div>
                   </div>
                   <input
                     type="checkbox"
@@ -1198,7 +1401,7 @@ export default function ContextSourcesView() {
 
                 <div>
                   <label className="block text-[11.5px] font-medium text-gray-600 mb-1">
-                    L2 隐私目录 / 项目黑名单（每行一条路径或关键词，永不扫描入湖）
+                    屏蔽目录或项目（每行一条路径或关键词，永不扫描）
                   </label>
                   <textarea
                     value={blockedPathsText}
@@ -1211,7 +1414,7 @@ export default function ContextSourcesView() {
 
                 <div>
                   <label className="block text-[11.5px] font-medium text-gray-600 mb-1">
-                    L2 笔记隐私标签（命中标签的笔记仅留本地 SQLite/FTS5，绝不上云）
+                    隐私笔记标签（带这些标签的笔记仅留本地，绝不发往云端模型）
                   </label>
                   <input
                     value={blockedTagsText}
@@ -1223,7 +1426,7 @@ export default function ContextSourcesView() {
 
                 <div>
                   <label className="block text-[11.5px] font-medium text-gray-600 mb-1">
-                    自定义敏感词替换表（逗号分隔，外发云端前替换为 [REDACTED:CUSTOM]）
+                    自定义敏感词（逗号分隔，外发前自动替换脱敏）
                   </label>
                   <input
                     value={customTermsText}
@@ -1243,8 +1446,12 @@ export default function ContextSourcesView() {
                 </button>
               </div>
 
-              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-4">
-                <div className="text-[11.5px] font-medium text-gray-400">本机只读对话扫描源</div>
+              {/* 3. 本机 AI 对话采集源（实时生效） */}
+              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] font-medium text-gray-400">本机只读 AI 对话采集源</span>
+                  <span className="text-[10.5px] text-gray-400">切换立即生效</span>
+                </div>
                 <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
                   {LOCAL_AGENTS.map((agent) => {
                     const enabled = Boolean(settings.enabled_agents[agent]);

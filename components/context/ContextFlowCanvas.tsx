@@ -335,10 +335,10 @@ export default function ContextFlowCanvas({
                   </span>
                   <div className="min-w-0">
                     <div className="text-[14.5px] font-semibold tracking-[-0.02em] text-gray-900 group-hover:opacity-80 transition-opacity">
-                      NewMind Context Lake
+                      NewMind 个人上下文中心
                     </div>
-                    <div className="text-[11px] font-mono text-gray-400">
-                      /api/mcp · 7 tools
+                    <div className="text-[11px] text-gray-400">
+                      本地汇总 · 统一提供给外部 AI
                     </div>
                   </div>
                 </Link>
@@ -392,14 +392,14 @@ export default function ContextFlowCanvas({
                 </Link>
               </div>
 
-              <div className="mt-3 flex items-center justify-between text-[11px] font-mono text-gray-400">
+              <div className="mt-3 flex items-center justify-between text-[11px] text-gray-400">
                 <span>
-                  {agentCount > 0 ? `${agentCount} 个活跃接入方` : '等待外部 Agent 调用'}
+                  {agentCount > 0 ? `${agentCount} 个活跃外部 AI` : '本机上下文池已就绪'}
                 </span>
                 <span>
                   {lake.digestSyncedCount > 0
-                    ? `提示词已同步 ${lake.digestSyncedCount} 端`
-                    : 'MCP 路由就绪'}
+                    ? `已同步 ${lake.digestSyncedCount} 端提示词`
+                    : '点击上方数字管理记忆'}
                 </span>
               </div>
 
@@ -526,11 +526,11 @@ export default function ContextFlowCanvas({
               </span>
               <div>
                 <div className="text-[13px] font-medium text-gray-800 flex items-center gap-1">
-                  等待外部 Agent 接入调用
+                  接入 Claude / Cursor / Codex 等外部 AI
                   <ArrowUpRight className="h-3.5 w-3.5 text-gray-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
                 </div>
                 <div className="text-[11px] text-gray-400">
-                  任一 Agent 通过 MCP 检索上下文后，将在此实时浮现
+                  接入并产生调用后，外部 AI 客户端将在此实时浮现
                 </div>
               </div>
             </Link>

@@ -99,7 +99,7 @@ export default function ContextWikiView({ onNotify }: { onNotify: (msg: string) 
       if (!res.ok) throw new Error(json?.error || '编译百科失败');
       await loadOverview(searchQuery);
       onNotify(
-        `个人百科快照已推送：更新 ${json.updatedSnapshots} 篇，跳过未变更 ${json.skippedSnapshots} 篇`
+        `个人百科已更新：刷新 ${json.updatedSnapshots} 篇，未变更 ${json.skippedSnapshots} 篇`
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '编译失败');
@@ -119,7 +119,7 @@ export default function ContextWikiView({ onNotify }: { onNotify: (msg: string) 
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || '采纳失败');
-      onNotify(`已单向采纳为 L2 笔记「${json.title}」（不覆盖手写笔记）`);
+      onNotify(`已另存为笔记「${json.title}」（不会覆盖已有手写笔记）`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '采纳失败');
     } finally {
@@ -159,49 +159,51 @@ export default function ContextWikiView({ onNotify }: { onNotify: (msg: string) 
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-      {/* 顶部百科状态与编译控制条 */}
+      {/* 顶部百科状态与控制条 */}
       <div className="px-5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-inspector)]/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 text-[11.5px] text-gray-500">
           <span className="inline-flex items-center gap-1.5 font-medium text-gray-800">
             <BookOpen className="h-3.5 w-3.5 text-gray-400" />
-            One Brain 个人百科
+            个人百科
           </span>
           <span className="font-mono text-[11px] text-gray-400">
-            {pages.length} 词条 · {overview?.snapshotsCount ?? 0} 份分篇快照
+            {pages.length} 个词条
           </span>
           {overview?.lastSyncedAt && (
             <span className="hidden sm:inline font-mono text-[10.5px] text-gray-400">
-              上次同步 {new Date(overview.lastSyncedAt).toLocaleString('zh-CN')}
+              上次更新 {new Date(overview.lastSyncedAt).toLocaleString('zh-CN')}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void loadOverview(searchQuery);
-            }}
-            className="relative w-44"
-          >
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索百科词条..."
-              className="apple-input h-7.5 pl-8 pr-2 text-[11.5px]"
-            />
-          </form>
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSyncWiki(false)}
-            className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
-          >
-            {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            增量编译百科
-          </button>
-        </div>
+        {pages.length > 0 && (
+          <div className="flex items-center gap-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void loadOverview(searchQuery);
+              }}
+              className="relative w-44"
+            >
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜索百科词条..."
+                className="apple-input h-7.5 pl-8 pr-2 text-[11.5px]"
+              />
+            </form>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleSyncWiki(false)}
+              className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
+            >
+              {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              更新百科
+            </button>
+          </div>
+        )}
       </div>
 
       {pages.length === 0 ? (
@@ -213,7 +215,7 @@ export default function ContextWikiView({ onNotify }: { onNotify: (msg: string) 
             尚未生成个人百科词条
           </h3>
           <p className="text-[12px] text-gray-400 leading-relaxed">
-            个人百科将你的通用原则与各项目活跃记忆按篇章增量快照送入隐藏的 Auto-Wiki 引擎，编织成结构化个人知识网络。仅手动点击或按需触发，绝不覆写手写 L2 笔记。
+            个人百科会把你的通用原则与各项目活跃记忆自动归纳成结构化词条，方便随时查阅，也绝不会修改你手写的笔记。
           </p>
           <button
             type="button"
@@ -222,7 +224,7 @@ export default function ContextWikiView({ onNotify }: { onNotify: (msg: string) 
             className="apple-btn-primary h-8.5 px-4 text-[12px]"
           >
             {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            立即编译我的个人百科
+            生成我的个人百科
           </button>
         </div>
       ) : (
@@ -279,7 +281,7 @@ export default function ContextWikiView({ onNotify }: { onNotify: (msg: string) 
                       {pageDetail.title}
                     </h2>
                     <div className="text-[11px] font-mono text-gray-400 mt-0.5">
-                      slug: {pageDetail.slug} · v{pageDetail.version ?? 1}
+                      版本 v{pageDetail.version ?? 1}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -302,7 +304,7 @@ export default function ContextWikiView({ onNotify }: { onNotify: (msg: string) 
                       ) : (
                         <NotebookPen className="h-3.5 w-3.5" />
                       )}
-                      采纳为 L2 笔记
+                      存为笔记
                     </button>
                   </div>
                 </div>
