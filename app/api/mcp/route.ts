@@ -65,7 +65,11 @@ async function handle(request: Request): Promise<Response> {
 
   const profile = resolveProfile(request);
   const clientName = detectMcpClientFromRequest(request);
-  return runWithMcpClientContext({ clientName }, () => handlers[profile](request));
+  let requestOrigin: string | undefined;
+  try {
+    requestOrigin = new URL(request.url).origin;
+  } catch {}
+  return runWithMcpClientContext({ clientName, requestOrigin }, () => handlers[profile](request));
 }
 
 export const GET = handle;

@@ -197,7 +197,11 @@ export default function ContextSourcesView() {
 
   useEffect(() => {
     const src = searchParams.get('source');
-    if (src === 'sessions') {
+    const sessId = searchParams.get('sessionId')?.trim();
+    if (sessId) {
+      setSubTab('sessions');
+      setSelectedSessionId(sessId);
+    } else if (src === 'sessions') {
       setSubTab('sessions');
     } else if (src === 'tasks' || src === 'notes' || src === 'kb') {
       setSubTab('pipeline');

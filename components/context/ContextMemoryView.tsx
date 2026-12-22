@@ -159,6 +159,7 @@ export default function ContextMemoryView() {
   useEffect(() => {
     const tabParam = searchParams.get('tab');
     const viewParam = searchParams.get('view');
+    const memIdParam = searchParams.get('memoryId')?.trim();
     if (tabParam === 'inbox') {
       setStatusTab('candidate');
       setViewMode('list');
@@ -167,7 +168,23 @@ export default function ContextMemoryView() {
     } else if (viewParam === 'wiki') {
       setViewMode('wiki');
     }
+    if (memIdParam) {
+      setViewMode('list');
+      setSelectedId(memIdParam);
+    }
   }, [searchParams]);
+
+  // 深链 memoryId 命中时同步填充右侧详情表单
+  useEffect(() => {
+    if (!selectedId || memories.length === 0) return;
+    const found = memories.find((m) => m.id === selectedId);
+    if (found && draftText === '' && found.text) {
+      setDraftText(found.text);
+      setDraftWhy(found.why);
+      setDraftKind(found.kind);
+      setDraftProject(found.project_key);
+    }
+  }, [selectedId, memories, draftText]);
 
   useEffect(() => {
     void refresh();

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 export interface McpRequestContext {
   clientName: string;
+  requestOrigin?: string;
 }
 
 const storage = new AsyncLocalStorage<McpRequestContext>();
@@ -63,4 +64,13 @@ export function runWithMcpClientContext<T>(
 
 export function getCurrentMcpClient(): string | null {
   return storage.getStore()?.clientName ?? null;
+}
+
+export function getCurrentMcpOrigin(): string {
+  const fromStore = storage.getStore()?.requestOrigin;
+  if (fromStore) return fromStore.replace(/\/+$/, '');
+  const envOrigin = process.env.NEWMIND_APP_ORIGIN?.trim();
+  if (envOrigin) return envOrigin.replace(/\/+$/, '');
+  const port = process.env.PORT?.trim() || '38749';
+  return `http://127.0.0.1:${port}`;
 }

@@ -360,14 +360,19 @@ export async function readSessionTranscriptSlice(
 }
 
 /**
- * 读取会话完整原文用于 UI 预览（不受增量提炼 cursor_offset 截断，并应用脱敏保护）。
+ * 读取会话完整原文用于 UI 预览与 MCP read_item（不受增量提炼 cursor_offset 截断，并应用脱敏保护）。
+ * - 传入 page（>=1）时按时间顺序分页返回（每页 pageSize 轮，默认 30）；
+ * - 未传 page 时返回最近 limit 轮（默认 80）。
  */
 export async function readSessionTranscriptForPreview(
   sessionId: string,
-  limit = 80
+  limitOrOptions: number | { limit?: number; page?: number; pageSize?: number } = 80
 ): Promise<{
   session: AgentSessionRecord;
   totalTurns: number;
+  page: number;
+  totalPages: number;
+  hasMore: boolean;
   turns: Array<{
     index: number;
     role: 'user' | 'assistant';
@@ -399,7 +404,29 @@ export async function readSessionTranscriptForPreview(
     }
   }
 
-  const sliced = turns.length > limit ? turns.slice(-limit) : turns;
+  const opts =
+    typeof limitOrOptions === 'number'
+      ? { limit: limitOrOptions }
+      : limitOrOptions || {};
+
+  let sliced: TranscriptTurn[];
+  let page = 1;
+  let totalPages = 1;
+  let hasMore = false;
+
+  if (typeof opts.page === 'number' && opts.page >= 1) {
+    const pageSize = Math.max(1, Math.min(80, opts.pageSize ?? 30));
+    totalPages = Math.max(1, Math.ceil(turns.length / pageSize));
+    page = Math.min(opts.page, totalPages);
+    const start = (page - 1) * pageSize;
+    sliced = turns.slice(start, start + pageSize);
+    hasMore = page < totalPages;
+  } else {
+    const limit = Math.max(1, opts.limit ?? 80);
+    sliced = turns.length > limit ? turns.slice(-limit) : turns;
+    hasMore = turns.length > limit;
+  }
+
   const safeTurns = sliced.map((t, i) => {
     const redacted = redactForExternalLlm(t.text || '', {
       enabled: settings.privacy_redact_enabled,
@@ -418,6 +445,9 @@ export async function readSessionTranscriptForPreview(
   return {
     session: row,
     totalTurns: turns.length,
+    page,
+    totalPages,
+    hasMore,
     turns: safeTurns,
   };
 }

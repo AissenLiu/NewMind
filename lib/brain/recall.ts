@@ -15,6 +15,7 @@ import { resolveModelForScene } from '@/lib/models/registry';
 import { mapWeKnoraKnowledgeToEntities } from '@/lib/brain/lake-sync';
 import {
   MEMORY_KIND_META,
+  type AgentSourceType,
   type BrainLayer,
   type BrainMemoryRecord,
   type MemoryKind,
@@ -30,9 +31,34 @@ import {
   listBrainProjects,
   touchMemoriesOnRecall,
 } from '@/lib/brain/memory-service';
-import { listAgentSessions, readSessionTranscriptSlice } from '@/lib/brain/sessions/scanner';
+import { listAgentSessions, readSessionTranscriptForPreview } from '@/lib/brain/sessions/scanner';
 import { searchFtsLayer } from '@/lib/brain/fts';
 import { redactHardSecrets } from '@/lib/brain/privacy';
+import { getCurrentMcpOrigin } from '@/lib/mcp/client-context';
+
+function buildOpenUrl(pathWithQuery: string, origin?: string): string {
+  const base = (origin || getCurrentMcpOrigin()).replace(/\/+$/, '');
+  return `${base}${pathWithQuery.startsWith('/') ? pathWithQuery : `/${pathWithQuery}`}`;
+}
+
+function normalizeDatePrefix(raw?: string | null): string {
+  if (!raw) return '';
+  const m = String(raw).trim().match(/^\d{4}-\d{2}-\d{2}/);
+  return m ? m[0] : '';
+}
+
+function inDateRange(
+  dateOrIso: string | null | undefined,
+  dateFrom?: string,
+  dateTo?: string
+): boolean {
+  if (!dateFrom && !dateTo) return true;
+  const d = normalizeDatePrefix(dateOrIso);
+  if (!d) return false;
+  if (dateFrom && d < dateFrom) return false;
+  if (dateTo && d > dateTo) return false;
+  return true;
+}
 
 const LAYER_LABELS: Record<BrainLayer, string> = {
   tasks: '待办',
@@ -130,15 +156,23 @@ async function raceTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{
  * - 项目软加权防多项目串台（当前项目 ×1.28、通用 ×1.08、其他项目 ×0.65）
  */
 export async function recallContext(params: {
-  query: string;
+  query?: string;
   project?: string;
   layers?: BrainLayer[];
   kinds?: MemoryKind[];
+  dateFrom?: string;
+  dateTo?: string;
+  agentType?: AgentSourceType;
   includeWiki?: boolean;
   mode?: 'compact' | 'deep';
   limit?: number;
+  origin?: string;
 }): Promise<RecallContextResponse> {
-  const query = params.query.trim();
+  const query = (params.query || '').trim();
+  const dateFrom = normalizeDatePrefix(params.dateFrom) || undefined;
+  const dateTo = normalizeDatePrefix(params.dateTo) || undefined;
+  const agentType = params.agentType || undefined;
+  const origin = params.origin;
   const mode = params.mode === 'deep' ? 'deep' : 'compact';
   const limit = Math.min(30, Math.max(1, params.limit ?? (mode === 'deep' ? 16 : 10)));
   const maxSnippetLen = mode === 'deep' ? 900 : 280;
@@ -152,7 +186,9 @@ export async function recallContext(params: {
       : null;
   const routedMode: 'auto' | 'explicit' = explicitLayers ? 'explicit' : 'auto';
   const intentHint: IntentHint = query ? detectIntentHint(query) : 'balanced';
-  const requestedLayers: BrainLayer[] = explicitLayers ?? ALL_LAYERS;
+  // 若显式指定了 agentType 但未指定 layers，自动聚焦 sessions + brain
+  const requestedLayers: BrainLayer[] =
+    explicitLayers ?? (agentType ? ['sessions', 'brain'] : ALL_LAYERS);
 
   const allowedLayers = proActive
     ? requestedLayers
@@ -266,6 +302,7 @@ export async function recallContext(params: {
                 const mem = memMap.get(id);
                 if (!mem || mem.status !== 'active' || mem.superseded_by) continue;
                 if (kindFilterSet && !kindFilterSet.has(mem.kind)) continue;
+                if (!inDateRange(mem.updated_at || mem.created_at, dateFrom, dateTo)) continue;
                 const sFts = ftsScoreMap.get(id);
                 const sWk = wkScoreMap.get(id);
                 // Tier 2 双路融合：0.72 * S_wk + 0.28 * S_fts；新写未向量化走 FTS5 兜底保 Read-Your-Writes
@@ -283,9 +320,14 @@ export async function recallContext(params: {
               }
             }
           } else {
-            const recent = await listBrainMemories({ status: 'active', limit: 30 });
+            const recent = await listBrainMemories({ status: 'active', limit: 60 });
             candidates = recent
-              .filter((m) => !kindFilterSet || kindFilterSet.has(m.kind))
+              .filter(
+                (m) =>
+                  (!kindFilterSet || kindFilterSet.has(m.kind)) &&
+                  inDateRange(m.updated_at || m.created_at, dateFrom, dateTo)
+              )
+              .slice(0, 30)
               .map((mem) => ({ mem, relScore: 0.55, engine: 'sqlite_fts5' as const }));
           }
 
@@ -350,6 +392,7 @@ export async function recallContext(params: {
               project_key: mem.project_key,
               project_name: mem.project_name || '通用',
               kind: mem.kind,
+              open_url: buildOpenUrl(`/context/memory?memoryId=${encodeURIComponent(mem.id)}`, origin),
               citation,
               meta: {
                 origin: mem.origin,
@@ -420,6 +463,8 @@ export async function recallContext(params: {
                 .map((id) => {
                   const n = rowMap.get(id);
                   if (!n) return null;
+                  const noteDate = String(n.daily_date || n.updated_at || '');
+                  if (!inDateRange(noteDate, dateFrom, dateTo)) return null;
                   const sFts = ftsMap.get(id);
                   const wkInfo = wkMap.get(id);
                   const relScore =
@@ -449,6 +494,7 @@ export async function recallContext(params: {
                   snippet: (wkInfo?.excerpt || String(n.content || '')).slice(0, maxSnippetLen),
                   score: Math.round(finalScore * 1000) / 1000,
                   authority,
+                  open_url: buildOpenUrl(`/notes?noteId=${encodeURIComponent(String(n.id))}`, origin),
                   citation: {
                     cite_key: `[L2-${items.length + 1}]`,
                     source_layer: 'notes',
@@ -465,8 +511,9 @@ export async function recallContext(params: {
               }
             }
           } else {
-            const recentNotes = await listNotes({ limit: Math.min(limit, 8) });
+            const recentNotes = await listNotes({ limit: dateFrom || dateTo ? 80 : Math.min(limit, 8) });
             for (const n of recentNotes) {
+              if (!inDateRange(n.daily_date || n.updated_at, dateFrom, dateTo)) continue;
               items.push({
                 layer: 'notes',
                 layer_label: LAYER_LABELS.notes,
@@ -475,6 +522,7 @@ export async function recallContext(params: {
                 snippet: (n.content || '').slice(0, maxSnippetLen),
                 score: 0.48,
                 authority: n.is_pinned ? 0.92 : 0.86,
+                open_url: buildOpenUrl(`/notes?noteId=${encodeURIComponent(n.id)}`, origin),
                 citation: {
                   cite_key: `[L2-${items.length + 1}]`,
                   source_layer: 'notes',
@@ -484,105 +532,258 @@ export async function recallContext(params: {
                 meta: { tags: n.tags, is_daily: n.is_daily, word_count: n.word_count },
                 updated_at: n.updated_at,
               });
+              if (items.filter((i) => i.layer === 'notes').length >= limit) break;
             }
           }
         } else if (layer === 'kb') {
-          if (!query || !semanticEnabled) return;
-          const kbRace = await raceTimeout(
-            (async () => {
-              const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
-              const visibleIds = allKbs
-                .filter((kb) => kb.mcp_access !== 'private')
-                .map((kb) => kb.id);
+          let kbAdded = 0;
+          if (query && semanticEnabled) {
+            const kbRace = await raceTimeout(
+              (async () => {
+                const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
+                const visibleIds = allKbs
+                  .filter((kb) => kb.mcp_access !== 'private')
+                  .map((kb) => kb.id);
 
-              const [docHits, wikiPages] = await Promise.all([
-                visibleIds.length > 0
-                  ? searchKnowledgeBases({
-                      query,
-                      kbIds: visibleIds,
-                      matchCount: Math.min(limit, 8),
-                    }).catch(() => [])
-                  : Promise.resolve([]),
-                params.includeWiki !== false && sysWikiKbId
-                  ? wkSearchWikiPages(sysWikiKbId, query, 4).catch(() => [])
-                  : Promise.resolve([]),
-              ]);
-              return { docHits, wikiPages };
-            })(),
-            semanticTimeoutMs
-          );
+                const [docHits, wikiPages] = await Promise.all([
+                  visibleIds.length > 0
+                    ? searchKnowledgeBases({
+                        query,
+                        kbIds: visibleIds,
+                        matchCount: Math.min(limit, 8),
+                      }).catch(() => [])
+                    : Promise.resolve([]),
+                  params.includeWiki !== false && sysWikiKbId
+                    ? wkSearchWikiPages(sysWikiKbId, query, 4).catch(() => [])
+                    : Promise.resolve([]),
+                ]);
+                return { docHits, wikiPages };
+              })(),
+              semanticTimeoutMs
+            );
 
-          if (kbRace.timedOut) {
-            if (!degradedReason) degradedReason = 'semantic_engine_warming';
-            return;
+            if (kbRace.timedOut) {
+              if (!degradedReason) degradedReason = 'semantic_engine_warming';
+            } else {
+              const hits = kbRace.value?.docHits ?? [];
+              const wikiPages = kbRace.value?.wikiPages ?? [];
+
+              if (hits.length > 0 || wikiPages.length > 0) usedWeKnora = true;
+              const perDocCount = new Map<string, number>();
+
+              for (const h of hits) {
+                const prevCount = perDocCount.get(h.knowledge_id) ?? 0;
+                if (prevCount >= 2) continue;
+                perDocCount.set(h.knowledge_id, prevCount + 1);
+
+                const baseRel = Math.min(1, Math.max(0.2, h.score ?? 0.55));
+                const wIntent = intentHint === 'external_doc' ? 1.15 : 1.0;
+                const authority = 0.92;
+                const finalScore =
+                  0.7 * Math.min(1.25, baseRel * wIntent) + 0.22 * authority + 0.08 * 0.6;
+
+                items.push({
+                  layer: 'kb',
+                  layer_label: LAYER_LABELS.kb,
+                  id: `${h.knowledge_id}:${h.chunk_index ?? 0}`,
+                  title: `${h.knowledge_title || '知识库文档'}${h.knowledge_base_name ? ` · ${h.knowledge_base_name}` : ''}`,
+                  snippet: String(h.content || '').slice(0, maxSnippetLen),
+                  score: Math.round(finalScore * 1000) / 1000,
+                  authority,
+                  open_url: buildOpenUrl(
+                    `/knowledge?kbId=${encodeURIComponent(h.knowledge_base_id || '')}&docId=${encodeURIComponent(h.knowledge_id)}`,
+                    origin
+                  ),
+                  citation: {
+                    cite_key: `[L3-${items.length + 1}]`,
+                    source_layer: 'kb',
+                    origin_title: h.knowledge_title || undefined,
+                    kb_id: h.knowledge_base_id,
+                    kb_name: h.knowledge_base_name,
+                    chunk_index: h.chunk_index ?? 0,
+                    engine: 'weknora_hybrid',
+                  },
+                  meta: {
+                    knowledge_id: h.knowledge_id,
+                    kb_id: h.knowledge_base_id,
+                    kb_name: h.knowledge_base_name,
+                    chunk_index: h.chunk_index,
+                  },
+                });
+                kbAdded++;
+              }
+
+              for (const wp of wikiPages) {
+                const authority = 0.9;
+                const finalScore = 0.7 * 0.76 + 0.22 * authority + 0.08 * 0.7;
+                items.push({
+                  layer: 'kb',
+                  layer_label: '个人百科',
+                  id: `wiki:${sysWikiKbId}:${wp.slug}`,
+                  title: `【个人百科】${wp.title}`,
+                  snippet: String(wp.summary || wp.content || '').slice(0, maxSnippetLen),
+                  score: Math.round(finalScore * 1000) / 1000,
+                  authority,
+                  open_url: buildOpenUrl(
+                    `/context/memory?view=wiki&slug=${encodeURIComponent(wp.slug)}`,
+                    origin
+                  ),
+                  citation: {
+                    cite_key: `[WIKI-${items.length + 1}]`,
+                    source_layer: 'kb',
+                    origin_title: wp.title,
+                    kb_id: sysWikiKbId,
+                    kb_name: '个人百科',
+                    wiki_slug: wp.slug,
+                    engine: 'weknora_hybrid',
+                  },
+                  meta: { wiki_slug: wp.slug, version: wp.version },
+                });
+                kbAdded++;
+              }
+            }
           }
 
-          const hits = kbRace.value?.docHits ?? [];
-          const wikiPages = kbRace.value?.wikiPages ?? [];
+          // 无向量模型或引擎未返回时，兜底查本地 SQLite kb_document_meta（按文档标题/文件名定位文档与直达链接）
+          if (kbAdded === 0) {
+            const db = await getDb();
+            const qTokens = query
+              .split(/\s+/)
+              .map((t) => t.trim())
+              .filter((t) => t.length >= 1)
+              .slice(0, 4);
+            const whereParts: string[] = [
+              `COALESCE(p.mcp_access, 'read') <> 'private'`,
+              `COALESCE(p.is_hidden_in_ui, 0) = 0`,
+              `m.title <> ''`,
+            ];
+            const sqlParams: unknown[] = [];
+            if (qTokens.length > 0) {
+              const orParts = qTokens.map(() => `(m.title LIKE ? OR m.file_type LIKE ?)`);
+              whereParts.push(`(${orParts.join(' OR ')})`);
+              for (const tok of qTokens) {
+                sqlParams.push(`%${tok}%`, `%${tok}%`);
+              }
+            }
+            if (dateFrom) {
+              whereParts.push(`substr(m.updated_at, 1, 10) >= ?`);
+              sqlParams.push(dateFrom);
+            }
+            if (dateTo) {
+              whereParts.push(`substr(m.updated_at, 1, 10) <= ?`);
+              sqlParams.push(dateTo);
+            }
+            const metaRows = (await db.all(
+              `SELECT m.knowledge_id, m.kb_id, m.title, m.file_type, m.updated_at
+               FROM kb_document_meta m
+               LEFT JOIN kb_permissions p ON p.kb_id = m.kb_id
+               WHERE ${whereParts.join(' AND ')}
+               ORDER BY m.updated_at DESC
+               LIMIT ?`,
+              [...sqlParams, Math.min(limit, 8)]
+            )) as Array<{
+              knowledge_id: string;
+              kb_id: string;
+              title: string;
+              file_type: string;
+              updated_at: string;
+            }>;
 
-          if (hits.length > 0 || wikiPages.length > 0) usedWeKnora = true;
-          const perDocCount = new Map<string, number>();
-
-          for (const h of hits) {
-            const prevCount = perDocCount.get(h.knowledge_id) ?? 0;
-            if (prevCount >= 2) continue;
-            perDocCount.set(h.knowledge_id, prevCount + 1);
-
-            const baseRel = Math.min(1, Math.max(0.2, h.score ?? 0.55));
-            const wIntent = intentHint === 'external_doc' ? 1.15 : 1.0;
-            const authority = 0.92;
-            const finalScore =
-              0.7 * Math.min(1.25, baseRel * wIntent) + 0.22 * authority + 0.08 * 0.6;
-
-            items.push({
-              layer: 'kb',
-              layer_label: LAYER_LABELS.kb,
-              id: `${h.knowledge_id}:${h.chunk_index ?? 0}`,
-              title: `${h.knowledge_title || '知识库文档'}${h.knowledge_base_name ? ` · ${h.knowledge_base_name}` : ''}`,
-              snippet: String(h.content || '').slice(0, maxSnippetLen),
-              score: Math.round(finalScore * 1000) / 1000,
-              authority,
-              citation: {
-                cite_key: `[L3-${items.length + 1}]`,
-                source_layer: 'kb',
-                origin_title: h.knowledge_title || undefined,
-                kb_id: h.knowledge_base_id,
-                kb_name: h.knowledge_base_name,
-                chunk_index: h.chunk_index ?? 0,
-                engine: 'weknora_hybrid',
-              },
-              meta: {
-                knowledge_id: h.knowledge_id,
-                kb_id: h.knowledge_base_id,
-                chunk_index: h.chunk_index,
-              },
-            });
-          }
-
-          for (const wp of wikiPages) {
-            const authority = 0.9;
-            const finalScore = 0.7 * 0.76 + 0.22 * authority + 0.08 * 0.7;
-            items.push({
-              layer: 'kb',
-              layer_label: '个人百科',
-              id: `wiki:${sysWikiKbId}:${wp.slug}`,
-              title: `【个人百科】${wp.title}`,
-              snippet: String(wp.summary || wp.content || '').slice(0, maxSnippetLen),
-              score: Math.round(finalScore * 1000) / 1000,
-              authority,
-              citation: {
-                cite_key: `[WIKI-${items.length + 1}]`,
-                source_layer: 'kb',
-                origin_title: wp.title,
-                kb_id: sysWikiKbId,
-                kb_name: '个人百科',
-                engine: 'weknora_hybrid',
-              },
-              meta: { wiki_slug: wp.slug, version: wp.version },
-            });
+            for (const doc of metaRows) {
+              usedFts5 = true;
+              items.push({
+                layer: 'kb',
+                layer_label: LAYER_LABELS.kb,
+                id: `${doc.knowledge_id}:0`,
+                title: doc.title,
+                snippet: `知识库文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(doc.updated_at)}（调用 read_item 可读取文档正文）`,
+                score: query ? 0.68 : 0.45,
+                authority: 0.88,
+                open_url: buildOpenUrl(
+                  `/knowledge?kbId=${encodeURIComponent(doc.kb_id)}&docId=${encodeURIComponent(doc.knowledge_id)}`,
+                  origin
+                ),
+                citation: {
+                  cite_key: `[L3-${items.length + 1}]`,
+                  source_layer: 'kb',
+                  origin_title: doc.title,
+                  kb_id: doc.kb_id,
+                  chunk_index: 0,
+                  engine: 'hot_sqlite',
+                },
+                meta: {
+                  knowledge_id: doc.knowledge_id,
+                  kb_id: doc.kb_id,
+                  file_type: doc.file_type,
+                },
+                updated_at: doc.updated_at,
+              });
+            }
           }
         } else if (layer === 'tasks') {
-          if (query) {
+          if (dateFrom || dateTo) {
+            // 精准按日期范围查询全部历史待办（含已完成 + 未完成）
+            const db = await getDb();
+            const where: string[] = [];
+            const sqlParams: unknown[] = [];
+            if (dateFrom) {
+              where.push('date >= ?');
+              sqlParams.push(dateFrom);
+            }
+            if (dateTo) {
+              where.push('date <= ?');
+              sqlParams.push(dateTo);
+            }
+            const rows = (await db.all(
+              `SELECT id FROM tasks WHERE ${where.join(' AND ')} ORDER BY date DESC, is_pinned DESC, completed ASC LIMIT 60`,
+              sqlParams
+            )) as Array<{ id: string }>;
+
+            const qLower = query.toLowerCase();
+            let added = 0;
+            for (const r of rows) {
+              const t = await getTask(r.id);
+              if (!t) continue;
+              const subtasksText =
+                t.subtasks.length > 0
+                  ? `子任务：${t.subtasks.map((s) => `${s.completed ? '[x]' : '[ ]'} ${s.text}`).join('；')}`
+                  : '';
+              const hay = `${t.text} ${t.tag_text || ''} ${subtasksText}`.toLowerCase();
+              if (qLower && !hay.includes(qLower)) continue;
+              usedFts5 = true;
+              items.push({
+                layer: 'tasks',
+                layer_label: LAYER_LABELS.tasks,
+                id: t.id,
+                title: `${t.completed ? '[已完成] ' : ''}${t.text}`,
+                snippet: [
+                  `日期：${t.date}`,
+                  t.tag_text ? `标签：#${t.tag_text}` : '',
+                  subtasksText,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+                  .slice(0, maxSnippetLen),
+                score: t.completed ? 0.78 : 0.88,
+                authority: t.is_pinned ? 0.85 : 0.76,
+                open_url: buildOpenUrl(`/?date=${encodeURIComponent(t.date)}`, origin),
+                citation: {
+                  cite_key: `[L1-${items.length + 1}]`,
+                  source_layer: 'tasks',
+                  engine: 'hot_sqlite',
+                },
+                meta: {
+                  date: t.date,
+                  completed: t.completed,
+                  is_pinned: t.is_pinned,
+                  tag: t.tag_text,
+                },
+                updated_at: t.created_at,
+              });
+              added++;
+              if (added >= limit) break;
+            }
+          } else if (query) {
             const ftsHits = await searchFtsLayer('tasks', query, { limit: Math.max(15, limit) });
             if (ftsHits.length > 0) {
               usedFts5 = true;
@@ -614,6 +815,7 @@ export async function recallContext(params: {
                     .slice(0, maxSnippetLen),
                   score: Math.round(finalScore * 1000) / 1000,
                   authority,
+                  open_url: buildOpenUrl(`/?date=${encodeURIComponent(t.date)}`, origin),
                   citation: {
                     cite_key: `[L1-${items.length + 1}]`,
                     source_layer: 'tasks',
@@ -625,6 +827,7 @@ export async function recallContext(params: {
                     is_pinned: t.is_pinned,
                     tag: t.tag_text,
                   },
+                  updated_at: t.created_at,
                 });
               }
             }
@@ -639,26 +842,28 @@ export async function recallContext(params: {
                 snippet: `日期：${t.date}${t.tag_text ? ` · #${t.tag_text}` : ''}`,
                 score: t.is_pinned ? 0.72 : 0.55,
                 authority: t.is_pinned ? 0.85 : 0.74,
+                open_url: buildOpenUrl(`/?date=${encodeURIComponent(t.date)}`, origin),
                 citation: {
                   cite_key: `[L1-${items.length + 1}]`,
                   source_layer: 'tasks',
                   engine: 'hot_sqlite',
                 },
                 meta: { date: t.date, completed: t.completed, is_pinned: t.is_pinned },
+                updated_at: t.created_at,
               });
             }
           }
         } else if (layer === 'sessions') {
           if (query) {
             const ftsPromise = searchFtsLayer('sessions', query, {
-              limit: Math.min(limit, 8),
+              limit: Math.min(limit, 12),
             });
             const wkPromise =
               semanticEnabled && sysSessionsKbId
                 ? raceTimeout(
                     wkHybridSearch(sysSessionsKbId, {
                       queryText: query,
-                      matchCount: Math.min(limit, 8),
+                      matchCount: Math.min(limit, 10),
                     }),
                     semanticTimeoutMs
                   )
@@ -691,9 +896,20 @@ export async function recallContext(params: {
               }
             }
 
-            const allIds = Array.from(new Set([...ftsMap.keys(), ...wkMap.keys()]));
+            const db = await getDb();
+            const likeFallbackIds: string[] = [];
+            if (ftsMap.size + wkMap.size < 4) {
+              const likeRows = (await db.all(
+                `SELECT id FROM agent_sessions
+                 WHERE (title LIKE ? OR summary_text LIKE ? OR project_name LIKE ? OR agent_type LIKE ?)
+                 ORDER BY session_updated_at DESC LIMIT 12`,
+                [`%${query}%`, `%${query}%`, `%${query}%`, `%${query}%`]
+              )) as Array<{ id: string }>;
+              for (const r of likeRows) likeFallbackIds.push(r.id);
+            }
+
+            const allIds = Array.from(new Set([...ftsMap.keys(), ...wkMap.keys(), ...likeFallbackIds]));
             if (allIds.length > 0) {
-              const db = await getDb();
               const placeholders = allIds.map(() => '?').join(', ');
               const rows = (await db.all(
                 `SELECT id, agent_type, project_key, project_name, project_cwd, title, summary_text,
@@ -703,9 +919,13 @@ export async function recallContext(params: {
               )) as Array<Record<string, unknown>>;
               const rowMap = new Map(rows.map((r) => [String(r.id), r]));
 
-              for (const id of allIds.slice(0, Math.min(limit, 6))) {
+              let sessAdded = 0;
+              for (const id of allIds) {
                 const s = rowMap.get(id);
                 if (!s) continue;
+                if (agentType && String(s.agent_type) !== agentType) continue;
+                if (!inDateRange(String(s.session_updated_at || ''), dateFrom, dateTo)) continue;
+
                 const sFts = ftsMap.get(id);
                 const sWk = wkMap.get(id);
                 const relScore =
@@ -713,7 +933,7 @@ export async function recallContext(params: {
                     ? 0.72 * sWk + 0.28 * sFts
                     : sWk !== undefined
                     ? sWk
-                    : sFts ?? 0.4;
+                    : sFts ?? 0.45;
                 const pKey = String(s.project_key || '');
                 const wProj =
                   matchedProject && pKey === matchedProject.project_key
@@ -735,25 +955,41 @@ export async function recallContext(params: {
                   title: `[${String(s.agent_type)}] ${String(s.title || '')}`,
                   snippet: (
                     summary ||
-                    `项目：${String(s.project_name || '通用')} · 消息轮次：${Number(s.message_count || 0)} · 状态：${String(s.status || '')}`
+                    `时间：${normalizeDatePrefix(String(s.session_updated_at || ''))} · 项目：${String(s.project_name || '通用')} · 共 ${Number(s.message_count || 0)} 轮对话`
                   ).slice(0, maxSnippetLen),
                   score: Math.round(finalScore * 1000) / 1000,
                   authority,
                   project_key: pKey,
                   project_name: String(s.project_name || '通用'),
+                  open_url: buildOpenUrl(
+                    `/context/sources?source=sessions&sessionId=${encodeURIComponent(String(s.id))}`,
+                    origin
+                  ),
                   citation: {
                     cite_key: `[L4-${items.length + 1}]`,
                     source_layer: 'sessions',
                     origin_title: String(s.title || ''),
                     engine: sWk !== undefined ? 'weknora_hybrid' : 'sqlite_fts5',
                   },
+                  meta: {
+                    agent_type: String(s.agent_type || ''),
+                    message_count: Number(s.message_count || 0),
+                    session_updated_at: String(s.session_updated_at || ''),
+                  },
                   updated_at: String(s.session_updated_at || ''),
                 });
+                sessAdded++;
+                if (sessAdded >= Math.min(limit, 8)) break;
               }
             }
           } else {
-            const sessions = await listAgentSessions({ limit: Math.min(limit, 6) });
+            const sessions = await listAgentSessions({
+              agentType,
+              limit: dateFrom || dateTo ? 80 : Math.min(limit, 8),
+            });
+            let sessAdded = 0;
             for (const s of sessions) {
+              if (!inDateRange(s.session_updated_at, dateFrom, dateTo)) continue;
               items.push({
                 layer: 'sessions',
                 layer_label: LAYER_LABELS.sessions,
@@ -761,20 +997,31 @@ export async function recallContext(params: {
                 title: `[${s.agent_type}] ${s.title}`,
                 snippet: (
                   s.summary_text ||
-                  `项目：${s.project_name || '通用'} · 消息轮次：${s.message_count} · 状态：${s.status}`
+                  `时间：${normalizeDatePrefix(s.session_updated_at)} · 项目：${s.project_name || '通用'} · 共 ${s.message_count} 轮对话`
                 ).slice(0, maxSnippetLen),
-                score: 0.42,
+                score: dateFrom || dateTo || agentType ? 0.72 : 0.42,
                 authority: 0.62,
                 project_key: s.project_key,
                 project_name: s.project_name || '通用',
+                open_url: buildOpenUrl(
+                  `/context/sources?source=sessions&sessionId=${encodeURIComponent(s.id)}`,
+                  origin
+                ),
                 citation: {
                   cite_key: `[L4-${items.length + 1}]`,
                   source_layer: 'sessions',
                   origin_title: s.title,
                   engine: 'hot_sqlite',
                 },
+                meta: {
+                  agent_type: s.agent_type,
+                  message_count: s.message_count,
+                  session_updated_at: s.session_updated_at,
+                },
                 updated_at: s.session_updated_at,
               });
+              sessAdded++;
+              if (sessAdded >= Math.min(limit, 10)) break;
             }
           }
         }
@@ -862,11 +1109,12 @@ export async function recallContext(params: {
   };
 }
 
-/** 穿透直达任意一层读取完整原文详情（会话出站强制 L0 脱敏） */
+/** 穿透直达任意一层读取完整原文详情（会话出站强制脱敏 + 完整分页，附带本机直达链接 open_url） */
 export async function readContextItem(params: {
   layer: BrainLayer;
   id: string;
   page?: number;
+  origin?: string;
 }): Promise<Record<string, unknown>> {
   const license = await getLicenseStatus();
   if (!license.active && params.layer !== 'tasks') {
@@ -876,8 +1124,28 @@ export async function readContextItem(params: {
   if (params.layer === 'brain') {
     const mem = await getBrainMemory(params.id);
     if (!mem) throw new Error('未找到对应的长期记忆');
+    let provenanceOpenUrl: string | undefined;
+    if (mem.source_ref_id) {
+      if (mem.source_layer === 'notes') {
+        provenanceOpenUrl = buildOpenUrl(
+          `/notes?noteId=${encodeURIComponent(mem.source_ref_id)}`,
+          params.origin
+        );
+      } else if (mem.source_layer === 'sessions') {
+        provenanceOpenUrl = buildOpenUrl(
+          `/context/sources?source=sessions&sessionId=${encodeURIComponent(mem.source_ref_id)}`,
+          params.origin
+        );
+      } else if (mem.source_layer === 'kb') {
+        provenanceOpenUrl = buildOpenUrl(
+          `/knowledge?docId=${encodeURIComponent(mem.source_ref_id)}`,
+          params.origin
+        );
+      }
+    }
     return {
       layer: 'brain',
+      open_url: buildOpenUrl(`/context/memory?memoryId=${encodeURIComponent(mem.id)}`, params.origin),
       item: mem,
       provenance:
         mem.source_ref_id && mem.source_layer !== 'manual'
@@ -885,6 +1153,8 @@ export async function readContextItem(params: {
               source_layer: mem.source_layer,
               source_ref_id: mem.source_ref_id,
               source_title: mem.source_title,
+              open_url: provenanceOpenUrl,
+              hint: `可调用 read_item(layer="${mem.source_layer}", id="${mem.source_ref_id}") 读取完整原文`,
             }
           : null,
     };
@@ -893,7 +1163,11 @@ export async function readContextItem(params: {
   if (params.layer === 'notes') {
     const note = await getNote(params.id);
     if (!note) throw new Error('未找到对应的笔记');
-    return { layer: 'notes', item: note };
+    return {
+      layer: 'notes',
+      open_url: buildOpenUrl(`/notes?noteId=${encodeURIComponent(note.id)}`, params.origin),
+      item: note,
+    };
   }
 
   if (params.layer === 'kb') {
@@ -904,33 +1178,72 @@ export async function readContextItem(params: {
         const kbId = rest.slice(0, sepIdx);
         const slug = rest.slice(sepIdx + 1);
         const wikiPage = await wkGetWikiPage(kbId, slug);
-        return { layer: 'kb', kind: 'wiki', item: wikiPage };
+        return {
+          layer: 'kb',
+          kind: 'wiki',
+          open_url: buildOpenUrl(
+            `/context/memory?view=wiki&slug=${encodeURIComponent(slug)}`,
+            params.origin
+          ),
+          item: wikiPage,
+        };
       }
     }
     const [knowledgeId, chunkStr] = params.id.split(':');
     const chunkIndex = Number(chunkStr || 0);
     const page = params.page && params.page > 0 ? params.page : Math.max(1, Math.floor(chunkIndex / 8) + 1);
     const win = await readDocumentWindow({ knowledgeId, page, pageSize: 8 });
-    return { layer: 'kb', item: win };
+    const kbId = win.document?.knowledge_base_id || '';
+    return {
+      layer: 'kb',
+      open_url: buildOpenUrl(
+        `/knowledge?kbId=${encodeURIComponent(kbId)}&docId=${encodeURIComponent(knowledgeId)}`,
+        params.origin
+      ),
+      item: win,
+    };
   }
 
   if (params.layer === 'tasks') {
     const task = await getTask(params.id);
     if (!task) throw new Error('未找到对应的待办任务');
-    return { layer: 'tasks', item: task };
+    return {
+      layer: 'tasks',
+      open_url: buildOpenUrl(`/?date=${encodeURIComponent(task.date)}`, params.origin),
+      item: task,
+    };
   }
 
   if (params.layer === 'sessions') {
-    const slice = await readSessionTranscriptSlice(params.id, 18_000);
-    const safeTurns = [...slice.contextTurns, ...slice.newTurns].slice(0, 30).map((t) => ({
-      ...t,
-      text: redactHardSecrets(t.text).text,
-    }));
+    const preview = await readSessionTranscriptForPreview(
+      params.id,
+      params.page && params.page >= 1 ? { page: params.page, pageSize: 30 } : { limit: 40 }
+    );
     return {
       layer: 'sessions',
-      session: slice.session,
-      turns: safeTurns,
-      total_turns: slice.totalTurns,
+      open_url: buildOpenUrl(
+        `/context/sources?source=sessions&sessionId=${encodeURIComponent(params.id)}`,
+        params.origin
+      ),
+      session: {
+        id: preview.session.id,
+        agent_type: preview.session.agent_type,
+        title: preview.session.title,
+        project_name: preview.session.project_name || '通用',
+        project_cwd: preview.session.project_cwd,
+        session_updated_at: preview.session.session_updated_at,
+        message_count: preview.session.message_count,
+      },
+      turns: preview.turns.map((t) => ({
+        index: t.index,
+        role: t.role,
+        text: t.text,
+        timestamp: t.timestamp,
+      })),
+      total_turns: preview.totalTurns,
+      page: preview.page,
+      total_pages: preview.totalPages,
+      has_more: preview.hasMore,
     };
   }
 

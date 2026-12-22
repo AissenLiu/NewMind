@@ -403,9 +403,18 @@ export default function ContextConnectView() {
                         <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-gray-600 shrink-0">
                           {SOURCE_BADGE[item.layer]}
                         </span>
-                        <span className="text-[12.5px] font-medium text-gray-900 truncate">
-                          {item.title}
-                        </span>
+                        {item.open_url ? (
+                          <a
+                            href={item.open_url}
+                            className="text-[12.5px] font-medium text-gray-900 hover:underline truncate"
+                          >
+                            {item.title}
+                          </a>
+                        ) : (
+                          <span className="text-[12.5px] font-medium text-gray-900 truncate">
+                            {item.title}
+                          </span>
+                        )}
                       </div>
                       <span className="font-mono text-[11px] text-gray-400 tabular-nums shrink-0">
                         {Math.round(item.score * 100)}%

@@ -12,13 +12,14 @@ export const MCP_SERVER_INFO = {
 
 export const MCP_INSTRUCTIONS_BY_PROFILE: Record<McpBuildProfile, string> = {
   brain: [
-    'NewMind v3.0（本地个人 Context Lake）统一精简 MCP 窗口（7 个核心工具）。',
-    '内部整合待办工作态、个人笔记、本地知识库、AI 会话记录与 Context Lake 长期记忆/技能（全局 + 项目空间）。',
-    '遇到个人偏好、项目经验、外部规章或历史决策时，直接调用 recall_context（留空 layers 自动跨源路由，传入 layers 可精准定向指定来源）；需要原文详情时调 read_item；了解此刻手头任务时调 get_working_state。',
-    '平时无需主动调用 save_memory（NewMind 后台会自动四源增量入库），仅在用户明确要求「记住」时再调用。',
+    'NewMind 本地个人上下文中心 MCP（7 个核心工具）。整合待办、个人笔记、本地知识库、本机 AI 对话记录与长期记忆。',
+    '1. 检索上下文调用 recall_context：支持模糊关键词/语义搜索，也支持 date_from/date_to 日期筛选与 agent_type 客户端筛选（按日期或客户端查历史时 query 可留空）。',
+    '2. 顺藤摸瓜看原文：当用户问及笔记原文、知识库具体文档、完整对话内容，或某条记忆带有 citation.origin_layer / origin_ref_id 时，继续调用 read_item 读取完整原文。',
+    '3. 引用具体笔记、知识库文档、待办或历史对话时，尽量把返回结果中的 open_url 附给用户，方便一键在 NewMind 中打开查看。',
+    '4. 平时无需主动调用 save_memory（后台会自动同步提炼），仅在用户明确要求「记住」时调用。',
   ].join('\n'),
   readonly: [
-    'NewMind v3.0（只读上下文模式）：仅开放 recall_context、read_item、get_working_state 与 brain_context 四个只读工具，绝不修改任何用户数据。',
+    'NewMind 本地个人上下文中心 MCP（只读模式）：开放 recall_context、read_item、get_working_state 与 brain_context，支持跨源模糊/精准检索与原文溯源，绝不修改任何用户数据。',
   ].join('\n'),
 };
 

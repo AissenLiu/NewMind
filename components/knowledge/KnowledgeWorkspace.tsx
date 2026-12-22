@@ -240,6 +240,8 @@ export default function KnowledgeWorkspace() {
   const [dragOver, setDragOver] = useState(false);
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const deepLinkKbIdRef = useRef<string | null>(null);
+  const deepLinkDocIdRef = useRef<string | null>(null);
 
   // Source file preview modal & system open
   const [previewDoc, setPreviewDoc] = useState<EnrichedKnowledge | null>(null);
@@ -280,12 +282,17 @@ export default function KnowledgeWorkspace() {
     setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 3200);
   }, []);
 
-  // 初始化左侧折叠状态
+  // 初始化左侧折叠状态 + 读取外部深链 (?kbId=&docId=)
   useEffect(() => {
     try {
       if (localStorage.getItem(KB_SIDEBAR_COLLAPSED_KEY) === '1') {
         setKbSidebarCollapsed(true);
       }
+      const sp = new URLSearchParams(window.location.search);
+      const qKbId = sp.get('kbId')?.trim() || null;
+      const qDocId = sp.get('docId')?.trim() || null;
+      if (qKbId) deepLinkKbIdRef.current = qKbId;
+      if (qDocId) deepLinkDocIdRef.current = qDocId;
     } catch {}
   }, []);
 
@@ -373,6 +380,11 @@ export default function KnowledgeWorkspace() {
         const list = basesData.bases || [];
         setBases(list);
         setActiveKbId((prev) => {
+          const targetKb = deepLinkKbIdRef.current;
+          if (targetKb && list.some((b) => b.id === targetKb)) {
+            deepLinkKbIdRef.current = null;
+            return targetKb;
+          }
           if (prev && list.some((b) => b.id === prev)) return prev;
           return list[0]?.id ?? null;
         });
@@ -1015,6 +1027,17 @@ export default function KnowledgeWorkspace() {
       setPreviewLoading(false);
     }
   }, []);
+
+  // 深链 (?kbId=&docId=) 自动定位并打开对应文档预览
+  useEffect(() => {
+    const targetDocId = deepLinkDocIdRef.current;
+    if (!targetDocId || docs.length === 0) return;
+    const matched = docs.find((d) => d.id === targetDocId);
+    if (matched) {
+      deepLinkDocIdRef.current = null;
+      void openPreviewModal(matched);
+    }
+  }, [docs, openPreviewModal]);
 
   // 预览弹窗快捷键：Esc 退出全屏或关闭，F 切换全屏，←/→ 切换上一篇/下一篇
   useEffect(() => {

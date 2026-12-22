@@ -2,7 +2,13 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { getLicenseStatus } from '@/lib/license';
 import { failure, jsonResult } from '@/lib/mcp/result';
-import type { BrainLayer, MemoryKind, MemoryPrivacyLevel, MemoryScope } from '@/lib/brain/types';
+import type {
+  AgentSourceType,
+  BrainLayer,
+  MemoryKind,
+  MemoryPrivacyLevel,
+  MemoryScope,
+} from '@/lib/brain/types';
 import { listBrainProjects, saveBrainMemory } from '@/lib/brain/memory-service';
 import { getLakeSyncStatus } from '@/lib/brain/lake-sync';
 import { getPersonalWikiOverview } from '@/lib/brain/wiki-bridge';
@@ -42,6 +48,18 @@ const KIND_ENUM = z.enum([
   'episode',
 ]);
 
+const AGENT_ENUM = z.enum([
+  'claude_code',
+  'cursor',
+  'antigravity',
+  'codex',
+  'workbuddy',
+  'codebuddy',
+  'opencode',
+  'cline',
+  'web_import',
+]);
+
 /**
  * 注册 NewMind One Brain 精简 MCP 核心工具集：
  * - readonly 模式：4 个只读工具（recall_context / read_item / get_working_state / brain_context）
@@ -51,33 +69,48 @@ export function registerBrainCoreTools(
   server: McpServer,
   options: { readOnly?: boolean } = {}
 ) {
-  // 1. 王牌统一窗口：跨五层联合召回
+  // 1. 王牌统一窗口：跨五层联合召回（既支持模糊语义搜索，也支持按日期/Agent/来源精准过滤）
   server.registerTool(
     'recall_context',
     {
-      title: '召回个人上下文（L1~L5 统一窗口）',
+      title: '检索个人上下文（记忆 / 笔记 / 知识库 / 待办 / AI 会话）',
       description:
-        'NewMind One Brain 的统一检索窗口。留空 layers 时自动并发召回并按权威度与项目相关性软加权精排；当需要只查某层时传入 layers 数组（tasks/notes/kb/sessions/brain）。',
+        '统一检索窗口：既支持按关键词/语义模糊搜索，也支持按 date_from/date_to 日期范围与 agent_type 精准筛选（按日期或 Agent 查记录时 query 可留空）。返回结果自带 citation.origin_layer / origin_ref_id 与 open_url；如需查看完整原文，请用返回结果的 layer 与 id（或记忆的 origin_layer / origin_ref_id）继续调用 read_item，并把 open_url 提供给用户以便一键打开。',
       inputSchema: z.object({
-        query: z.string().describe('要检索的问题、关键词或主题描述'),
+        query: z
+          .string()
+          .optional()
+          .default('')
+          .describe('要检索的问题或关键词（按日期范围或 agent_type 精准查询时可留空）'),
         project: z
           .string()
           .optional()
-          .describe('可选：当前项目名或本地目录路径（用于软加权优先命中当前项目记忆，防多项目串台）'),
+          .describe('可选：当前项目名或本地目录路径（用于优先命中当前项目记忆）'),
         layers: z
           .array(LAYER_ENUM)
           .optional()
           .describe(
-            '可选：显式指定只查哪些层（tasks=L1待办, notes=L2笔记, kb=L3资料库, sessions=L4会话, brain=L5长期记忆）'
+            '可选：显式指定只查哪些来源（tasks=待办, notes=笔记, kb=知识库与百科, sessions=AI会话, brain=长期记忆）'
           ),
+        date_from: z
+          .string()
+          .optional()
+          .describe('可选：起始日期 YYYY-MM-DD（含当日），适合回答「上周/某天做了啥、聊了啥」'),
+        date_to: z
+          .string()
+          .optional()
+          .describe('可选：结束日期 YYYY-MM-DD（含当日）'),
+        agent_type: AGENT_ENUM.optional().describe(
+          '可选：仅过滤特定 AI 客户端的历史会话（如 claude_code / cursor / antigravity / codex / workbuddy）'
+        ),
         kinds: z
           .array(KIND_ENUM)
           .optional()
-          .describe('可选：仅过滤 L5 长期记忆的特定类型（如 rule / episode / fact）'),
+          .describe('可选：仅过滤长期记忆的特定类型（如 rule / episode / fact）'),
         include_wiki: z
           .boolean()
           .optional()
-          .describe('可选：是否包含 L5 个人百科词条召回，默认 true'),
+          .describe('可选：是否包含个人百科词条召回，默认 true'),
         mode: z
           .enum(['compact', 'deep'])
           .optional()
@@ -92,6 +125,9 @@ export function registerBrainCoreTools(
           query: args.query,
           project: args.project,
           layers: args.layers as BrainLayer[] | undefined,
+          dateFrom: args.date_from,
+          dateTo: args.date_to,
+          agentType: args.agent_type as AgentSourceType | undefined,
           kinds: args.kinds as MemoryKind[] | undefined,
           includeWiki: args.include_wiki,
           mode: args.mode,
@@ -110,11 +146,16 @@ export function registerBrainCoreTools(
     {
       title: '读取单条上下文完整原文',
       description:
-        '根据 recall_context 返回的 layer 与 id，穿透直达对应层级读取完整内容（整篇 L2 双链笔记、L3 资料库分段原文、个人百科词条、脱敏后的 L4 会话轮次、L5 记忆详情或 L1 待办）。',
+        '根据 recall_context 返回的 layer 与 id（或从某条记忆的 citation.origin_layer / origin_ref_id 溯源），穿透读取完整原文：整篇笔记 Markdown、知识库文档正文分页、完整脱敏的 AI 会话对话轮次、记忆详情或待办详情，并返回本机直达链接 open_url。',
       inputSchema: z.object({
-        layer: LAYER_ENUM.describe('目标层级：tasks / notes / kb / sessions / brain'),
-        id: z.string().describe('recall_context 返回的条目 id'),
-        page: z.number().int().min(1).optional().describe('可选：长文档分页页码'),
+        layer: LAYER_ENUM.describe('目标来源：tasks / notes / kb / sessions / brain'),
+        id: z.string().describe('recall_context 返回的条目 id，或记忆的 origin_ref_id'),
+        page: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe('可选：长文档或长 AI 会话的分页页码（从 1 开始）'),
       }),
       annotations: ANNOTATION_READ,
     },

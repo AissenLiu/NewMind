@@ -34,7 +34,10 @@ export default function ContextWikiView({ onNotify }: { onNotify: (msg: string) 
   const [overview, setOverview] = useState<WikiOverviewPayload | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('slug')?.trim() || null;
+  });
   const [pageDetail, setPageDetail] = useState<WeKnoraWikiPage | null>(null);
   const [revisions, setRevisions] = useState<WeKnoraWikiPageRevision[]>([]);
   const [loadingPage, setLoadingPage] = useState(false);

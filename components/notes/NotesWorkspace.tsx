@@ -242,6 +242,17 @@ export default function NotesWorkspace() {
           // ignore
         }
 
+        const urlNoteId =
+          typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search).get('noteId')?.trim() || null
+            : null;
+        if (urlNoteId && validIds.has(urlNoteId)) {
+          if (!restoredTabs.some((t) => t.id === urlNoteId)) {
+            restoredTabs = [{ kind: 'note', id: urlNoteId }, ...restoredTabs];
+          }
+          restoredActive = urlNoteId;
+        }
+
         if (restoredTabs.length === 0 && loadedNotes.length > 0) {
           restoredTabs = [{ kind: 'note', id: loadedNotes[0].id }];
           restoredActive = loadedNotes[0].id;

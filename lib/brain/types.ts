@@ -297,6 +297,7 @@ export interface RecallResultItem {
   project_key?: string;
   project_name?: string;
   kind?: string;
+  open_url?: string;
   citation?: RecallCitation;
   meta?: Record<string, unknown>;
   updated_at?: string;
