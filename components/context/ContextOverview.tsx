@@ -374,10 +374,10 @@ export default function ContextOverview() {
                         )}
                       </div>
                       <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
-                        一键接入外部 AI
+                        一句话接入外部 AI
                       </div>
                       <p className="mt-0.5 text-[11px] text-gray-500 leading-relaxed">
-                        自动安全写入 Claude Code / Cursor / Antigravity / Codex，修改前先预览并备份原配置。
+                        复制一句接入提示词发给 Claude Code / Cursor / Antigravity / Codex，让 AI 自己完成配置。
                       </p>
                     </div>
                     <Link
