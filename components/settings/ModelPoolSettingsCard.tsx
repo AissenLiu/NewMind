@@ -829,14 +829,14 @@ export default function ModelPoolSettingsCard() {
         )}
       </section>
 
-      {/* 2. 默认模型（只露出对话 + 向量 2 个核心项，直接下拉选已勾选模型） */}
+      {/* 2. 按使用场景分配模型（先露 2 个核心场景，一眼看懂需不需要配） */}
       <section className="apple-card p-6 space-y-4">
         <div>
           <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-            默认模型
+            按使用场景选择模型
           </h2>
           <p className="text-[12px] text-gray-400 mt-0.5">
-            配置好对话模型与向量模型即可使用全部 AI 功能，保存后自动生效
+            配好「日常 AI 助手」即可用上全部基础功能；配好「语义搜索」即可按意思检索知识库与记忆
           </p>
         </div>
 
@@ -849,6 +849,7 @@ export default function ModelPoolSettingsCard() {
                 scene={scene}
                 label={meta?.label || scene}
                 description={meta?.description || ''}
+                badge={scene === 'chat_main' ? '推荐配置' : '按需 · 向量模型'}
                 providers={providers}
                 providerMap={providerMap}
                 binding={bindings[scene]}
@@ -860,7 +861,7 @@ export default function ModelPoolSettingsCard() {
         </div>
       </section>
 
-      {/* 3. 高级选项（默认折叠：分场景覆盖 + 每日用量上限 + 本地语义引擎开关） */}
+      {/* 3. 按场景单独优化与本地引擎（默认折叠） */}
       <section className="apple-card overflow-hidden">
         <button
           type="button"
@@ -870,9 +871,11 @@ export default function ModelPoolSettingsCard() {
           <div className="flex items-center gap-2.5 min-w-0">
             <Cpu className="h-4 w-4 text-gray-400 shrink-0" />
             <div className="min-w-0">
-              <div className="text-[13.5px] font-semibold text-gray-900">高级模型与本地引擎</div>
+              <div className="text-[13.5px] font-semibold text-gray-900">
+                更多增强场景与引擎设置（可选）
+              </div>
               <div className="text-[11.5px] text-gray-400 truncate">
-                按场景单独指定模型、每日用量保护，以及本地语义引擎启停
+                后台省钱提炼、长文问答、搜索精排、看图识 PDF，以及用量上限与引擎启停
               </div>
             </div>
           </div>
@@ -897,19 +900,27 @@ export default function ModelPoolSettingsCard() {
 
         {showAdvanced && (
           <div className="px-6 pb-6 pt-2 border-t border-[var(--border-hairline)] space-y-6">
-            {/* A. 分场景可选模型 */}
+            {/* A. 更多按需增强场景 */}
             <div className="space-y-2.5">
-              <div className="text-[12px] font-medium text-gray-500">分场景单独指定（可选）</div>
+              <div className="text-[12px] font-medium text-gray-500">
+                以下全部为可选项，不配置也能正常使用
+              </div>
               <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
                 {ADVANCED_SCENES.map((scene) => {
                   const meta = scenesMeta?.[scene];
+                  const badgeMap: Partial<Record<AiScene, string>> = {
+                    brain_distill: '可选 · 省成本',
+                    kb_wiki_chat: '可选 · 长文专精',
+                    rerank: '可选 · 重排模型',
+                    vlm: '可选 · 视觉模型',
+                  };
                   return (
                     <SceneBindingRow
                       key={scene}
                       scene={scene}
                       label={meta?.label || scene}
                       description={meta?.description || ''}
-                      optional={meta?.optional}
+                      badge={badgeMap[scene]}
                       providers={providers}
                       providerMap={providerMap}
                       binding={bindings[scene]}
@@ -1009,7 +1020,7 @@ function SceneBindingRow({
   scene,
   label,
   description,
-  optional,
+  badge,
   providers,
   providerMap,
   binding,
@@ -1019,7 +1030,7 @@ function SceneBindingRow({
   scene: AiScene;
   label: string;
   description: string;
-  optional?: boolean;
+  badge?: string;
   providers: ProviderDto[];
   providerMap: Map<string, ProviderDto>;
   binding: AiSceneBindingRecord | null;
@@ -1074,11 +1085,17 @@ function SceneBindingRow({
   return (
     <div className="px-4 py-3.5 space-y-2.5">
       <div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <span className="text-[13px] font-semibold text-gray-900">{label}</span>
-          {optional && (
-            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-gray-400">
-              可选
+          {badge && (
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                scene === 'chat_main'
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-[var(--surface-subtle)] text-gray-500'
+              }`}
+            >
+              {badge}
             </span>
           )}
         </div>
@@ -1099,8 +1116,8 @@ function SceneBindingRow({
         >
           <option value="">
             {scene === 'brain_distill' || scene === 'kb_wiki_chat'
-              ? '跟随对话模型'
-              : '未配置'}
+              ? '跟随「日常 AI 助手」'
+              : '暂不配置'}
           </option>
           {providers.map((p) => {
             const matchedCnt = filterModelsForScene(p.models, scene).length;
