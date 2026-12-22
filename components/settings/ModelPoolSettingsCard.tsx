@@ -55,8 +55,12 @@ type EditingProvider = {
   is_local: boolean;
 };
 
-const CORE_SCENES: AiScene[] = ['chat_main', 'embedding'];
-const ADVANCED_SCENES: AiScene[] = ['brain_distill', 'kb_wiki_chat', 'rerank', 'vlm'];
+const DISPLAY_SCENES: Array<{ scene: AiScene; badge: string }> = [
+  { scene: 'chat_main', badge: '推荐配置' },
+  { scene: 'embedding', badge: '语义搜索 · 可选' },
+  { scene: 'rerank', badge: '检索精排 · 可选' },
+  { scene: 'vlm', badge: '看图识 PDF · 可选' },
+];
 
 const MODEL_CAT_LABEL: Record<RemoteModelItem['category'], string> = {
   chat: '对话',
@@ -829,30 +833,30 @@ export default function ModelPoolSettingsCard() {
         )}
       </section>
 
-      {/* 2. 按使用场景分配模型（先露 2 个核心场景，一眼看懂需不需要配） */}
+      {/* 2. 模型配置（4 个清晰槽位：对话 / 向量 / 重排 / 视觉） */}
       <section className="apple-card p-6 space-y-4">
         <div>
           <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-            按使用场景选择模型
+            模型配置
           </h2>
           <p className="text-[12px] text-gray-400 mt-0.5">
-            不配也能用；按需配置下面两项即可覆盖全部核心体验
+            全部按需配置，保存后自动生效
           </p>
         </div>
 
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 px-4 py-3 text-[11.5px] text-gray-600 leading-relaxed space-y-1">
           <div>
-            <strong className="text-gray-900">· 只配「日常 AI 助手」</strong>
+            <strong className="text-gray-900">· 只配「对话模型」</strong>
             ：NewMind 内部所有 AI 功能与后台记忆提炼都能运行；外部 AI 调 MCP 检索时走免费本地关键词搜索，且不会重复消耗你的对话模型。
           </div>
           <div>
-            <strong className="text-gray-900">· 再配「语义搜索（向量模型）」</strong>
-            ：知识库与外部 AI 调 MCP 同步升级为语义混合检索，换个说法也能精准搜中。
+            <strong className="text-gray-900">· 再配「向量 / 重排模型」</strong>
+            ：知识库与外部 AI 调 MCP 同步升级为语义混合检索与精排，换个说法也能精准搜中。
           </div>
         </div>
 
         <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-          {CORE_SCENES.map((scene) => {
+          {DISPLAY_SCENES.map(({ scene, badge }) => {
             const meta = scenesMeta?.[scene];
             return (
               <SceneBindingRow
@@ -860,7 +864,7 @@ export default function ModelPoolSettingsCard() {
                 scene={scene}
                 label={meta?.label || scene}
                 description={meta?.description || ''}
-                badge={scene === 'chat_main' ? '推荐配置' : '按需 · 向量模型'}
+                badge={badge}
                 providers={providers}
                 providerMap={providerMap}
                 binding={bindings[scene]}
@@ -872,7 +876,7 @@ export default function ModelPoolSettingsCard() {
         </div>
       </section>
 
-      {/* 3. 按场景单独优化与本地引擎（默认折叠） */}
+      {/* 3. 本地引擎与每日用量保护（默认折叠） */}
       <section className="apple-card overflow-hidden">
         <button
           type="button"
@@ -883,10 +887,10 @@ export default function ModelPoolSettingsCard() {
             <Cpu className="h-4 w-4 text-gray-400 shrink-0" />
             <div className="min-w-0">
               <div className="text-[13.5px] font-semibold text-gray-900">
-                更多增强场景与引擎设置（可选）
+                本地语义引擎与用量上限
               </div>
               <div className="text-[11.5px] text-gray-400 truncate">
-                后台省钱提炼、长文问答、搜索精排、看图识 PDF，以及用量上限与引擎启停
+                后台任务每日用量保护与本地语义引擎启停控制
               </div>
             </div>
           </div>
@@ -910,41 +914,9 @@ export default function ModelPoolSettingsCard() {
         </button>
 
         {showAdvanced && (
-          <div className="px-6 pb-6 pt-2 border-t border-[var(--border-hairline)] space-y-6">
-            {/* A. 更多按需增强场景 */}
+          <div className="px-6 pb-6 pt-4 border-t border-[var(--border-hairline)] space-y-5">
+            {/* A. 每日云端用量上限 */}
             <div className="space-y-2.5">
-              <div className="text-[12px] font-medium text-gray-500">
-                以下全部为可选项，不配置也能正常使用
-              </div>
-              <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-                {ADVANCED_SCENES.map((scene) => {
-                  const meta = scenesMeta?.[scene];
-                  const badgeMap: Partial<Record<AiScene, string>> = {
-                    brain_distill: '可选 · 省成本',
-                    kb_wiki_chat: '可选 · 长文专精',
-                    rerank: '可选 · 重排模型',
-                    vlm: '可选 · 视觉模型',
-                  };
-                  return (
-                    <SceneBindingRow
-                      key={scene}
-                      scene={scene}
-                      label={meta?.label || scene}
-                      description={meta?.description || ''}
-                      badge={badgeMap[scene]}
-                      providers={providers}
-                      providerMap={providerMap}
-                      binding={bindings[scene]}
-                      saving={savingScene === scene}
-                      onSave={handleSaveBinding}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* B. 每日云端用量上限 */}
-            <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-5">
               <div className="text-[12px] font-medium text-gray-500">
                 后台任务每日用量上限（超限自动暂停后台同步，本机 Ollama 不受限）
               </div>
@@ -983,7 +955,7 @@ export default function ModelPoolSettingsCard() {
               </div>
             </div>
 
-            {/* C. 本地语义引擎控制 */}
+            {/* B. 本地语义引擎控制 */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-5">
               <div>
                 <div className="text-[12.5px] font-medium text-gray-900">本地语义检索引擎</div>
@@ -1125,11 +1097,7 @@ function SceneBindingRow({
           }}
           className="apple-input h-8.5 sm:w-48 text-[12px] shrink-0"
         >
-          <option value="">
-            {scene === 'brain_distill' || scene === 'kb_wiki_chat'
-              ? '跟随「日常 AI 助手」'
-              : '暂不配置'}
-          </option>
+          <option value="">暂不配置</option>
           {providers.map((p) => {
             const matchedCnt = filterModelsForScene(p.models, scene).length;
             return (
