@@ -723,6 +723,144 @@ export async function discoverOllamaModels(baseUrlInput?: string): Promise<{
   }
 }
 
+export interface RemoteModelItem {
+  id: string;
+  category: 'chat' | 'embedding' | 'rerank';
+}
+
+function classifyModelId(id: string): 'chat' | 'embedding' | 'rerank' {
+  const lower = id.toLowerCase();
+  if (/rerank|bge-reranker/.test(lower)) return 'rerank';
+  if (/embed|bge-m3|bge-large|bge-small|m3e|e5-|text-embedding|jina-embeddings|gte-|minilm/.test(lower)) {
+    return 'embedding';
+  }
+  return 'chat';
+}
+
+/**
+ * 通过供应商的 API 自动拉取可用模型列表（支持 OpenAI 兼容 /models 与 Ollama /api/tags）。
+ * 编辑已有供应商时若未重新填 apiKey，自动复用数据库里已保存的密钥。
+ */
+export async function fetchProviderModels(params: {
+  providerId?: string;
+  apiBase: string;
+  apiKey?: string;
+  isLocal?: boolean;
+  kind?: AiProviderKind;
+}): Promise<{
+  ok: boolean;
+  models: RemoteModelItem[];
+  error?: string;
+}> {
+  let apiBase = normalizeBaseUrl(params.apiBase || '');
+  let apiKey = (params.apiKey || '').trim();
+  let isLocal = Boolean(params.isLocal) || params.kind === 'ollama';
+
+  if (params.providerId) {
+    const db = await getDb();
+    const existing = (await db.get(
+      `SELECT api_base, api_key, is_local, kind FROM ai_providers WHERE id = ?`,
+      [params.providerId]
+    )) as { api_base?: string; api_key?: string; is_local?: number; kind?: string } | undefined;
+    if (existing) {
+      if (!apiBase) apiBase = normalizeBaseUrl(String(existing.api_base || ''));
+      if (!apiKey) apiKey = String(existing.api_key || '').trim();
+      if (params.isLocal === undefined) {
+        isLocal = Boolean(existing.is_local) || existing.kind === 'ollama';
+      }
+    }
+  }
+
+  if (!apiBase) {
+    return { ok: false, models: [], error: '请先填写接口地址 (Base URL)' };
+  }
+
+  // 1. Ollama 原生 /api/tags 优先
+  if (isLocal && (params.kind === 'ollama' || apiBase.includes('11434'))) {
+    const ollamaRes = await discoverOllamaModels(apiBase);
+    if (ollamaRes.reachable && ollamaRes.models.length > 0) {
+      return {
+        ok: true,
+        models: ollamaRes.models.map((m) => ({
+          id: m.name,
+          category: m.isEmbedding ? 'embedding' : classifyModelId(m.name),
+        })),
+      };
+    }
+  }
+
+  // 2. 标准 OpenAI 兼容 GET /models
+  const endpoint = /\/models$/i.test(apiBase) ? apiBase : `${apiBase}/models`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 120);
+      return {
+        ok: false,
+        models: [],
+        error: `拉取失败 (HTTP ${res.status})${snippet ? `：${snippet}` : ''}`,
+      };
+    }
+
+    const json = (await res.json()) as unknown;
+    const rawList: unknown[] = Array.isArray(json)
+      ? json
+      : Array.isArray((json as { data?: unknown[] })?.data)
+      ? ((json as { data: unknown[] }).data)
+      : Array.isArray((json as { models?: unknown[] })?.models)
+      ? ((json as { models: unknown[] }).models)
+      : [];
+
+    const seen = new Set<string>();
+    const models: RemoteModelItem[] = [];
+    for (const item of rawList) {
+      let id = '';
+      if (typeof item === 'string') {
+        id = item.trim();
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        id = String(obj.id || obj.name || obj.model || '').trim();
+      }
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      models.push({ id, category: classifyModelId(id) });
+    }
+
+    models.sort((a, b) => a.id.localeCompare(b.id));
+    return {
+      ok: true,
+      models,
+      error: models.length === 0 ? '接口返回了空的模型列表' : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      models: [],
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? '请求超时，请检查接口地址与网络'
+          : err instanceof Error
+          ? err.message
+          : '无法连接到模型接口',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function maskApiKey(key: string): string {
   const trimmed = key.trim();
   if (!trimmed) return '';

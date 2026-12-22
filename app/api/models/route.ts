@@ -4,6 +4,7 @@ import {
   PROVIDER_PRESETS,
   deleteAiProvider,
   discoverOllamaModels,
+  fetchProviderModels,
   listAiProviders,
   listSceneBindings,
   maskApiKey,
@@ -56,6 +57,17 @@ export async function POST(request: Request) {
       const result = await discoverOllamaModels(
         typeof body?.baseUrl === 'string' ? body.baseUrl : undefined
       );
+      return NextResponse.json(result);
+    }
+
+    if (action === 'fetch_models') {
+      const result = await fetchProviderModels({
+        providerId: typeof body?.provider_id === 'string' ? body.provider_id : undefined,
+        apiBase: String(body?.api_base || ''),
+        apiKey: typeof body?.api_key === 'string' ? body.api_key : undefined,
+        isLocal: typeof body?.is_local === 'boolean' ? body.is_local : undefined,
+        kind: typeof body?.kind === 'string' ? (body.kind as AiProviderKind) : undefined,
+      });
       return NextResponse.json(result);
     }
 

@@ -12,6 +12,7 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  Search,
   Server,
   Square,
   Trash2,
@@ -22,6 +23,7 @@ import type {
   AiScene,
   AiSceneBindingRecord,
   ProviderPreset,
+  RemoteModelItem,
 } from '@/lib/models/registry';
 import type { EngineRuntimeStatus } from '@/lib/weknora/types';
 
@@ -43,8 +45,24 @@ type SceneMeta = {
   optional?: boolean;
 };
 
+type EditingProvider = {
+  id?: string;
+  name: string;
+  kind: AiProviderKind;
+  api_base: string;
+  api_key: string;
+  selectedModels: string[];
+  is_local: boolean;
+};
+
 const CORE_SCENES: AiScene[] = ['chat_main', 'embedding'];
 const ADVANCED_SCENES: AiScene[] = ['brain_distill', 'kb_wiki_chat', 'rerank', 'vlm'];
+
+const MODEL_CAT_LABEL: Record<RemoteModelItem['category'], string> = {
+  chat: '对话',
+  embedding: '向量',
+  rerank: '重排',
+};
 
 export default function ModelPoolSettingsCard() {
   const [loading, setLoading] = useState(true);
@@ -62,16 +80,14 @@ export default function ModelPoolSettingsCard() {
   const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null>(null);
   const [engineBusy, setEngineBusy] = useState(false);
 
-  // Add / Edit provider inline form
-  const [editing, setEditing] = useState<{
-    id?: string;
-    name: string;
-    kind: AiProviderKind;
-    api_base: string;
-    api_key: string;
-    modelsText: string;
-    is_local: boolean;
-  } | null>(null);
+  // Add / Edit provider inline form + auto-fetched remote model picker
+  const [editing, setEditing] = useState<EditingProvider | null>(null);
+  const [remoteModels, setRemoteModels] = useState<RemoteModelItem[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [modelSearch, setModelSearch] = useState('');
+  const [modelCatFilter, setModelCatFilter] = useState<'all' | 'chat' | 'embedding' | 'rerank'>('all');
+  const [customModelInput, setCustomModelInput] = useState('');
   const [savingProvider, setSavingProvider] = useState(false);
 
   const [savingScene, setSavingScene] = useState<AiScene | null>(null);
@@ -127,43 +143,131 @@ export default function ModelPoolSettingsCard() {
     return map;
   }, [providers]);
 
+  const fetchModelsForTarget = useCallback(async (target: EditingProvider) => {
+    if (!target.api_base.trim()) {
+      setFetchError('请先填写接口地址 (Base URL)');
+      return;
+    }
+    try {
+      setFetchingModels(true);
+      setFetchError(null);
+      const res = await fetch('/api/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'fetch_models',
+          provider_id: target.id,
+          api_base: target.api_base,
+          api_key: target.api_key || undefined,
+          is_local: target.is_local,
+          kind: target.kind,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setRemoteModels([]);
+        setFetchError(data.error || '未能拉取到模型列表');
+        return;
+      }
+      setRemoteModels((data.models || []) as RemoteModelItem[]);
+      if ((data.models || []).length === 0) {
+        setFetchError('该接口返回了空的模型列表，可在下方手动添加');
+      }
+    } catch (err) {
+      setFetchError(err instanceof Error ? err.message : '拉取模型列表失败');
+    } finally {
+      setFetchingModels(false);
+    }
+  }, []);
+
+  const resetEditorAuxiliary = () => {
+    setRemoteModels([]);
+    setFetchError(null);
+    setModelSearch('');
+    setModelCatFilter('all');
+    setCustomModelInput('');
+  };
+
   const applyPresetToEditor = (preset: ProviderPreset) => {
-    const allSuggested = [
-      ...preset.suggestedModels,
-      ...(preset.suggestedEmbeddingModels ?? []),
-      ...(preset.suggestedRerankModels ?? []),
-    ];
-    setEditing((prev) => ({
-      id: prev?.id,
+    resetEditorAuxiliary();
+    const next: EditingProvider = {
+      id: editing?.id,
       name: preset.name,
       kind: preset.kind,
       api_base: preset.apiBase,
-      api_key: prev?.api_key || '',
-      modelsText: allSuggested.join(', '),
+      api_key: editing?.api_key || '',
+      selectedModels: [],
       is_local: preset.isLocal,
-    }));
+    };
+    setEditing(next);
+    if (preset.isLocal) {
+      void fetchModelsForTarget(next);
+    }
   };
 
   const openNewEditor = () => {
+    resetEditorAuxiliary();
     setEditing({
       name: '',
       kind: 'openai_compat',
       api_base: 'https://api.openai.com/v1',
       api_key: '',
-      modelsText: 'gpt-4o, gpt-4o-mini',
+      selectedModels: [],
       is_local: false,
     });
   };
+
+  const openEditProvider = (p: ProviderDto) => {
+    resetEditorAuxiliary();
+    const next: EditingProvider = {
+      id: p.id,
+      name: p.name,
+      kind: p.kind,
+      api_base: p.api_base,
+      api_key: '',
+      selectedModels: [...p.models],
+      is_local: p.is_local,
+    };
+    setEditing(next);
+    void fetchModelsForTarget(next);
+  };
+
+  const toggleModelSelection = (modelId: string) => {
+    setEditing((prev) => {
+      if (!prev) return prev;
+      const exists = prev.selectedModels.includes(modelId);
+      return {
+        ...prev,
+        selectedModels: exists
+          ? prev.selectedModels.filter((m) => m !== modelId)
+          : [...prev.selectedModels, modelId],
+      };
+    });
+  };
+
+  const addCustomModel = () => {
+    const clean = customModelInput.trim();
+    if (!clean || !editing) return;
+    if (!editing.selectedModels.includes(clean)) {
+      setEditing({ ...editing, selectedModels: [...editing.selectedModels, clean] });
+    }
+    setCustomModelInput('');
+  };
+
+  const filteredRemoteModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    return remoteModels.filter((m) => {
+      if (modelCatFilter !== 'all' && m.category !== modelCatFilter) return false;
+      if (q && !m.id.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [remoteModels, modelSearch, modelCatFilter]);
 
   const handleSaveProvider = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     try {
       setSavingProvider(true);
-      const models = editing.modelsText
-        .split(/[\n,，]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
       const res = await fetch('/api/models', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -174,13 +278,14 @@ export default function ModelPoolSettingsCard() {
           kind: editing.kind,
           api_base: editing.api_base,
           api_key: editing.api_key || undefined,
-          models,
+          models: editing.selectedModels,
           is_local: editing.is_local,
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || '保存失败');
       setEditing(null);
+      resetEditorAuxiliary();
       await load();
       notify('模型供应商已保存');
     } catch (err) {
@@ -335,7 +440,7 @@ export default function ModelPoolSettingsCard() {
               模型供应商
             </h2>
             <p className="text-[12px] text-gray-400 mt-0.5">
-              API Key 仅保存在本机，支持 OpenAI 兼容接口及免费离线的本机 Ollama
+              API Key 仅保存在本机，填好地址和密钥后可自动拉取并勾选可用模型
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -363,11 +468,11 @@ export default function ModelPoolSettingsCard() {
           </div>
         </div>
 
-        {/* 添加/编辑供应商表单（快捷模板收口在这里） */}
+        {/* 添加/编辑供应商表单（自动拉取模型列表 + 勾选） */}
         {editing && (
           <form
             onSubmit={handleSaveProvider}
-            className="rounded-xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-inspector)] p-4 space-y-3.5"
+            className="rounded-xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-inspector)] p-4 space-y-4"
           >
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-semibold text-gray-900">
@@ -375,7 +480,10 @@ export default function ModelPoolSettingsCard() {
               </span>
               <button
                 type="button"
-                onClick={() => setEditing(null)}
+                onClick={() => {
+                  setEditing(null);
+                  resetEditorAuxiliary();
+                }}
                 className="text-gray-400 hover:text-gray-900"
               >
                 <X className="h-4 w-4" />
@@ -424,7 +532,7 @@ export default function ModelPoolSettingsCard() {
             {!editing.is_local && (
               <div>
                 <label className="block text-[11.5px] text-gray-500 mb-1">
-                  API Key {editing.id ? '（留空保持不变）' : ''}
+                  API Key {editing.id ? '（留空则沿用已保存密钥）' : ''}
                 </label>
                 <input
                   type="password"
@@ -436,19 +544,156 @@ export default function ModelPoolSettingsCard() {
               </div>
             )}
 
-            <div>
-              <label className="block text-[11.5px] text-gray-500 mb-1">
-                可用模型列表（逗号分隔）
-              </label>
-              <input
-                value={editing.modelsText}
-                onChange={(e) => setEditing({ ...editing, modelsText: e.target.value })}
-                placeholder="Qwen/Qwen2.5-7B-Instruct, BAAI/bge-m3"
-                className="apple-input h-8.5 text-[12px] font-mono"
-              />
+            {/* 自动拉取 + 勾选模型选择器 */}
+            <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[12px] font-medium text-gray-700">选择要启用的模型</span>
+                  <span className="font-mono text-[11px] text-gray-400">
+                    已选 {editing.selectedModels.length} 个
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={fetchingModels || !editing.api_base.trim()}
+                  onClick={() => void fetchModelsForTarget(editing)}
+                  className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
+                >
+                  {fetchingModels ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  {fetchingModels ? '拉取中...' : remoteModels.length > 0 ? '刷新模型列表' : '自动拉取模型列表'}
+                </button>
+              </div>
+
+              {/* 已勾选模型标签 */}
+              {editing.selectedModels.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {editing.selectedModels.map((m) => (
+                    <span
+                      key={m}
+                      className="inline-flex items-center gap-1 rounded-md bg-gray-900 text-white dark:bg-white dark:text-gray-900 px-2 py-0.5 font-mono text-[11px]"
+                    >
+                      {m}
+                      <button
+                        type="button"
+                        onClick={() => toggleModelSelection(m)}
+                        className="opacity-70 hover:opacity-100"
+                        title="取消勾选"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {fetchError && (
+                <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11.5px] text-amber-700 dark:text-amber-400">
+                  {fetchError}
+                </div>
+              )}
+
+              {/* 拉取到的在线模型勾选列表 */}
+              {remoteModels.length > 0 && (
+                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] overflow-hidden">
+                  <div className="p-2 border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[160px]">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+                      <input
+                        value={modelSearch}
+                        onChange={(e) => setModelSearch(e.target.value)}
+                        placeholder={`搜索 ${remoteModels.length} 个可用模型...`}
+                        className="apple-input h-7.5 pl-8 pr-2 text-[11.5px]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 text-[11px]">
+                      {(['all', 'chat', 'embedding', 'rerank'] as const).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setModelCatFilter(cat)}
+                          className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                            modelCatFilter === cat
+                              ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                              : 'text-gray-500 hover:text-gray-900'
+                          }`}
+                        >
+                          {cat === 'all' ? '全部' : MODEL_CAT_LABEL[cat]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="max-h-52 overflow-y-auto divide-y divide-[var(--border-hairline)]">
+                    {filteredRemoteModels.length === 0 ? (
+                      <div className="py-6 text-center text-[11.5px] text-gray-400">
+                        没有匹配的模型
+                      </div>
+                    ) : (
+                      filteredRemoteModels.map((m) => {
+                        const checked = editing.selectedModels.includes(m.id);
+                        return (
+                          <label
+                            key={m.id}
+                            className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer text-[12px] transition-colors ${
+                              checked
+                                ? 'bg-[var(--surface-sidebar-active)]'
+                                : 'hover:bg-[var(--surface-inspector)]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleModelSelection(m.id)}
+                                className="rounded accent-gray-900 shrink-0"
+                              />
+                              <span className="font-mono text-gray-800 dark:text-gray-100 truncate">
+                                {m.id}
+                              </span>
+                            </span>
+                            {m.category !== 'chat' && (
+                              <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-gray-500 shrink-0">
+                                {MODEL_CAT_LABEL[m.category]}
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 兜底手动补充单个模型 */}
+              <div className="flex items-center gap-2">
+                <input
+                  value={customModelInput}
+                  onChange={(e) => setCustomModelInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addCustomModel();
+                    }
+                  }}
+                  placeholder="如果列表未包含某个模型，可在此输入名称回车补充"
+                  className="apple-input h-7.5 flex-1 text-[11.5px] font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={!customModelInput.trim()}
+                  onClick={addCustomModel}
+                  className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px] shrink-0"
+                >
+                  添加
+                </button>
+              </div>
             </div>
 
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex items-center justify-between pt-1 border-t border-[var(--border-hairline)]">
               <label className="flex items-center gap-1.5 text-[12px] text-gray-500 cursor-pointer">
                 <input
                   type="checkbox"
@@ -471,7 +716,10 @@ export default function ModelPoolSettingsCard() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditing(null)}
+                  onClick={() => {
+                    setEditing(null);
+                    resetEditorAuxiliary();
+                  }}
                   className="apple-btn-secondary h-8 px-3 text-[12px]"
                 >
                   取消
@@ -519,7 +767,7 @@ export default function ModelPoolSettingsCard() {
                   <div className="text-[11px] font-mono text-gray-400 truncate">{p.api_base}</div>
                   {p.models.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
-                      {p.models.slice(0, 6).map((m) => (
+                      {p.models.slice(0, 8).map((m) => (
                         <span
                           key={m}
                           className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-gray-600"
@@ -527,8 +775,8 @@ export default function ModelPoolSettingsCard() {
                           {m}
                         </span>
                       ))}
-                      {p.models.length > 6 && (
-                        <span className="text-[10.5px] text-gray-400">+{p.models.length - 6}</span>
+                      {p.models.length > 8 && (
+                        <span className="text-[10px] text-gray-400">+{p.models.length - 8}</span>
                       )}
                     </div>
                   )}
@@ -536,18 +784,8 @@ export default function ModelPoolSettingsCard() {
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={() =>
-                      setEditing({
-                        id: p.id,
-                        name: p.name,
-                        kind: p.kind,
-                        api_base: p.api_base,
-                        api_key: '',
-                        modelsText: p.models.join(', '),
-                        is_local: p.is_local,
-                      })
-                    }
-                    title="编辑"
+                    onClick={() => openEditProvider(p)}
+                    title="编辑与勾选模型"
                     className="flex h-7 w-7 items-center justify-center rounded-md text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
@@ -567,7 +805,7 @@ export default function ModelPoolSettingsCard() {
         )}
       </section>
 
-      {/* 2. 默认模型（只露出对话 + 向量 2 个核心项，保存自动同步引擎） */}
+      {/* 2. 默认模型（只露出对话 + 向量 2 个核心项，直接下拉选已勾选模型） */}
       <section className="apple-card p-6 space-y-4">
         <div>
           <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
@@ -778,11 +1016,18 @@ function SceneBindingRow({
   }, [binding?.provider_id, binding?.model_name]);
 
   const selectedProvider = providerMap.get(providerId);
+  const providerModels = selectedProvider?.models ?? [];
+  const modelOptions = useMemo(() => {
+    const list = [...providerModels];
+    if (modelName && !list.includes(modelName)) {
+      list.unshift(modelName);
+    }
+    return list;
+  }, [providerModels, modelName]);
+
   const dirty =
     providerId !== (binding?.provider_id || '') ||
     modelName.trim() !== (binding?.model_name || '');
-
-  const listId = `models-list-${scene}`;
 
   return (
     <div className="px-4 py-3.5 space-y-2.5">
@@ -805,8 +1050,10 @@ function SceneBindingRow({
             const nextId = e.target.value;
             setProviderId(nextId);
             const prov = providerMap.get(nextId);
-            if (prov && prov.models.length > 0 && !modelName) {
+            if (prov && prov.models.length > 0) {
               setModelName(prov.models[0]);
+            } else {
+              setModelName('');
             }
           }}
           className="apple-input h-8.5 sm:w-44 text-[12px] shrink-0"
@@ -823,19 +1070,27 @@ function SceneBindingRow({
           ))}
         </select>
 
-        <input
-          list={listId}
-          value={modelName}
-          onChange={(e) => setModelName(e.target.value)}
-          disabled={!providerId}
-          placeholder={providerId ? '选择或输入模型名' : '—'}
-          className="apple-input h-8.5 flex-1 min-w-0 text-[12px] font-mono disabled:opacity-50"
-        />
-        <datalist id={listId}>
-          {(selectedProvider?.models ?? []).map((m) => (
-            <option key={m} value={m} />
-          ))}
-        </datalist>
+        {providerId && modelOptions.length > 0 ? (
+          <select
+            value={modelName}
+            onChange={(e) => setModelName(e.target.value)}
+            className="apple-input h-8.5 flex-1 min-w-0 text-[12px] font-mono"
+          >
+            {modelOptions.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            value={modelName}
+            onChange={(e) => setModelName(e.target.value)}
+            disabled={!providerId}
+            placeholder={providerId ? '请先在上方供应商勾选模型或直接输入' : '—'}
+            className="apple-input h-8.5 flex-1 min-w-0 text-[12px] font-mono disabled:opacity-50"
+          />
+        )}
 
         <button
           type="button"
