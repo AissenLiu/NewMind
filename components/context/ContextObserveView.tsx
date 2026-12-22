@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -154,6 +154,10 @@ export default function ContextObserveView() {
   const [observe, setObserve] = useState<ObservePayload | null>(null);
   const [daemon, setDaemon] = useState<DaemonPayload | null>(null);
   const [runningAction, setRunningAction] = useState<string | null>(null);
+  const [llmBudget, setLlmBudget] = useState<number>(200000);
+  const [embedBudget, setEmbedBudget] = useState<number>(500000);
+  const [savingBudget, setSavingBudget] = useState(false);
+  const budgetInitedRef = useRef(false);
 
   const [clientFilter, setClientFilter] = useState<string | null>(initialClient);
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'err'>('all');
@@ -176,7 +180,15 @@ export default function ContextObserveView() {
           fetch('/api/brain/daemon'),
         ]);
         if (obsRes.ok) setObserve((await obsRes.json()) as ObservePayload);
-        if (dmRes.ok) setDaemon((await dmRes.json()) as DaemonPayload);
+        if (dmRes.ok) {
+          const dm = (await dmRes.json()) as DaemonPayload;
+          setDaemon(dm);
+          if (!budgetInitedRef.current && dm.ledger?.today) {
+            setLlmBudget(dm.ledger.today.llmBudget);
+            setEmbedBudget(dm.ledger.today.embedBudget);
+            budgetInitedRef.current = true;
+          }
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -256,6 +268,27 @@ export default function ContextObserveView() {
       notify(err instanceof Error ? err.message : '执行失败');
     } finally {
       setRunningAction(null);
+    }
+  };
+
+  const handleSaveBudget = async () => {
+    try {
+      setSavingBudget(true);
+      const res = await fetch('/api/brain/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          daily_llm_token_budget: llmBudget,
+          daily_embed_char_budget: embedBudget,
+        }),
+      });
+      if (!res.ok) throw new Error('保存限额失败');
+      await loadAll(true);
+      notify('后台每日用量上限已保存');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setSavingBudget(false);
     }
   };
 
@@ -930,6 +963,57 @@ export default function ContextObserveView() {
                         ))}
                       </div>
                     )}
+                  </div>
+                </div>
+
+                {/* 后台自动任务每日用量保护（就地调节） */}
+                <div className="border-t border-[var(--border-hairline)] pt-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                    <span className="font-medium text-gray-600">后台自动任务每日用量保护</span>
+                    <span className="text-gray-400">
+                      达到上限后自动暂停后台同步以防 API 余额刷爆（手动操作与本机 Ollama 不受限）
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                    <div>
+                      <label className="block text-[11px] text-gray-500 mb-1">
+                        每日云端对话 Token 上限（今日 {daemon.ledger.today.cloudTokens.toLocaleString()}）
+                      </label>
+                      <input
+                        type="number"
+                        min={10000}
+                        step={10000}
+                        value={llmBudget}
+                        onChange={(e) => setLlmBudget(Number(e.target.value))}
+                        className="apple-input h-8 text-[12px] font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-gray-500 mb-1">
+                        每日云端向量字数上限（今日 {daemon.ledger.today.embedChars.toLocaleString()}）
+                      </label>
+                      <input
+                        type="number"
+                        min={20000}
+                        step={50000}
+                        value={embedBudget}
+                        onChange={(e) => setEmbedBudget(Number(e.target.value))}
+                        className="apple-input h-8 text-[12px] font-mono"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingBudget}
+                      onClick={() => void handleSaveBudget()}
+                      className="apple-btn-secondary h-8 px-3.5 text-[12px] justify-center"
+                    >
+                      {savingBudget ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Check className="h-3.5 w-3.5" />
+                      )}
+                      保存限额
+                    </button>
                   </div>
                 </div>
               </section>

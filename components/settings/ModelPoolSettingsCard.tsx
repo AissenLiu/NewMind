@@ -2,9 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Check,
-  ChevronDown,
-  ChevronRight,
   Cpu,
   Edit3,
   Loader2,
@@ -121,12 +118,6 @@ export default function ModelPoolSettingsCard() {
   const [savingScene, setSavingScene] = useState<AiScene | null>(null);
   const [discoveringOllama, setDiscoveringOllama] = useState(false);
 
-  // Collapsed advanced options
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [llmBudget, setLlmBudget] = useState(200000);
-  const [embedBudget, setEmbedBudget] = useState(500000);
-  const [savingBudget, setSavingBudget] = useState(false);
-
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const notify = (text: string, isError = false) => {
     setToast({ text, isError });
@@ -135,9 +126,8 @@ export default function ModelPoolSettingsCard() {
 
   const load = useCallback(async () => {
     try {
-      const [mRes, bRes, kbRes] = await Promise.all([
+      const [mRes, kbRes] = await Promise.all([
         fetch('/api/models'),
-        fetch('/api/brain/settings').catch(() => null),
         fetch('/api/kb/settings').catch(() => null),
       ]);
       if (mRes.ok) {
@@ -146,11 +136,6 @@ export default function ModelPoolSettingsCard() {
         setBindings(data.bindings || {});
         setPresets(data.presets || []);
         setScenesMeta(data.scenes || null);
-      }
-      if (bRes && bRes.ok) {
-        const bs = await bRes.json();
-        if (typeof bs.daily_llm_token_budget === 'number') setLlmBudget(bs.daily_llm_token_budget);
-        if (typeof bs.daily_embed_char_budget === 'number') setEmbedBudget(bs.daily_embed_char_budget);
       }
       if (kbRes && kbRes.ok) {
         const kd = await kbRes.json();
@@ -396,26 +381,6 @@ export default function ModelPoolSettingsCard() {
       notify(err instanceof Error ? err.message : '保存失败', true);
     } finally {
       setSavingScene(null);
-    }
-  };
-
-  const handleSaveBudget = async () => {
-    try {
-      setSavingBudget(true);
-      const res = await fetch('/api/brain/settings', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          daily_llm_token_budget: llmBudget,
-          daily_embed_char_budget: embedBudget,
-        }),
-      });
-      if (!res.ok) throw new Error('保存失败');
-      notify('每日用量上限已保存');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存失败', true);
-    } finally {
-      setSavingBudget(false);
     }
   };
 
@@ -876,124 +841,57 @@ export default function ModelPoolSettingsCard() {
         </div>
       </section>
 
-      {/* 3. 本地引擎与每日用量保护（默认折叠） */}
-      <section className="apple-card overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowAdvanced((v) => !v)}
-          className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-[var(--surface-inspector)]/50 transition-colors"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Cpu className="h-4 w-4 text-gray-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-semibold text-gray-900">
-                本地语义引擎与用量上限
-              </div>
-              <div className="text-[11.5px] text-gray-400 truncate">
-                后台任务每日用量保护与本地语义引擎启停控制
-              </div>
+      {/* 3. 本地语义引擎（单行极简状态条） */}
+      <section className="apple-card px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <Cpu className="h-4 w-4 text-gray-400 shrink-0" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[13.5px] font-semibold text-gray-900">本地语义引擎</span>
+              {engineStatus && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] text-gray-500">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      engineStatus.healthy ? 'bg-emerald-500' : 'bg-gray-400'
+                    }`}
+                  />
+                  {engineStatus.healthy ? '运行中' : '休眠中'}
+                </span>
+              )}
+            </div>
+            <div className="text-[11.5px] text-gray-400 mt-0.5">
+              负责本地文档解析与语义检索；默认按需自动启动，空闲 30 分钟自动休眠释放内存
             </div>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
-            {engineStatus && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] text-gray-500">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    engineStatus.healthy ? 'bg-emerald-500' : 'bg-gray-400'
-                  }`}
-                />
-                {engineStatus.healthy ? '语义引擎运行中' : '语义引擎休眠'}
-              </span>
-            )}
-            {showAdvanced ? (
-              <ChevronDown className="h-4 w-4 text-gray-400" />
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={engineBusy}
+            onClick={() => void handleEngineAction(engineStatus?.healthy ? 'restart' : 'start')}
+            className="apple-btn-secondary h-8 px-3 text-[12px]"
+          >
+            {engineBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : engineStatus?.healthy ? (
+              <RefreshCw className="h-3.5 w-3.5" />
             ) : (
-              <ChevronRight className="h-4 w-4 text-gray-400" />
+              <Play className="h-3.5 w-3.5" />
             )}
-          </div>
-        </button>
-
-        {showAdvanced && (
-          <div className="px-6 pb-6 pt-4 border-t border-[var(--border-hairline)] space-y-5">
-            {/* A. 每日云端用量上限 */}
-            <div className="space-y-2.5">
-              <div className="text-[12px] font-medium text-gray-500">
-                后台任务每日用量上限（超限自动暂停后台同步，本机 Ollama 不受限）
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                <div>
-                  <label className="block text-[11.5px] text-gray-500 mb-1">每日云端 Token 上限</label>
-                  <input
-                    type="number"
-                    min={10000}
-                    step={10000}
-                    value={llmBudget}
-                    onChange={(e) => setLlmBudget(Number(e.target.value))}
-                    className="apple-input h-8.5 text-[12.5px] font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11.5px] text-gray-500 mb-1">每日向量字符上限</label>
-                  <input
-                    type="number"
-                    min={20000}
-                    step={50000}
-                    value={embedBudget}
-                    onChange={(e) => setEmbedBudget(Number(e.target.value))}
-                    className="apple-input h-8.5 text-[12.5px] font-mono"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveBudget}
-                  disabled={savingBudget}
-                  className="apple-btn-secondary h-8.5 px-4 text-[12px] justify-center"
-                >
-                  {savingBudget ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                  保存上限
-                </button>
-              </div>
-            </div>
-
-            {/* B. 本地语义引擎控制 */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-5">
-              <div>
-                <div className="text-[12.5px] font-medium text-gray-900">本地语义检索引擎</div>
-                <div className="text-[11px] text-gray-400 mt-0.5">
-                  默认按需自动启动，空闲 30 分钟自动休眠释放内存
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={engineBusy}
-                  onClick={() => void handleEngineAction(engineStatus?.healthy ? 'restart' : 'start')}
-                  className="apple-btn-secondary h-8 px-3 text-[12px]"
-                >
-                  {engineBusy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : engineStatus?.healthy ? (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5" />
-                  )}
-                  {engineStatus?.healthy ? '重启' : '启动'}
-                </button>
-                {engineStatus?.healthy && (
-                  <button
-                    type="button"
-                    disabled={engineBusy}
-                    onClick={() => void handleEngineAction('stop')}
-                    className="apple-btn-secondary h-8 px-3 text-[12px]"
-                  >
-                    <Square className="h-3 w-3" />
-                    暂停
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
+            {engineStatus?.healthy ? '重启' : '启动'}
+          </button>
+          {engineStatus?.healthy && (
+            <button
+              type="button"
+              disabled={engineBusy}
+              onClick={() => void handleEngineAction('stop')}
+              className="apple-btn-secondary h-8 px-3 text-[12px]"
+            >
+              <Square className="h-3 w-3" />
+              暂停
+            </button>
+          )}
+        </div>
       </section>
     </div>
   );
