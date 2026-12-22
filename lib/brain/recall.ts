@@ -8,7 +8,11 @@ import {
   readDocumentWindow,
   searchKnowledgeBases,
 } from '@/lib/weknora/service';
-import { wkGetWikiPage } from '@/lib/weknora/client';
+import { wkGetWikiPage, wkHybridSearch, wkSearchWikiPages } from '@/lib/weknora/client';
+import { getKbSettings } from '@/lib/weknora/settings';
+import { isEngineWarm, resolveWeKnoraRuntimeDir, warmEngineInBackground } from '@/lib/weknora/runtime';
+import { resolveModelForScene } from '@/lib/models/registry';
+import { mapWeKnoraKnowledgeToEntities } from '@/lib/brain/lake-sync';
 import {
   MEMORY_KIND_META,
   type BrainLayer,
@@ -101,6 +105,24 @@ function recencyFactor(iso?: string | null, halfLifeDays = 90): number {
   return Math.exp(-days / halfLifeDays);
 }
 
+async function raceTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ timedOut: boolean; value?: T }> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+  });
+  try {
+    const res = await Promise.race([
+      promise.then((value) => ({ timedOut: false as const, value })),
+      timeoutPromise,
+    ]);
+    return res;
+  } catch {
+    return { timedOut: false, value: undefined };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * L5 One Brain 统一召回与融合精排引擎：
  * - 彻底消除 LIMIT 200/300 内存全扫截断，L1/L2/L4/L5 全量走原生双语 SQLite FTS5
@@ -112,6 +134,7 @@ export async function recallContext(params: {
   project?: string;
   layers?: BrainLayer[];
   kinds?: MemoryKind[];
+  includeWiki?: boolean;
   mode?: 'compact' | 'deep';
   limit?: number;
 }): Promise<RecallContextResponse> {
@@ -144,6 +167,43 @@ export async function recallContext(params: {
   const kindFilterSet =
     Array.isArray(params.kinds) && params.kinds.length > 0 ? new Set(params.kinds) : null;
 
+  // 检测语义引擎可用性与 Stale-While-Waking 冷启竞速配置
+  const needsSemantic =
+    proActive && Boolean(query) && allowedLayers.some((l) => l !== 'tasks');
+  let semanticEnabled = false;
+  let semanticTimeoutMs = mode === 'deep' ? 8000 : 1200;
+  let sysMemoriesKbId = '';
+  let sysNotesKbId = '';
+  let sysSessionsKbId = '';
+  let sysWikiKbId = '';
+  let degradedReason: string | undefined;
+
+  if (needsSemantic) {
+    const [kbSettings, embedSpec] = await Promise.all([
+      getKbSettings().catch(() => null),
+      resolveModelForScene('embedding').catch(() => null),
+    ]);
+    const hasEngine =
+      kbSettings &&
+      (kbSettings.engineMode === 'external'
+        ? Boolean(kbSettings.externalBaseUrl)
+        : Boolean(resolveWeKnoraRuntimeDir()));
+
+    if (kbSettings && hasEngine && embedSpec) {
+      sysMemoriesKbId = kbSettings.sysMemoriesKbId || '';
+      sysNotesKbId = kbSettings.sysNotesKbId || '';
+      sysSessionsKbId = kbSettings.sysSessionsKbId || '';
+      sysWikiKbId = kbSettings.sysWikiKbId || '';
+      if (!isEngineWarm()) {
+        // 非阻塞预热，不阻塞主链路；compact 模式下最多竞速等待 1200ms
+        warmEngineInBackground();
+      } else {
+        semanticTimeoutMs = mode === 'deep' ? 8000 : 3500;
+      }
+      semanticEnabled = true;
+    }
+  }
+
   const items: RecallResultItem[] = [];
   const touchedMemoryIds: string[] = [];
   let usedWeKnora = false;
@@ -153,28 +213,83 @@ export async function recallContext(params: {
     allowedLayers.map(async (layer) => {
       try {
         if (layer === 'brain') {
-          let candidates: Array<{ mem: BrainMemoryRecord; relScore: number }> = [];
+          let candidates: Array<{
+            mem: BrainMemoryRecord;
+            relScore: number;
+            engine: 'sqlite_fts5' | 'weknora_hybrid';
+          }> = [];
 
           if (query) {
-            const ftsHits = await searchFtsLayer('brain', query, { limit: Math.max(25, limit * 2) });
+            const ftsPromise = searchFtsLayer('brain', query, { limit: Math.max(25, limit * 2) });
+            const wkPromise =
+              semanticEnabled && sysMemoriesKbId
+                ? raceTimeout(
+                    wkHybridSearch(sysMemoriesKbId, {
+                      queryText: query,
+                      matchCount: Math.max(20, limit * 2),
+                    }),
+                    semanticTimeoutMs
+                  )
+                : Promise.resolve({ timedOut: false, value: undefined });
+
+            const [ftsHits, wkRace] = await Promise.all([ftsPromise, wkPromise]);
+            if (wkRace.timedOut && !degradedReason) {
+              degradedReason = 'semantic_engine_warming';
+            }
+
+            const ftsScoreMap = new Map<string, number>();
             if (ftsHits.length > 0) {
               usedFts5 = true;
-              const memMap = await getBrainMemoriesByIds(ftsHits.map((h) => h.entity_id));
-              for (const h of ftsHits) {
-                const mem = memMap.get(h.entity_id);
+              for (const h of ftsHits) ftsScoreMap.set(h.entity_id, h.score);
+            }
+
+            const wkScoreMap = new Map<string, number>();
+            const wkResults = Array.isArray(wkRace.value) ? wkRace.value : [];
+            if (wkResults.length > 0) {
+              usedWeKnora = true;
+              const knToMem = await mapWeKnoraKnowledgeToEntities(
+                'memory',
+                wkResults.map((r) => r.knowledge_id)
+              );
+              for (const r of wkResults) {
+                const memId = knToMem.get(r.knowledge_id);
+                if (!memId) continue;
+                const sc = Math.min(1, Math.max(0.1, Number(r.score ?? 0.55)));
+                wkScoreMap.set(memId, Math.max(wkScoreMap.get(memId) ?? 0, sc));
+              }
+            }
+
+            const allIds = Array.from(new Set([...ftsScoreMap.keys(), ...wkScoreMap.keys()]));
+            if (allIds.length > 0) {
+              const memMap = await getBrainMemoriesByIds(allIds);
+              for (const id of allIds) {
+                const mem = memMap.get(id);
                 if (!mem || mem.status !== 'active' || mem.superseded_by) continue;
                 if (kindFilterSet && !kindFilterSet.has(mem.kind)) continue;
-                candidates.push({ mem, relScore: h.score });
+                const sFts = ftsScoreMap.get(id);
+                const sWk = wkScoreMap.get(id);
+                // Tier 2 双路融合：0.72 * S_wk + 0.28 * S_fts；新写未向量化走 FTS5 兜底保 Read-Your-Writes
+                const relScore =
+                  sWk !== undefined && sFts !== undefined
+                    ? 0.72 * sWk + 0.28 * sFts
+                    : sWk !== undefined
+                    ? sWk
+                    : sFts ?? 0.4;
+                candidates.push({
+                  mem,
+                  relScore,
+                  engine: sWk !== undefined ? 'weknora_hybrid' : 'sqlite_fts5',
+                });
               }
             }
           } else {
             const recent = await listBrainMemories({ status: 'active', limit: 30 });
             candidates = recent
               .filter((m) => !kindFilterSet || kindFilterSet.has(m.kind))
-              .map((mem) => ({ mem, relScore: 0.55 }));
+              .map((mem) => ({ mem, relScore: 0.55, engine: 'sqlite_fts5' as const }));
           }
 
-          const scored = candidates.map(({ mem, relScore }) => {
+          const scored = candidates.map(({ mem, relScore, engine }) => {
             const wPin = mem.is_pinned ? 1.3 : 1.0;
             const wFixed = mem.is_user_edited || mem.origin === 'user' ? 1.08 : 1.0;
             const wStrength =
@@ -209,12 +324,12 @@ export async function recallContext(params: {
             const govScore = Math.min(1.3, relScore * wPin * wFixed * wStrength * wProj * wIntent);
             const finalScore =
               0.7 * govScore + 0.22 * authority + 0.08 * recencyFactor(mem.updated_at, 90);
-            return { mem, finalScore, authority };
+            return { mem, finalScore, authority, engine };
           });
 
           scored.sort((a, b) => b.finalScore - a.finalScore);
 
-          for (const { mem, finalScore, authority } of scored.slice(0, limit)) {
+          for (const { mem, finalScore, authority, engine } of scored.slice(0, limit)) {
             touchedMemoryIds.push(mem.id);
             const citation: RecallCitation = {
               cite_key: `[L5-${items.length + 1}]`,
@@ -222,7 +337,7 @@ export async function recallContext(params: {
               origin_layer: mem.source_layer,
               origin_ref_id: mem.source_ref_id,
               origin_title: mem.source_title || undefined,
-              engine: 'sqlite_fts5',
+              engine,
             };
             items.push({
               layer: 'brain',
@@ -248,42 +363,97 @@ export async function recallContext(params: {
           }
         } else if (layer === 'notes') {
           if (query) {
-            const ftsHits = await searchFtsLayer('notes', query, { limit: Math.max(15, limit) });
+            const ftsPromise = searchFtsLayer('notes', query, { limit: Math.max(15, limit) });
+            const wkPromise =
+              semanticEnabled && sysNotesKbId
+                ? raceTimeout(
+                    wkHybridSearch(sysNotesKbId, {
+                      queryText: query,
+                      matchCount: Math.max(12, limit),
+                    }),
+                    semanticTimeoutMs
+                  )
+                : Promise.resolve({ timedOut: false, value: undefined });
+
+            const [ftsHits, wkRace] = await Promise.all([ftsPromise, wkPromise]);
+            if (wkRace.timedOut && !degradedReason) {
+              degradedReason = 'semantic_engine_warming';
+            }
+
+            const ftsMap = new Map<string, number>();
             if (ftsHits.length > 0) {
               usedFts5 = true;
+              for (const h of ftsHits) ftsMap.set(h.entity_id, h.score);
+            }
+
+            const wkMap = new Map<string, { score: number; excerpt: string }>();
+            const wkResults = Array.isArray(wkRace.value) ? wkRace.value : [];
+            if (wkResults.length > 0) {
+              usedWeKnora = true;
+              const knToNote = await mapWeKnoraKnowledgeToEntities(
+                'note',
+                wkResults.map((r) => r.knowledge_id)
+              );
+              for (const r of wkResults) {
+                const noteId = knToNote.get(r.knowledge_id);
+                if (!noteId) continue;
+                const sc = Math.min(1, Math.max(0.1, Number(r.score ?? 0.55)));
+                const prev = wkMap.get(noteId);
+                if (!prev || sc > prev.score) {
+                  wkMap.set(noteId, { score: sc, excerpt: String(r.content || '') });
+                }
+              }
+            }
+
+            const allIds = Array.from(new Set([...ftsMap.keys(), ...wkMap.keys()]));
+            if (allIds.length > 0) {
               const db = await getDb();
-              const ids = ftsHits.map((h) => h.entity_id);
-              const placeholders = ids.map(() => '?').join(', ');
+              const placeholders = allIds.map(() => '?').join(', ');
               const rows = (await db.all(
                 `SELECT id, title, content, is_pinned, is_daily, daily_date, word_count, updated_at
                  FROM notes WHERE id IN (${placeholders})`,
-                ids
+                allIds
               )) as Array<Record<string, unknown>>;
               const rowMap = new Map(rows.map((r) => [String(r.id), r]));
 
-              for (const h of ftsHits.slice(0, limit)) {
-                const n = rowMap.get(h.entity_id);
-                if (!n) continue;
-                const isPinned = Boolean(n.is_pinned);
-                const authority = isPinned ? 0.92 : 0.86;
-                const wIntent = intentHint === 'personal_note' ? 1.15 : 1.0;
-                const finalScore =
-                  0.7 * Math.min(1.25, h.score * (isPinned ? 1.15 : 1.0) * wIntent) +
-                  0.22 * authority +
-                  0.08 * recencyFactor(String(n.updated_at || ''), 90);
+              const noteScored = allIds
+                .map((id) => {
+                  const n = rowMap.get(id);
+                  if (!n) return null;
+                  const sFts = ftsMap.get(id);
+                  const wkInfo = wkMap.get(id);
+                  const relScore =
+                    wkInfo && sFts !== undefined
+                      ? 0.72 * wkInfo.score + 0.28 * sFts
+                      : wkInfo
+                      ? wkInfo.score
+                      : sFts ?? 0.4;
+                  const isPinned = Boolean(n.is_pinned);
+                  const authority = isPinned ? 0.92 : 0.86;
+                  const wIntent = intentHint === 'personal_note' ? 1.15 : 1.0;
+                  const finalScore =
+                    0.7 * Math.min(1.25, relScore * (isPinned ? 1.15 : 1.0) * wIntent) +
+                    0.22 * authority +
+                    0.08 * recencyFactor(String(n.updated_at || ''), 90);
+                  return { n, finalScore, authority, wkInfo };
+                })
+                .filter((x): x is NonNullable<typeof x> => Boolean(x))
+                .sort((a, b) => b.finalScore - a.finalScore);
+
+              for (const { n, finalScore, authority, wkInfo } of noteScored.slice(0, limit)) {
                 items.push({
                   layer: 'notes',
                   layer_label: LAYER_LABELS.notes,
                   id: String(n.id),
                   title: String(n.title || '未命名笔记'),
-                  snippet: String(n.content || '').slice(0, maxSnippetLen),
+                  snippet: (wkInfo?.excerpt || String(n.content || '')).slice(0, maxSnippetLen),
                   score: Math.round(finalScore * 1000) / 1000,
                   authority,
                   citation: {
                     cite_key: `[L2-${items.length + 1}]`,
                     source_layer: 'notes',
                     origin_title: String(n.title || ''),
-                    engine: 'sqlite_fts5',
+                    engine: wkInfo ? 'weknora_hybrid' : 'sqlite_fts5',
                   },
                   meta: {
                     is_daily: Boolean(n.is_daily),
@@ -317,25 +487,45 @@ export async function recallContext(params: {
             }
           }
         } else if (layer === 'kb') {
-          if (!query) return;
-          const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
-          const visibleIds = allKbs
-            .filter((kb) => kb.mcp_access !== 'private')
-            .map((kb) => kb.id);
-          if (visibleIds.length === 0) return;
+          if (!query || !semanticEnabled) return;
+          const kbRace = await raceTimeout(
+            (async () => {
+              const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
+              const visibleIds = allKbs
+                .filter((kb) => kb.mcp_access !== 'private')
+                .map((kb) => kb.id);
 
-          const hits = await searchKnowledgeBases({
-            query,
-            kbIds: visibleIds,
-            matchCount: Math.min(limit, 8),
-          }).catch(() => []);
+              const [docHits, wikiPages] = await Promise.all([
+                visibleIds.length > 0
+                  ? searchKnowledgeBases({
+                      query,
+                      kbIds: visibleIds,
+                      matchCount: Math.min(limit, 8),
+                    }).catch(() => [])
+                  : Promise.resolve([]),
+                params.includeWiki !== false && sysWikiKbId
+                  ? wkSearchWikiPages(sysWikiKbId, query, 4).catch(() => [])
+                  : Promise.resolve([]),
+              ]);
+              return { docHits, wikiPages };
+            })(),
+            semanticTimeoutMs
+          );
 
-          if (hits.length > 0) usedWeKnora = true;
+          if (kbRace.timedOut) {
+            if (!degradedReason) degradedReason = 'semantic_engine_warming';
+            return;
+          }
+
+          const hits = kbRace.value?.docHits ?? [];
+          const wikiPages = kbRace.value?.wikiPages ?? [];
+
+          if (hits.length > 0 || wikiPages.length > 0) usedWeKnora = true;
           const perDocCount = new Map<string, number>();
 
           for (const h of hits) {
             const prevCount = perDocCount.get(h.knowledge_id) ?? 0;
-            if (prevCount >= 2) continue; // 同一长文档最多保留 2 段，避免挤占 TopK
+            if (prevCount >= 2) continue;
             perDocCount.set(h.knowledge_id, prevCount + 1);
 
             const baseRel = Math.min(1, Math.max(0.2, h.score ?? 0.55));
@@ -366,6 +556,29 @@ export async function recallContext(params: {
                 kb_id: h.knowledge_base_id,
                 chunk_index: h.chunk_index,
               },
+            });
+          }
+
+          for (const wp of wikiPages) {
+            const authority = 0.9;
+            const finalScore = 0.7 * 0.76 + 0.22 * authority + 0.08 * 0.7;
+            items.push({
+              layer: 'kb',
+              layer_label: '个人百科',
+              id: `wiki:${sysWikiKbId}:${wp.slug}`,
+              title: `【个人百科】${wp.title}`,
+              snippet: String(wp.summary || wp.content || '').slice(0, maxSnippetLen),
+              score: Math.round(finalScore * 1000) / 1000,
+              authority,
+              citation: {
+                cite_key: `[WIKI-${items.length + 1}]`,
+                source_layer: 'kb',
+                origin_title: wp.title,
+                kb_id: sysWikiKbId,
+                kb_name: '个人百科',
+                engine: 'weknora_hybrid',
+              },
+              meta: { wiki_slug: wp.slug, version: wp.version },
             });
           }
         } else if (layer === 'tasks') {
@@ -437,25 +650,70 @@ export async function recallContext(params: {
           }
         } else if (layer === 'sessions') {
           if (query) {
-            const ftsHits = await searchFtsLayer('sessions', query, {
+            const ftsPromise = searchFtsLayer('sessions', query, {
               limit: Math.min(limit, 8),
             });
+            const wkPromise =
+              semanticEnabled && sysSessionsKbId
+                ? raceTimeout(
+                    wkHybridSearch(sysSessionsKbId, {
+                      queryText: query,
+                      matchCount: Math.min(limit, 8),
+                    }),
+                    semanticTimeoutMs
+                  )
+                : Promise.resolve({ timedOut: false, value: undefined });
+
+            const [ftsHits, wkRace] = await Promise.all([ftsPromise, wkPromise]);
+            if (wkRace.timedOut && !degradedReason) {
+              degradedReason = 'semantic_engine_warming';
+            }
+
+            const ftsMap = new Map<string, number>();
             if (ftsHits.length > 0) {
               usedFts5 = true;
+              for (const h of ftsHits) ftsMap.set(h.entity_id, h.score);
+            }
+
+            const wkMap = new Map<string, number>();
+            const wkResults = Array.isArray(wkRace.value) ? wkRace.value : [];
+            if (wkResults.length > 0) {
+              usedWeKnora = true;
+              const knToSess = await mapWeKnoraKnowledgeToEntities(
+                'session_summary',
+                wkResults.map((r) => r.knowledge_id)
+              );
+              for (const r of wkResults) {
+                const sid = knToSess.get(r.knowledge_id);
+                if (!sid) continue;
+                const sc = Math.min(1, Math.max(0.1, Number(r.score ?? 0.55)));
+                wkMap.set(sid, Math.max(wkMap.get(sid) ?? 0, sc));
+              }
+            }
+
+            const allIds = Array.from(new Set([...ftsMap.keys(), ...wkMap.keys()]));
+            if (allIds.length > 0) {
               const db = await getDb();
-              const ids = ftsHits.map((h) => h.entity_id);
-              const placeholders = ids.map(() => '?').join(', ');
+              const placeholders = allIds.map(() => '?').join(', ');
               const rows = (await db.all(
                 `SELECT id, agent_type, project_key, project_name, project_cwd, title, summary_text,
                         message_count, status, session_updated_at
                  FROM agent_sessions WHERE id IN (${placeholders})`,
-                ids
+                allIds
               )) as Array<Record<string, unknown>>;
               const rowMap = new Map(rows.map((r) => [String(r.id), r]));
 
-              for (const h of ftsHits.slice(0, Math.min(limit, 6))) {
-                const s = rowMap.get(h.entity_id);
+              for (const id of allIds.slice(0, Math.min(limit, 6))) {
+                const s = rowMap.get(id);
                 if (!s) continue;
+                const sFts = ftsMap.get(id);
+                const sWk = wkMap.get(id);
+                const relScore =
+                  sWk !== undefined && sFts !== undefined
+                    ? 0.72 * sWk + 0.28 * sFts
+                    : sWk !== undefined
+                    ? sWk
+                    : sFts ?? 0.4;
                 const pKey = String(s.project_key || '');
                 const wProj =
                   matchedProject && pKey === matchedProject.project_key
@@ -466,7 +724,7 @@ export async function recallContext(params: {
                 const wIntent = intentHint === 'session_trace' ? 1.25 : 1.0;
                 const authority = 0.62;
                 const finalScore =
-                  0.7 * Math.min(1.15, h.score * wProj * wIntent) +
+                  0.7 * Math.min(1.15, relScore * wProj * wIntent) +
                   0.22 * authority +
                   0.08 * recencyFactor(String(s.session_updated_at || ''), 45);
                 const summary = String(s.summary_text || '');
@@ -487,7 +745,7 @@ export async function recallContext(params: {
                     cite_key: `[L4-${items.length + 1}]`,
                     source_layer: 'sessions',
                     origin_title: String(s.title || ''),
-                    engine: 'sqlite_fts5',
+                    engine: sWk !== undefined ? 'weknora_hybrid' : 'sqlite_fts5',
                   },
                   updated_at: String(s.session_updated_at || ''),
                 });
@@ -594,6 +852,7 @@ export async function recallContext(params: {
     routed_mode: routedMode,
     intent_hint: intentHint,
     engine_tier: engineTier,
+    degraded_reason: degradedReason,
     searched_layers: allowedLayers,
     matched_project: matchedProject,
     pro_active: proActive,

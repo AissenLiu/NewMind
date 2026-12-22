@@ -4,6 +4,10 @@ import { getLicenseStatus } from '@/lib/license';
 import { failure, jsonResult } from '@/lib/mcp/result';
 import type { BrainLayer, MemoryKind, MemoryPrivacyLevel, MemoryScope } from '@/lib/brain/types';
 import { listBrainProjects, saveBrainMemory } from '@/lib/brain/memory-service';
+import { getLakeSyncStatus } from '@/lib/brain/lake-sync';
+import { getPersonalWikiOverview } from '@/lib/brain/wiki-bridge';
+import { isEngineWarm } from '@/lib/weknora/runtime';
+import { resolveModelForScene } from '@/lib/models/registry';
 import { getWorkingState, readContextItem, recallContext } from '@/lib/brain/recall';
 import { createNote, ensureFolderPath } from '@/lib/services/notes';
 import {
@@ -70,6 +74,10 @@ export function registerBrainCoreTools(
           .array(KIND_ENUM)
           .optional()
           .describe('可选：仅过滤 L5 长期记忆的特定类型（如 rule / episode / fact）'),
+        include_wiki: z
+          .boolean()
+          .optional()
+          .describe('可选：是否包含 L5 个人百科词条召回，默认 true'),
         mode: z
           .enum(['compact', 'deep'])
           .optional()
@@ -85,6 +93,7 @@ export function registerBrainCoreTools(
           project: args.project,
           layers: args.layers as BrainLayer[] | undefined,
           kinds: args.kinds as MemoryKind[] | undefined,
+          includeWiki: args.include_wiki,
           mode: args.mode,
           limit: args.limit,
         });
@@ -156,12 +165,30 @@ export function registerBrainCoreTools(
     async () => {
       try {
         const license = await getLicenseStatus();
-        const projects = license.active ? await listBrainProjects() : [];
+        const [projects, syncStatus, wikiOverview, embedModel] = license.active
+          ? await Promise.all([
+              listBrainProjects(),
+              getLakeSyncStatus().catch(() => null),
+              getPersonalWikiOverview().catch(() => null),
+              resolveModelForScene('embedding').catch(() => null),
+            ])
+          : [[], null, null, null];
+
         return jsonResult({
           pro_active: license.active,
           available_layers: license.active
             ? ['brain', 'kb', 'notes', 'tasks', 'sessions']
             : ['tasks'],
+          lake_health: {
+            semantic_engine_warm: isEngineWarm(),
+            embedding_configured: Boolean(embedModel),
+            pending_sync_count: syncStatus
+              ? syncStatus.pending + syncStatus.retryWait
+              : 0,
+            synced_memories: syncStatus?.syncedMemories ?? 0,
+            synced_notes: syncStatus?.syncedNotes ?? 0,
+            wiki_pages_count: wikiOverview?.pages.length ?? 0,
+          },
           projects: projects.map((p) => ({
             project_key: p.project_key,
             name: p.name,

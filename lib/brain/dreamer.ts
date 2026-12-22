@@ -5,6 +5,7 @@ import type { BrainMemoryRecord, MemoryKind } from '@/lib/brain/types';
 import { getBrainSettings } from '@/lib/brain/settings';
 import { getBrainMemory, isFixedMemory, listBrainMemories } from '@/lib/brain/memory-service';
 import { deleteFtsMemory, upsertFtsMemory } from '@/lib/brain/fts';
+import { enqueueLakeSync } from '@/lib/brain/lake-sync';
 import { hasOppositePolarity, jaccardSimilarity, tokenizeBilingual } from '@/lib/brain/strength';
 
 export interface DreamChangeEntry {
@@ -173,6 +174,9 @@ export async function runBrainDream(): Promise<{
         temperature: 0.15,
         timeoutMs: 60_000,
         modelOverride: settings.distill_model_override || undefined,
+        scene: 'brain_distill',
+        ledgerCategory: 'dream',
+        isManual: false,
       });
     } catch (err) {
       console.warn(`[brain/dream] 分组 ${projectName} 整理失败:`, err);
@@ -240,7 +244,10 @@ export async function runBrainDream(): Promise<{
       }
 
       const keptMem = await getBrainMemory(keptId);
-      if (keptMem) await upsertFtsMemory(keptMem).catch(() => {});
+      if (keptMem) {
+        await upsertFtsMemory(keptMem).catch(() => {});
+        void enqueueLakeSync({ entityType: 'memory', entityId: keptId, op: 'upsert', priority: 2, debounceSec: 5 });
+      }
 
       const supersededIds: string[] = [];
       for (const m of members) {
@@ -250,6 +257,7 @@ export async function runBrainDream(): Promise<{
           [keptId, nowIso, m.id]
         );
         await deleteFtsMemory(m.id).catch(() => {});
+        void enqueueLakeSync({ entityType: 'memory', entityId: m.id, op: 'soft_delete', priority: 2, debounceSec: 0 });
         supersededIds.push(m.id);
       }
 
@@ -272,6 +280,7 @@ export async function runBrainDream(): Promise<{
         [nowIso, mem.id]
       );
       await deleteFtsMemory(mem.id).catch(() => {});
+      void enqueueLakeSync({ entityType: 'memory', entityId: mem.id, op: 'soft_delete', priority: 2, debounceSec: 0 });
       changes.push({
         action: 'archive',
         archived_id: mem.id,
@@ -331,7 +340,12 @@ export async function undoLastBrainDream(): Promise<{
           [prevStatus, now, memId]
         );
         const restored = await getBrainMemory(memId);
-        if (restored) await upsertFtsMemory(restored).catch(() => {});
+        if (restored) {
+          await upsertFtsMemory(restored).catch(() => {});
+          if (restored.status === 'active') {
+            void enqueueLakeSync({ entityType: 'memory', entityId: memId, op: 'restore', priority: 1, debounceSec: 0 });
+          }
+        }
         restoredCount++;
       }
       if (ch.kept_id && !ch.previous_statuses[ch.kept_id]) {
@@ -340,6 +354,7 @@ export async function undoLastBrainDream(): Promise<{
           [ch.kept_id]
         );
         await deleteFtsMemory(ch.kept_id).catch(() => {});
+        void enqueueLakeSync({ entityType: 'memory', entityId: ch.kept_id, op: 'hard_delete', priority: 1, debounceSec: 0 });
       }
     } else if (ch.archived_id) {
       const prevStatus = ch.previous_statuses[ch.archived_id] || 'active';
@@ -348,7 +363,12 @@ export async function undoLastBrainDream(): Promise<{
         [prevStatus, now, ch.archived_id]
       );
       const restored = await getBrainMemory(ch.archived_id);
-      if (restored) await upsertFtsMemory(restored).catch(() => {});
+      if (restored) {
+        await upsertFtsMemory(restored).catch(() => {});
+        if (restored.status === 'active') {
+          void enqueueLakeSync({ entityType: 'memory', entityId: ch.archived_id, op: 'restore', priority: 1, debounceSec: 0 });
+        }
+      }
       restoredCount++;
     }
   }

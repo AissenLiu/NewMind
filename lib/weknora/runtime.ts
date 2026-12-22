@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { getDb, getWeKnoraDataDir } from '@/lib/db';
 import { getKbSettings } from '@/lib/weknora/settings';
@@ -79,6 +80,47 @@ export function invalidateEngineHealthCache(): void {
   state.healthCache = null;
 }
 
+/**
+ * 极速无阻塞检测引擎是否已处于热态（不触发冷启动）。
+ */
+export function isEngineWarm(): boolean {
+  const state = getState();
+  const cached = state.healthCache;
+  if (!cached) return false;
+  if (Date.now() - cached.checkedAt >= HEALTH_CACHE_TTL_MS * 3) return false;
+  if (cached.mode === 'external') return true;
+  return Boolean(state.child && !state.child.killed);
+}
+
+/**
+ * 非阻塞异步预热 WeKnora 引擎（用于 Stale-While-Waking 竞速降级）。
+ */
+export function warmEngineInBackground(): void {
+  const state = getState();
+  if (state.startPromise || isEngineWarm()) return;
+  void ensureEngineRunning().catch(() => {
+    // 后台预热失败静默吞掉，由 getEngineStatus 暴露 lastError
+  });
+}
+
+async function isPortFree(port: number): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.once('listening', () => {
+      srv.close(() => resolve(true));
+    });
+    srv.listen(port, '127.0.0.1');
+  });
+}
+
+async function findAvailableWeKnoraPort(preferred: number): Promise<number> {
+  for (let p = preferred; p <= preferred + 10; p++) {
+    if (await isPortFree(p)) return p;
+  }
+  return preferred;
+}
+
 export function beginEngineRequest(): void {
   const state = getState();
   state.inFlightRequests += 1;
@@ -140,12 +182,17 @@ async function buildSsrfWhitelist(): Promise<string> {
       | { api_base?: string }
       | undefined;
 
+    const providers = (await db
+      .all('SELECT api_base FROM ai_providers')
+      .catch(() => [])) as Array<{ api_base?: string }>;
+
     const urls = [
       core?.api_base,
       kbSettings.ollamaBaseUrl,
       kbSettings.embeddingApiBase,
       kbSettings.rerankApiBase,
       kbSettings.vlmApiBase,
+      ...providers.map((p) => p.api_base),
     ];
     for (const u of urls) {
       const host = extractHostFromUrl(u);
@@ -402,6 +449,12 @@ export async function ensureEngineRunning(): Promise<{
     try {
       bindProcessCleanup();
 
+      // 内部端口 38750 若被其他非 WeKnora 进程占用，顺延探测 38751~38760（主 MCP 端口 38749 永远固定不变）
+      const preferredPort = Number(process.env.WEKNORA_PORT || 38750) || 38750;
+      const pickedPort = await findAvailableWeKnoraPort(preferredPort);
+      state.port = pickedPort;
+      const activeBaseUrl = `http://127.0.0.1:${pickedPort}`;
+
       const secrets = loadOrCreateEngineSecrets();
       const dataDir = getWeKnoraDataDir();
       const filesDir = path.join(dataDir, 'files');
@@ -482,19 +535,19 @@ export async function ensureEngineRunning(): Promise<{
           state.lastError = msg;
           throw new Error(msg);
         }
-        if (await checkHealth(baseUrl, 800)) {
+        if (await checkHealth(activeBaseUrl, 800)) {
           state.lastError = null;
           state.ssrfWhitelist = desiredSsrfWhitelist;
           state.healthCache = {
             mode: 'embedded',
-            baseUrl,
+            baseUrl: activeBaseUrl,
             apiKey: '',
             ssrfWhitelist: desiredSsrfWhitelist,
             checkedAt: Date.now(),
           };
           state.lastActivityAt = Date.now();
           ensureIdleWatcher();
-          return baseUrl;
+          return activeBaseUrl;
         }
         await new Promise((r) => setTimeout(r, 350));
       }

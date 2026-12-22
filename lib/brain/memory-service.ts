@@ -5,6 +5,7 @@ import path from 'node:path';
 import { getDb } from '@/lib/db';
 import { createNote, ensureFolderPath } from '@/lib/services/notes';
 import { deleteFtsMemory, searchFtsLayer, upsertFtsMemory } from '@/lib/brain/fts';
+import { enqueueLakeSync } from '@/lib/brain/lake-sync';
 import { containsHardSecret, redactHardSecrets } from '@/lib/brain/privacy';
 import { deriveProjectDisplayName } from '@/lib/brain/sessions/project';
 import {
@@ -249,6 +250,7 @@ export async function archiveProjectMemories(projectKey: string): Promise<number
 
   for (const r of rows) {
     await deleteFtsMemory(r.id).catch(() => {});
+    void enqueueLakeSync({ entityType: 'memory', entityId: r.id, op: 'soft_delete', priority: 3, debounceSec: 0 });
   }
 
   return rows.length;
@@ -535,6 +537,15 @@ export async function saveBrainMemory(input: {
 
       const refreshed = (await getBrainMemory(existing.id))!;
       await upsertFtsMemory(refreshed).catch(() => {});
+      if (refreshed.status === 'active') {
+        void enqueueLakeSync({
+          entityType: 'memory',
+          entityId: refreshed.id,
+          op: 'upsert',
+          priority: 2,
+          debounceSec: 5,
+        });
+      }
       return { memory: refreshed, action: 'reinforced' };
     }
   }
@@ -612,6 +623,15 @@ export async function saveBrainMemory(input: {
 
   const created = (await getBrainMemory(id))!;
   await upsertFtsMemory(created).catch(() => {});
+  if (created.status === 'active' && created.privacy_level !== 'local_only') {
+    void enqueueLakeSync({
+      entityType: 'memory',
+      entityId: created.id,
+      op: 'upsert',
+      priority: origin === 'user' || origin === 'agent' ? 1 : 2,
+      debounceSec: 3,
+    });
+  }
   return { memory: created, action: 'created' };
 }
 
@@ -704,6 +724,39 @@ export async function updateBrainMemory(
   const updated = await getBrainMemory(id);
   if (updated) {
     await upsertFtsMemory(updated).catch(() => {});
+    const semanticChanged =
+      nextText !== existing.text ||
+      nextWhy !== existing.why ||
+      nextKind !== existing.kind ||
+      nextPrivacy !== existing.privacy_level ||
+      JSON.stringify(nextTags) !== JSON.stringify(existing.tags);
+
+    if (existing.status !== 'active' && nextStatus === 'active') {
+      void enqueueLakeSync({
+        entityType: 'memory',
+        entityId: updated.id,
+        op: existing.status === 'archived' && !semanticChanged ? 'restore' : 'upsert',
+        priority: 1,
+        debounceSec: 0,
+      });
+    } else if (existing.status === 'active' && nextStatus !== 'active') {
+      void enqueueLakeSync({
+        entityType: 'memory',
+        entityId: updated.id,
+        op: 'soft_delete',
+        priority: 2,
+        debounceSec: 0,
+      });
+    } else if (nextStatus === 'active' && semanticChanged) {
+      void enqueueLakeSync({
+        entityType: 'memory',
+        entityId: updated.id,
+        op: nextPrivacy === 'local_only' ? 'soft_delete' : 'upsert',
+        priority: 2,
+        debounceSec: 5,
+      });
+    }
+    // 仅改 project_key / is_pinned 时不入队，0 Embedding 消耗！
   }
   return updated;
 }
@@ -727,6 +780,7 @@ export async function deleteBrainMemory(id: string, recordDismissed = false): Pr
   }
   await db.run(`DELETE FROM brain_memories WHERE id = ?`, [id]);
   await deleteFtsMemory(id).catch(() => {});
+  void enqueueLakeSync({ entityType: 'memory', entityId: id, op: 'hard_delete', priority: 2, debounceSec: 0 });
   return true;
 }
 
@@ -842,10 +896,12 @@ export async function promoteMemoriesToGlobal(memoryIds: string[]): Promise<Brai
       [primary.id, now, other.id]
     );
     await deleteFtsMemory(other.id).catch(() => {});
+    void enqueueLakeSync({ entityType: 'memory', entityId: other.id, op: 'soft_delete', priority: 2, debounceSec: 0 });
   }
 
   const updated = (await getBrainMemory(primary.id))!;
   await upsertFtsMemory(updated).catch(() => {});
+  void enqueueLakeSync({ entityType: 'memory', entityId: updated.id, op: 'upsert', priority: 2, debounceSec: 5 });
   return updated;
 }
 

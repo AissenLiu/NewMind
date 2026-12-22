@@ -55,8 +55,9 @@ function sqliteUtcToIso(raw: string | null | undefined): string | null {
 
 async function loadLlmAvailability(): Promise<{ configured: boolean; isLocal: boolean }> {
   try {
-    const cfg = await loadLlmSettings();
+    const cfg = await loadLlmSettings('brain_distill');
     const isLocal =
+      cfg.isLocal ||
       cfg.apiBase.toLowerCase().includes('127.0.0.1') ||
       cfg.apiBase.toLowerCase().includes('localhost');
     return {
@@ -226,6 +227,9 @@ export async function ingestFromNotes(maxItems = 8): Promise<IngestRunResult> {
         }).text;
 
         const payload = await callLlmJson<LlmExtractPayload>({
+          scene: 'brain_distill',
+          ledgerCategory: 'ingest_notes',
+          isManual: false,
           modelOverride: settings.distill_model_override || undefined,
           systemPrompt: [
             '你是个人 Context Lake 知识入库编译引擎。',
@@ -355,6 +359,9 @@ export async function ingestFromTasks(): Promise<IngestRunResult> {
         }).text;
 
         const payload = await callLlmJson<LlmExtractPayload>({
+          scene: 'brain_distill',
+          ledgerCategory: 'ingest_notes',
+          isManual: false,
           modelOverride: settings.distill_model_override || undefined,
           systemPrompt: [
             '你是个人 Context Lake 的工作态编译引擎。',
@@ -511,6 +518,9 @@ export async function ingestFromKb(maxDocs = 6): Promise<IngestRunResult> {
         }).text;
 
         const payload = await callLlmJson<LlmExtractPayload>({
+          scene: 'brain_distill',
+          ledgerCategory: 'ingest_kb',
+          isManual: false,
           modelOverride: settings.distill_model_override || undefined,
           systemPrompt: [
             '你是个人 Context Lake 资料库编译引擎。',

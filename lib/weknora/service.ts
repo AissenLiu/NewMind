@@ -1,5 +1,6 @@
 import { getDb } from '@/lib/db';
 import { loadLlmSettings } from '@/lib/llm';
+import { resolveModelForScene } from '@/lib/models/registry';
 import {
   wkClearModelCredential,
   wkCreateKnowledgeBase,
@@ -136,8 +137,8 @@ async function upsertWeKnoraModel(
 }
 
 /**
- * 将 NewMind 的「大模型设置 + Embedding/Rerank/VLM 配置」同步到 WeKnora 引擎。
- * 返回同步后的 WeKnora 模型 ID。
+ * 将 NewMind 的统一模型池绑定（优先）与兼容配置单向同步到 WeKnora 引擎。
+ * 彻底杜绝换模型/改 Key 后 WeKnora 侧报 401。
  */
 export async function syncModelsToWeKnora(): Promise<{
   embeddingModelId: string;
@@ -145,57 +146,60 @@ export async function syncModelsToWeKnora(): Promise<{
   rerankModelId: string;
   vlmModelId: string;
 }> {
-  const kbSettings = await getKbSettings();
-  const core = await loadCoreLlmRow();
-  const existingModels = await wkListModels();
+  const [kbSettings, existingModels, embedSpec, chatSpec, rerankSpec, vlmSpec] = await Promise.all([
+    getKbSettings(),
+    wkListModels(),
+    resolveModelForScene('embedding'),
+    resolveModelForScene('kb_wiki_chat'),
+    resolveModelForScene('rerank'),
+    resolveModelForScene('vlm'),
+  ]);
 
   let embeddingModelId = kbSettings.weknoraEmbeddingModelId;
   let chatModelId = kbSettings.weknoraChatModelId;
   let rerankModelId = kbSettings.weknoraRerankModelId;
   let vlmModelId = kbSettings.weknoraVlmModelId;
 
-  // 1. Embedding 模型（知识库核心）
-  if (kbSettings.embeddingModel) {
-    const isLocal = kbSettings.embeddingSource === 'local';
-    const baseUrl = isLocal
-      ? kbSettings.ollamaBaseUrl
-      : kbSettings.embeddingApiBase || core.apiBase;
-    const apiKey = isLocal ? '' : kbSettings.embeddingApiKey || core.apiKey;
-
-    if (isLocal || apiKey) {
+  // 1. Embedding 模型（知识库与 L5 系统库语义索引核心）
+  if (embedSpec && embedSpec.model) {
+    const isLocal = embedSpec.isLocal;
+    const dimension =
+      Number(embedSpec.extra?.dimensions) || kbSettings.embeddingDimensions || 1536;
+    if (isLocal || embedSpec.apiKey) {
       embeddingModelId = await upsertWeKnoraModel(existingModels, embeddingModelId, {
         type: 'Embedding',
-        name: kbSettings.embeddingModel,
-        displayName: `NewMind Embedding (${kbSettings.embeddingModel})`,
+        name: embedSpec.model,
+        displayName: `NewMind Embedding (${embedSpec.model})`,
         source: isLocal ? 'local' : 'remote',
         parameters: {
-          base_url: baseUrl,
-          api_key: apiKey,
+          base_url: embedSpec.apiBase,
+          api_key: isLocal ? '' : embedSpec.apiKey,
           provider: isLocal ? 'ollama' : 'generic',
           embedding_parameters: {
-            dimension: kbSettings.embeddingDimensions || 1536,
+            dimension,
           },
         },
         isDefault: true,
       });
     }
   } else {
-    // 若用户未配置 Embedding 但外部 WeKnora 已有默认 Embedding 模型，直接复用
     const existingEmbed = existingModels.find((m) => m.type === 'Embedding');
     if (existingEmbed) embeddingModelId = existingEmbed.id;
   }
 
-  // 2. Chat / KnowledgeQA 模型（可选，供 WeKnora 内部摘要/问答使用）
-  if (core.model && core.apiKey) {
+  // 2. Chat / KnowledgeQA 模型（知识库问答与 L5 个人百科编译）
+  if (chatSpec && chatSpec.model && (chatSpec.isLocal || chatSpec.apiKey)) {
     chatModelId = await upsertWeKnoraModel(existingModels, chatModelId, {
       type: 'KnowledgeQA',
-      name: core.model,
-      displayName: `NewMind Chat (${core.model})`,
-      source: 'remote',
+      name: chatSpec.model,
+      displayName: `NewMind Chat (${chatSpec.model})`,
+      source: chatSpec.isLocal ? 'local' : 'remote',
       parameters: {
-        base_url: core.apiBase,
-        api_key: core.apiKey,
-        provider: 'generic',
+        base_url: chatSpec.isLocal
+          ? chatSpec.apiBase.replace(/\/v1$/i, '')
+          : chatSpec.apiBase,
+        api_key: chatSpec.isLocal ? '' : chatSpec.apiKey,
+        provider: chatSpec.isLocal ? 'ollama' : 'generic',
       },
       isDefault: true,
     });
@@ -205,49 +209,38 @@ export async function syncModelsToWeKnora(): Promise<{
   }
 
   // 3. Rerank 重排模型（可选）
-  if (kbSettings.rerankEnabled && kbSettings.rerankModel) {
-    const isLocal = kbSettings.rerankSource === 'local';
-    const baseUrl = isLocal
-      ? kbSettings.ollamaBaseUrl
-      : kbSettings.rerankApiBase || core.apiBase;
-    const apiKey = isLocal ? '' : kbSettings.rerankApiKey || core.apiKey;
-    if (isLocal || apiKey) {
-      rerankModelId = await upsertWeKnoraModel(existingModels, rerankModelId, {
-        type: 'Rerank',
-        name: kbSettings.rerankModel,
-        displayName: `NewMind Rerank (${kbSettings.rerankModel})`,
-        source: isLocal ? 'local' : 'remote',
-        parameters: {
-          base_url: baseUrl,
-          api_key: apiKey,
-          provider: isLocal ? 'ollama' : 'generic',
-        },
-        isDefault: true,
-      });
-    }
+  if (rerankSpec && rerankSpec.model && (rerankSpec.isLocal || rerankSpec.apiKey)) {
+    rerankModelId = await upsertWeKnoraModel(existingModels, rerankModelId, {
+      type: 'Rerank',
+      name: rerankSpec.model,
+      displayName: `NewMind Rerank (${rerankSpec.model})`,
+      source: rerankSpec.isLocal ? 'local' : 'remote',
+      parameters: {
+        base_url: rerankSpec.apiBase,
+        api_key: rerankSpec.isLocal ? '' : rerankSpec.apiKey,
+        provider: rerankSpec.isLocal ? 'ollama' : 'generic',
+      },
+      isDefault: true,
+    });
   } else {
     rerankModelId = '';
   }
 
   // 4. VLM 视觉模型（可选，用于图片/扫描件 OCR）
-  if (kbSettings.vlmEnabled && kbSettings.vlmModel) {
-    const baseUrl = kbSettings.vlmApiBase || core.apiBase;
-    const apiKey = kbSettings.vlmApiKey || core.apiKey;
-    if (apiKey) {
-      vlmModelId = await upsertWeKnoraModel(existingModels, vlmModelId, {
-        type: 'VLLM',
-        name: kbSettings.vlmModel,
-        displayName: `NewMind VLM (${kbSettings.vlmModel})`,
-        source: 'remote',
-        parameters: {
-          base_url: baseUrl,
-          api_key: apiKey,
-          provider: 'generic',
-          supports_vision: true,
-        },
-        isDefault: true,
-      });
-    }
+  if (vlmSpec && vlmSpec.model && (vlmSpec.isLocal || vlmSpec.apiKey)) {
+    vlmModelId = await upsertWeKnoraModel(existingModels, vlmModelId, {
+      type: 'VLLM',
+      name: vlmSpec.model,
+      displayName: `NewMind VLM (${vlmSpec.model})`,
+      source: vlmSpec.isLocal ? 'local' : 'remote',
+      parameters: {
+        base_url: vlmSpec.apiBase,
+        api_key: vlmSpec.isLocal ? '' : vlmSpec.apiKey,
+        provider: vlmSpec.isLocal ? 'ollama' : 'generic',
+        supports_vision: true,
+      },
+      isDefault: true,
+    });
   } else {
     vlmModelId = '';
   }

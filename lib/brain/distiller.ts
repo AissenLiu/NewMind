@@ -3,6 +3,7 @@ import { callLlmJson, loadLlmSettings } from '@/lib/llm';
 import type { MemoryKind, MemoryScope } from '@/lib/brain/types';
 import { getBrainSettings } from '@/lib/brain/settings';
 import { upsertFtsSession } from '@/lib/brain/fts';
+import { enqueueLakeSync } from '@/lib/brain/lake-sync';
 import { isPathBlocked, redactForExternalLlm } from '@/lib/brain/privacy';
 import { listRecentDismissed, saveBrainMemory } from '@/lib/brain/memory-service';
 import {
@@ -77,10 +78,13 @@ function isLocalBaseUrl(apiBase?: string): boolean {
   return lower.includes('127.0.0.1') || lower.includes('localhost') || lower.includes('::1');
 }
 
-export async function distillSessionById(sessionId: string): Promise<DistillSessionResult> {
+export async function distillSessionById(
+  sessionId: string,
+  options?: { isManual?: boolean }
+): Promise<DistillSessionResult> {
   const [settings, llmCfg] = await Promise.all([
     getBrainSettings(),
-    loadLlmSettings().catch(() => null),
+    loadLlmSettings('brain_distill').catch(() => null),
   ]);
   const slice = await readSessionTranscriptSlice(sessionId, 24_000);
   const { session, contextTurns, newTurns, nextCursorOffset, nextCursorHash, hasMore } = slice;
@@ -129,7 +133,7 @@ export async function distillSessionById(sessionId: string): Promise<DistillSess
   }
 
   const dismissed = await listRecentDismissed(session.project_key, 30);
-  const isLocalModel = isLocalBaseUrl(llmCfg?.apiBase);
+  const isLocalModel = Boolean(llmCfg?.isLocal) || isLocalBaseUrl(llmCfg?.apiBase);
   let redactedSecrets = 0;
 
   const formatTurns = (turns: typeof newTurns) =>
@@ -168,6 +172,9 @@ export async function distillSessionById(sessionId: string): Promise<DistillSess
       temperature: 0.2,
       timeoutMs: 60_000,
       modelOverride: settings.distill_model_override || undefined,
+      scene: 'brain_distill',
+      ledgerCategory: 'distill_sessions',
+      isManual: options?.isManual ?? false,
     });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : '蒸馏调用大模型失败';
@@ -257,6 +264,16 @@ export async function distillSessionById(sessionId: string): Promise<DistillSess
     summary_text: nextSummary,
     project_cwd: session.project_cwd,
   }).catch(() => {});
+
+  if (nextSummary) {
+    void enqueueLakeSync({
+      entityType: 'session_summary',
+      entityId: sessionId,
+      op: 'upsert',
+      priority: 3,
+      debounceSec: 10,
+    });
+  }
 
   return {
     sessionId,
