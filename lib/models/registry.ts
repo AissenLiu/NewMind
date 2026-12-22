@@ -730,8 +730,12 @@ export interface RemoteModelItem {
 
 function classifyModelId(id: string): 'chat' | 'embedding' | 'rerank' {
   const lower = id.toLowerCase();
-  if (/rerank|bge-reranker/.test(lower)) return 'rerank';
-  if (/embed|bge-m3|bge-large|bge-small|m3e|e5-|text-embedding|jina-embeddings|gte-|minilm/.test(lower)) {
+  if (/rerank|bge-reranker|bce-reranker|gte-rerank/.test(lower)) return 'rerank';
+  if (
+    /embed|bge-m3|bge-large|bge-base|bge-small|bce-embedding|m3e|e5-|text-embedding|jina-embed|gte-|minilm|nomic-embed|mxbai-embed|arctic-embed/.test(
+      lower
+    )
+  ) {
     return 'embedding';
   }
   return 'chat';

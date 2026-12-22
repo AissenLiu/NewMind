@@ -64,6 +64,30 @@ const MODEL_CAT_LABEL: Record<RemoteModelItem['category'], string> = {
   rerank: '重排',
 };
 
+function classifyModelCategory(id: string): 'chat' | 'embedding' | 'rerank' {
+  const lower = id.toLowerCase();
+  if (/rerank|bge-reranker|bce-reranker|gte-rerank/.test(lower)) return 'rerank';
+  if (
+    /embed|bge-m3|bge-large|bge-base|bge-small|bce-embedding|m3e|e5-|text-embedding|jina-embed|gte-|minilm|nomic-embed|mxbai-embed|arctic-embed/.test(
+      lower
+    )
+  ) {
+    return 'embedding';
+  }
+  return 'chat';
+}
+
+function getRequiredCategoryForScene(scene: AiScene): 'chat' | 'embedding' | 'rerank' {
+  if (scene === 'embedding') return 'embedding';
+  if (scene === 'rerank') return 'rerank';
+  return 'chat';
+}
+
+function filterModelsForScene(models: string[], scene: AiScene): string[] {
+  const required = getRequiredCategoryForScene(scene);
+  return models.filter((m) => classifyModelCategory(m) === required);
+}
+
 export default function ModelPoolSettingsCard() {
   const [loading, setLoading] = useState(true);
   const [providers, setProviders] = useState<ProviderDto[]>([]);
@@ -1015,19 +1039,37 @@ function SceneBindingRow({
     setModelName(binding?.model_name || '');
   }, [binding?.provider_id, binding?.model_name]);
 
+  const requiredCat = getRequiredCategoryForScene(scene);
+  const requiredCatName = MODEL_CAT_LABEL[requiredCat];
+
   const selectedProvider = providerMap.get(providerId);
-  const providerModels = selectedProvider?.models ?? [];
+  const compatibleModels = useMemo(
+    () => filterModelsForScene(selectedProvider?.models ?? [], scene),
+    [selectedProvider?.models, scene]
+  );
+
+  // 若旧绑定存在且类型匹配才保留；不匹配的模型不混入合法选项
   const modelOptions = useMemo(() => {
-    const list = [...providerModels];
-    if (modelName && !list.includes(modelName)) {
+    const list = [...compatibleModels];
+    if (
+      modelName &&
+      classifyModelCategory(modelName) === requiredCat &&
+      !list.includes(modelName)
+    ) {
       list.unshift(modelName);
     }
     return list;
-  }, [providerModels, modelName]);
+  }, [compatibleModels, modelName, requiredCat]);
 
-  const dirty =
-    providerId !== (binding?.provider_id || '') ||
-    modelName.trim() !== (binding?.model_name || '');
+  const noCompatibleModels = Boolean(providerId) && modelOptions.length === 0;
+  const canSave =
+    !saving &&
+    (providerId === ''
+      ? providerId !== (binding?.provider_id || '')
+      : Boolean(modelName.trim()) &&
+        classifyModelCategory(modelName.trim()) === requiredCat &&
+        (providerId !== (binding?.provider_id || '') ||
+          modelName.trim() !== (binding?.model_name || '')));
 
   return (
     <div className="px-4 py-3.5 space-y-2.5">
@@ -1050,29 +1092,38 @@ function SceneBindingRow({
             const nextId = e.target.value;
             setProviderId(nextId);
             const prov = providerMap.get(nextId);
-            if (prov && prov.models.length > 0) {
-              setModelName(prov.models[0]);
-            } else {
-              setModelName('');
-            }
+            const matched = prov ? filterModelsForScene(prov.models, scene) : [];
+            setModelName(matched[0] || '');
           }}
-          className="apple-input h-8.5 sm:w-44 text-[12px] shrink-0"
+          className="apple-input h-8.5 sm:w-48 text-[12px] shrink-0"
         >
           <option value="">
             {scene === 'brain_distill' || scene === 'kb_wiki_chat'
               ? '跟随对话模型'
               : '未配置'}
           </option>
-          {providers.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
+          {providers.map((p) => {
+            const matchedCnt = filterModelsForScene(p.models, scene).length;
+            return (
+              <option key={p.id} value={p.id}>
+                {p.name}
+                {matchedCnt === 0 ? `（无${requiredCatName}模型）` : `（${matchedCnt}）`}
+              </option>
+            );
+          })}
         </select>
 
-        {providerId && modelOptions.length > 0 ? (
+        {!providerId ? (
+          <div className="apple-input h-8.5 flex-1 min-w-0 flex items-center text-[12px] text-gray-400 opacity-60">
+            —
+          </div>
+        ) : noCompatibleModels ? (
+          <div className="apple-input h-8.5 flex-1 min-w-0 flex items-center text-[11.5px] text-amber-600 dark:text-amber-400 truncate">
+            该供应商未勾选{requiredCatName}模型，请先在上方供应商勾选
+          </div>
+        ) : (
           <select
-            value={modelName}
+            value={modelOptions.includes(modelName) ? modelName : modelOptions[0] || ''}
             onChange={(e) => setModelName(e.target.value)}
             className="apple-input h-8.5 flex-1 min-w-0 text-[12px] font-mono"
           >
@@ -1082,22 +1133,14 @@ function SceneBindingRow({
               </option>
             ))}
           </select>
-        ) : (
-          <input
-            value={modelName}
-            onChange={(e) => setModelName(e.target.value)}
-            disabled={!providerId}
-            placeholder={providerId ? '请先在上方供应商勾选模型或直接输入' : '—'}
-            className="apple-input h-8.5 flex-1 min-w-0 text-[12px] font-mono disabled:opacity-50"
-          />
         )}
 
         <button
           type="button"
-          disabled={saving || !dirty}
-          onClick={() => void onSave(scene, providerId, modelName.trim())}
+          disabled={!canSave}
+          onClick={() => void onSave(scene, providerId, providerId ? modelName.trim() : '')}
           className={`h-8.5 px-3.5 text-[12px] shrink-0 ${
-            dirty ? 'apple-btn-primary' : 'apple-btn-secondary opacity-50'
+            canSave ? 'apple-btn-primary' : 'apple-btn-secondary opacity-50'
           }`}
         >
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '保存'}
