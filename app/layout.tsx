@@ -5,6 +5,7 @@ import ClipboardWatcher from '@/components/ClipboardWatcher';
 import ReminderCenter from '@/components/ReminderCenter';
 import AppIconSync from '@/components/AppIconSync';
 import ScrollbarAutoHide from '@/components/ScrollbarAutoHide';
+import CommandPalette from '@/components/CommandPalette';
 import { PomodoroProvider } from '@/components/PomodoroProvider';
 
 const themeInitScript = `
@@ -46,6 +47,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <ScrollbarAutoHide />
           <ClipboardWatcher />
           <ReminderCenter />
+          <CommandPalette />
           <Sidebar />
           <main className="flex-1 flex min-w-0 min-h-0 p-2 pl-0 overflow-hidden">
             <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden rounded-2xl bg-[var(--surface-canvas)] border border-[var(--border-canvas)] shadow-[var(--shadow-canvas)]">

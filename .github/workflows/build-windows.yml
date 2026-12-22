@@ -35,11 +35,11 @@ jobs:
             exit 1
           fi
 
-      # ── 2. 安装 Node.js ────────────────────────────────────────────────
-      - name: 安装 Node.js 20
+      # ── 2. 安装 Node.js（严格锁定 ABI）──────────────────────────────────
+      - name: 安装 Node.js 20.19.0
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '20.19.0'
           cache: 'npm'
 
       # ── 3. 安装 Rust 与 Go 工具链 ──────────────────────────────────────
@@ -100,11 +100,33 @@ jobs:
           }
           Copy-Item $ExePath "$OutputDir/NewMind.exe"
           
-          # 复制 Next.js standalone 作为 server 子目录，并复制 WeKnora Lite 引擎
+          # 复制 Next.js standalone、同 ABI 便携 Node.js 与 WeKnora Lite 引擎
           Copy-Item -Recurse -Force .next/standalone "$OutputDir/server"
+          New-Item -ItemType Directory -Force "$OutputDir/runtime" | Out-Null
+          $NodeExe = (Get-Command node.exe).Source
+          Copy-Item $NodeExe "$OutputDir/runtime/node.exe"
           if (Test-Path ".weknora-runtime") {
             Copy-Item -Recurse -Force .weknora-runtime "$OutputDir/weknora"
           }
+
+          # 冒烟验证：用内嵌 node.exe 启动 server.js 并验证 SQLite ABI 与 /api/license
+          $env:PORT = "38799"
+          $env:HOSTNAME = "127.0.0.1"
+          $env:DATABASE_PATH = "$env:TEMP\newmind-ci-smoke.sqlite"
+          $env:NEWMIND_DISABLE_DAEMON = "1"
+          $proc = Start-Process -FilePath "$OutputDir\runtime\node.exe" -ArgumentList "$OutputDir\server\server.js" -PassThru -NoNewWindow
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            try {
+              $resp = Invoke-RestMethod -Uri "http://127.0.0.1:38799/api/license" -TimeoutSec 2
+              if ($resp.trialState) { $ok = $true; break }
+            } catch {}
+            Start-Sleep -Milliseconds 500
+          }
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          Remove-Item "$env:TEMP\newmind-ci-smoke.sqlite*" -Force -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "内嵌便携 Node.js 冒烟验证失败" }
+          Write-Host "✅ 内嵌便携 Node.js + SQLite ABI 冒烟验活通过"
           
           # 复制启动脚本
           Copy-Item 启动.bat $OutputDir/
@@ -132,10 +154,9 @@ jobs:
           files: NewMind-windows-x64.zip
           name: "NewMind ${{ inputs.tag }}"
           body: |
-            ## 使用方法
+            ## 使用方法（内置便携 Node.js，开箱即用无需预装环境）
             1. 下载并解压 `NewMind-windows-x64.zip`
-            2. 确认电脑已安装 Node.js 20.17 或更高版本
-            3. 双击 `启动.bat` 即可运行
+            2. 双击 `NewMind.exe`（或 `启动.bat`）即可直接运行
 
       # ── 11. 同步上传至 Cloudflare R2 ──────────────────────────────────
       - name: 同步上传至 Cloudflare R2

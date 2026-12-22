@@ -17,32 +17,32 @@ const CONTEXT_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: MessageSquare,
     title: '四源统一入湖管道',
-    desc: '待办、笔记、本地知识库与多端本机 AI 会话统一增量入库，自动提炼长期记忆与可复用技能（Skill）',
+    desc: '待办、双链笔记、本地资料知识库与多端 AI 会话统一增量入湖，自动提炼个人长期记忆',
   },
   {
     icon: Layers,
-    title: '全局知识图谱与空间治理',
-    desc: '跨项目与个人空间编织全局 Context 图谱，重要规则经你确认后生效，手写内容永久受保护',
+    title: 'One Brain 统一个人大脑与百科',
+    desc: '免手动管理重型空间，自动识别项目软加权防串台，内置列表、图谱与个人百科三视图',
   },
   {
     icon: FileCode2,
-    title: '提示词与 MCP 统一接入',
-    desc: '一键同步至 CLAUDE.md / AGENTS.md / GEMINI.md，并通过精简 MCP 统一窗口供所有外部 AI 检索',
+    title: '一键安全接入 MCP 与提示词围栏',
+    desc: '带 Diff 预览与 .bak 备份安全写入 Claude Code / Cursor / Antigravity / Codex',
   },
   {
     icon: Wand2,
-    title: '智能去重与跨层沉淀',
-    desc: '自动合并重复记忆、随时撤销回滚，高频经验一键转为长期笔记',
+    title: '键盘流分诊与可撤销整理',
+    desc: '高权记忆先审后用、手写内容受主权保护，支持一键回滚与 72 小时零重算撤销',
   },
   {
     icon: Activity,
-    title: 'Context Lake 实时洞察',
-    desc: '一目了然查看待办、笔记、知识库与会话的汇聚状态，实时追踪外部 AI 的上下文检索记录',
+    title: '全链路遥测与成本账本',
+    desc: '实时追踪外部 AI 检索命中与耗时，后台蒸馏可独立绑定低价模型或免费本机 Ollama',
   },
   {
     icon: Sparkles,
     title: '一次买断解锁全部 Pro 模块',
-    desc: '同步包含笔记、本地知识库与完整 Context Lake（记忆、知识图谱与观测）',
+    desc: '含 14 天免费全功能试用，买断后永久拥有笔记、知识库与完整 Context Lake',
   },
 ];
 

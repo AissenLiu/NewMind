@@ -9,6 +9,11 @@ export const LICENSE_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAJeouwIABCOGVDC/rJA2Zk8pOjZSAB7RJ90IE4i+wzmo=
 -----END PUBLIC KEY-----`;
 
+export const TRIAL_DURATION_DAYS = 14;
+const TRIAL_DURATION_MS = TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000;
+
+export type TrialState = 'not_started' | 'active' | 'expired' | 'licensed';
+
 export type LicensePayload = {
   v: number;
   tier: 'pro';
@@ -22,7 +27,17 @@ export type LicenseVerifyResult =
   | { valid: false; error: string };
 
 export type LicenseStatus = {
+  /** 是否拥有完整 Pro 读写与后台能力（已激活正式版 OR 14 天试用期内） */
   active: boolean;
+  /** 是否为永久正式买断激活 */
+  licensed: boolean;
+  /** 三态试用状态：未开启 / 试用中 / 已到期 / 已激活正式版 */
+  trialState: TrialState;
+  trialStartedAt: string | null;
+  trialExpiresAt: string | null;
+  trialDaysRemaining: number;
+  /** 试用到期后进入只读与永久可导出保护模式（后台自动停跑） */
+  readOnlyFallback: boolean;
   edition: 'pro';
   holder: string | null;
   order: string | null;
@@ -112,44 +127,136 @@ async function ensureSettingsRow() {
 export async function getLicenseStatus(): Promise<LicenseStatus> {
   const db = await ensureSettingsRow();
   const row = (await db.get(
-    `SELECT license_key, license_activated_at FROM settings WHERE id = 1`
-  )) as { license_key?: string | null; license_activated_at?: string | null } | undefined;
+    `SELECT license_key, license_activated_at, trial_started_at, trial_last_seen_at
+     FROM settings WHERE id = 1`
+  )) as
+    | {
+        license_key?: string | null;
+        license_activated_at?: string | null;
+        trial_started_at?: string | null;
+        trial_last_seen_at?: string | null;
+      }
+    | undefined;
 
   const rawKey = (row?.license_key || '').trim();
-  if (!rawKey) {
-    return {
-      active: false,
-      edition: 'pro',
-      holder: null,
-      order: null,
-      issuedAt: null,
-      activatedAt: null,
-      maskedKey: null,
-    };
+  const trialStartedAt = row?.trial_started_at ? String(row.trial_started_at) : null;
+  const trialLastSeenAt = row?.trial_last_seen_at ? String(row.trial_last_seen_at) : null;
+
+  if (rawKey) {
+    const checked = verifyLicenseKey(rawKey);
+    if (checked.valid) {
+      return {
+        active: true,
+        licensed: true,
+        trialState: 'licensed',
+        trialStartedAt,
+        trialExpiresAt: null,
+        trialDaysRemaining: 0,
+        readOnlyFallback: false,
+        edition: 'pro',
+        holder: checked.payload.holder,
+        order: checked.payload.order || null,
+        issuedAt: checked.payload.issuedAt || null,
+        activatedAt: row?.license_activated_at || null,
+        maskedKey: maskLicenseKey(rawKey),
+      };
+    }
   }
 
-  const checked = verifyLicenseKey(rawKey);
-  if (!checked.valid) {
-    return {
-      active: false,
-      edition: 'pro',
-      holder: null,
-      order: null,
-      issuedAt: null,
-      activatedAt: null,
-      maskedKey: null,
-    };
+  // 未激活正式版时，检查主动开启的 14 天本地试用状态
+  if (trialStartedAt) {
+    const startMs = Date.parse(trialStartedAt);
+    if (!Number.isNaN(startMs)) {
+      const nowMs = Date.now();
+      const lastSeenMs = trialLastSeenAt ? Date.parse(trialLastSeenAt) : startMs;
+      // 温和防回拨：取当前时间与历史最大观测时间的最大值作为有效时钟
+      const effectiveNowMs = Number.isNaN(lastSeenMs) ? nowMs : Math.max(nowMs, lastSeenMs);
+
+      // 单调推进 trial_last_seen_at（每小时最多写一次避免频繁写盘）
+      if (Number.isNaN(lastSeenMs) || nowMs - lastSeenMs > 60 * 60 * 1000) {
+        await db
+          .run(`UPDATE settings SET trial_last_seen_at = ? WHERE id = 1`, [
+            new Date(effectiveNowMs).toISOString(),
+          ])
+          .catch(() => {});
+      }
+
+      const expiresMs = startMs + TRIAL_DURATION_MS;
+      const expiresIso = new Date(expiresMs).toISOString();
+      const remainingMs = expiresMs - effectiveNowMs;
+
+      if (remainingMs > 0) {
+        return {
+          active: true,
+          licensed: false,
+          trialState: 'active',
+          trialStartedAt,
+          trialExpiresAt: expiresIso,
+          trialDaysRemaining: Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000))),
+          readOnlyFallback: false,
+          edition: 'pro',
+          holder: '14 天全功能体验中',
+          order: null,
+          issuedAt: null,
+          activatedAt: null,
+          maskedKey: null,
+        };
+      }
+
+      return {
+        active: false,
+        licensed: false,
+        trialState: 'expired',
+        trialStartedAt,
+        trialExpiresAt: expiresIso,
+        trialDaysRemaining: 0,
+        readOnlyFallback: true,
+        edition: 'pro',
+        holder: null,
+        order: null,
+        issuedAt: null,
+        activatedAt: null,
+        maskedKey: null,
+      };
+    }
   }
 
   return {
-    active: true,
+    active: false,
+    licensed: false,
+    trialState: 'not_started',
+    trialStartedAt: null,
+    trialExpiresAt: null,
+    trialDaysRemaining: TRIAL_DURATION_DAYS,
+    readOnlyFallback: false,
     edition: 'pro',
-    holder: checked.payload.holder,
-    order: checked.payload.order || null,
-    issuedAt: checked.payload.issuedAt || null,
-    activatedAt: row?.license_activated_at || null,
-    maskedKey: maskLicenseKey(rawKey),
+    holder: null,
+    order: null,
+    issuedAt: null,
+    activatedAt: null,
+    maskedKey: null,
   };
+}
+
+/**
+ * 主动触发式开启 14 天全功能本地试用（仅由用户在 Pro 欢迎页点击按钮调用，每台设备一次）。
+ */
+export async function startLocalTrial(): Promise<LicenseStatus> {
+  const current = await getLicenseStatus();
+  if (current.licensed) return current;
+  if (current.trialState === 'active') return current;
+  if (current.trialState === 'expired') {
+    throw new Error('本机 14 天全功能试用已结束，已有数据仍可完整导出，输入 NMPRO- 激活码即可原地恢复全部能力');
+  }
+
+  const db = await ensureSettingsRow();
+  const nowIso = new Date().toISOString();
+  await db.run(
+    `UPDATE settings SET trial_started_at = ?, trial_last_seen_at = ? WHERE id = 1`,
+    [nowIso, nowIso]
+  );
+
+  return getLicenseStatus();
 }
 
 export async function activateLicenseKey(rawKey: string): Promise<LicenseStatus> {
@@ -166,27 +273,11 @@ export async function activateLicenseKey(rawKey: string): Promise<LicenseStatus>
     [cleaned, now]
   );
 
-  return {
-    active: true,
-    edition: 'pro',
-    holder: checked.payload.holder,
-    order: checked.payload.order || null,
-    issuedAt: checked.payload.issuedAt || null,
-    activatedAt: now,
-    maskedKey: maskLicenseKey(cleaned),
-  };
+  return getLicenseStatus();
 }
 
 export async function deactivateLicenseKey(): Promise<LicenseStatus> {
   const db = await ensureSettingsRow();
   await db.run(`UPDATE settings SET license_key = '', license_activated_at = NULL WHERE id = 1`);
-  return {
-    active: false,
-    edition: 'pro',
-    holder: null,
-    order: null,
-    issuedAt: null,
-    activatedAt: null,
-    maskedKey: null,
-  };
+  return getLicenseStatus();
 }

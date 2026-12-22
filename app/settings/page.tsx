@@ -59,6 +59,16 @@ function SettingsPageInner() {
   const [licenseBusy, setLicenseBusy] = useState(false);
   const [licenseMsg, setLicenseMsg] = useState<{ text: string; isError?: boolean } | null>(null);
 
+  // Backup state
+  const [backupInfo, setBackupInfo] = useState<{
+    dbPath: string;
+    dbSizeBytes: number;
+    assetsCount: number;
+  } | null>(null);
+  const [archiveDir, setArchiveDir] = useState('');
+  const [exportingDir, setExportingDir] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+
   useEffect(() => {
     if (tabParam && SETTINGS_TABS.some((t) => t.id === tabParam)) {
       setActiveTab(tabParam);
@@ -80,7 +90,57 @@ function SettingsPageInner() {
         if (data) setLicenseStatus(data as LicenseStatus);
       })
       .catch(() => {});
+
+    fetch('/api/backup')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setBackupInfo(data);
+      })
+      .catch(() => {});
   }, []);
+
+  const handleStartTrial = async () => {
+    try {
+      setLicenseBusy(true);
+      setLicenseMsg(null);
+      const res = await fetch('/api/license', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'start_trial' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || '开启试用失败');
+      setLicenseStatus(data as LicenseStatus);
+      setLicenseMsg({ text: '已开启 14 天全功能免费体验！' });
+    } catch (err) {
+      setLicenseMsg({ text: err instanceof Error ? err.message : '开启试用失败', isError: true });
+    } finally {
+      setLicenseBusy(false);
+    }
+  };
+
+  const handleExportToArchiveDir = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!archiveDir.trim()) return;
+    try {
+      setExportingDir(true);
+      setBackupMsg(null);
+      const res = await fetch('/api/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'export_to_dir', targetDir: archiveDir.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || '归档失败');
+      setBackupMsg({
+        text: `快照已安全写入：${data.savedPath}（${Math.round((data.sizeBytes || 0) / 1024)} KB）`,
+      });
+    } catch (err) {
+      setBackupMsg({ text: err instanceof Error ? err.message : '归档失败', isError: true });
+    } finally {
+      setExportingDir(false);
+    }
+  };
 
   const handleSelectIcon = async (nextId: AppIconId) => {
     await selectAppIcon(nextId);
@@ -262,19 +322,27 @@ function SettingsPageInner() {
                       离线 Ed25519 验签，一次买断永久解锁双链笔记、本地资料知识库与 L5 Context Lake 全套能力
                     </p>
                   </div>
-                  {licenseStatus?.active ? (
+                  {licenseStatus?.licensed ? (
                     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-600">
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      已激活 Pro
+                      永久正式版 Pro
+                    </span>
+                  ) : licenseStatus?.trialState === 'active' ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                      14 天试用中 · 剩 {licenseStatus.trialDaysRemaining} 天
+                    </span>
+                  ) : licenseStatus?.trialState === 'expired' ? (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-600 dark:text-red-400">
+                      试用已结束（只读保护）
                     </span>
                   ) : (
                     <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-medium text-gray-500">
-                      未激活
+                      免费版（可开启 14 天试用）
                     </span>
                   )}
                 </div>
 
-                {licenseStatus?.active ? (
+                {licenseStatus?.licensed ? (
                   <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-4 flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-1 text-[12.5px]">
                       <div className="font-semibold text-gray-900">
@@ -297,29 +365,46 @@ function SettingsPageInner() {
                     </button>
                   </div>
                 ) : (
-                  <form onSubmit={handleActivateLicense} className="flex flex-col sm:flex-row gap-2">
-                    <div className="relative flex-1">
-                      <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                      <input
-                        value={licenseInput}
-                        onChange={(e) => setLicenseInput(e.target.value)}
-                        placeholder="输入 NMPRO-... 离线激活码"
-                        className="apple-input h-9 pl-9 pr-3 font-mono text-[12px]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={licenseBusy}
-                      className="apple-btn-primary h-9 px-4 text-[12.5px] shrink-0"
-                    >
-                      {licenseBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Check className="w-3.5 h-3.5" />
-                      )}
-                      立即激活
-                    </button>
-                  </form>
+                  <div className="space-y-3">
+                    {licenseStatus?.trialState === 'not_started' && (
+                      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-[12px] text-gray-600">
+                          尚未体验 Pro？点击即可免费开启 <strong className="text-gray-900">14 天全功能本地试用</strong>（免注册、到期数据完整可导出）。
+                        </div>
+                        <button
+                          type="button"
+                          disabled={licenseBusy}
+                          onClick={() => void handleStartTrial()}
+                          className="apple-btn-secondary h-8 px-3 text-[12px] shrink-0"
+                        >
+                          免费开启 14 天试用
+                        </button>
+                      </div>
+                    )}
+                    <form onSubmit={handleActivateLicense} className="flex flex-col sm:flex-row gap-2">
+                      <div className="relative flex-1">
+                        <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                        <input
+                          value={licenseInput}
+                          onChange={(e) => setLicenseInput(e.target.value)}
+                          placeholder="输入 NMPRO-... 离线激活码"
+                          className="apple-input h-9 pl-9 pr-3 font-mono text-[12px]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={licenseBusy}
+                        className="apple-btn-primary h-9 px-4 text-[12.5px] shrink-0"
+                      >
+                        {licenseBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
+                        立即激活
+                      </button>
+                    </form>
+                  </div>
                 )}
 
                 {licenseMsg && (
@@ -395,21 +480,71 @@ function SettingsPageInner() {
 
             {/* Tab 4: 快照备份 */}
             {activeTab === 'backup' && (
-              <section className="apple-card p-6 space-y-4">
-                <div>
-                  <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-                    一致性整库快照备份与容灾
-                  </h2>
-                  <p className="text-[12px] text-gray-400 mt-1 leading-relaxed">
-                    NewMind 100% 运行于本机 SQLite WAL 数据库。为避免网盘同步冲突损坏活数据库，请勿将运行中的 <code className="font-mono">database.sqlite</code> 直接放入 iCloud / 坚果云同步目录。
-                  </p>
+              <section className="apple-card p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
+                      一致性整库快照备份与容灾
+                    </h2>
+                    <p className="text-[12px] text-gray-400 mt-1 leading-relaxed">
+                      基于 SQLite 原生 <code className="font-mono">VACUUM INTO</code> 生成事务一致性快照包（含全库数据与笔记附件）。严禁将运行中的活数据库直接放网盘，请导出静态 <code className="font-mono">.newmind-backup.zip</code> 至网盘归档。
+                    </p>
+                  </div>
+                  <a
+                    href="/api/backup?download=1"
+                    download
+                    className="apple-btn-primary h-8.5 px-3.5 text-[12px] shrink-0"
+                  >
+                    <HardDriveDownload className="h-3.5 w-3.5" />
+                    一键下载整库快照 (.zip)
+                  </a>
                 </div>
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60 p-4 text-[12px] text-gray-600 leading-relaxed space-y-1.5">
-                  <div className="font-medium text-gray-900">本地数据安全架构（已启用）</div>
-                  <p>• SQLite WAL 并发事务日志 + 5 秒忙锁缓冲，防止后台调度与前端读写冲突。</p>
-                  <p>• 笔记与资产支持随时在「笔记」页一键导出完整 Markdown + 附件包。</p>
-                  <p>• 一键整库 <code className="font-mono">VACUUM INTO</code> 快照包（<code className="font-mono">.newmind-backup.zip</code>）导出与跨机恢复将在下一里程碑上线。</p>
-                </div>
+
+                {backupInfo && (
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60 p-4 text-[11.5px] font-mono text-gray-500 space-y-1">
+                    <div className="truncate">本机库路径：{backupInfo.dbPath}</div>
+                    <div>
+                      数据库大小：{Math.max(1, Math.round(backupInfo.dbSizeBytes / 1024))} KB · 笔记附件数：{backupInfo.assetsCount}
+                    </div>
+                  </div>
+                )}
+
+                <form onSubmit={handleExportToArchiveDir} className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4">
+                  <label className="block text-[12px] font-medium text-gray-700">
+                    一键归档快照至网盘 / 本地备份文件夹（如 iCloud Drive 或坚果云同步目录）
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      value={archiveDir}
+                      onChange={(e) => setArchiveDir(e.target.value)}
+                      placeholder="~/Library/Mobile Documents/com~apple~CloudDocs/NewMind-Backups"
+                      className="apple-input h-9 flex-1 font-mono text-[12px]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={exportingDir || !archiveDir.trim()}
+                      className="apple-btn-secondary h-9 px-4 text-[12px] shrink-0"
+                    >
+                      {exportingDir ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <HardDriveDownload className="h-3.5 w-3.5" />
+                      )}
+                      归档到此目录
+                    </button>
+                  </div>
+                  {backupMsg && (
+                    <div
+                      className={`rounded-xl px-3 py-2 text-[12px] ${
+                        backupMsg.isError
+                          ? 'bg-red-50 text-red-600 border border-red-200/70'
+                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                      }`}
+                    >
+                      {backupMsg.text}
+                    </div>
+                  )}
+                </form>
               </section>
             )}
 

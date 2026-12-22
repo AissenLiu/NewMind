@@ -5,6 +5,22 @@ import type { LicenseStatus } from '@/lib/license';
 import NotesWorkspace from '@/components/notes/NotesWorkspace';
 import ProLicenseGate from '@/components/notes/ProLicenseGate';
 
+const FALLBACK_LICENSE: LicenseStatus = {
+  active: false,
+  licensed: false,
+  trialState: 'not_started',
+  trialStartedAt: null,
+  trialExpiresAt: null,
+  trialDaysRemaining: 14,
+  readOnlyFallback: false,
+  edition: 'pro',
+  holder: null,
+  order: null,
+  issuedAt: null,
+  activatedAt: null,
+  maskedKey: null,
+};
+
 export default function NotesPageClient() {
   const [status, setStatus] = useState<LicenseStatus | null>(null);
   const [noteCount, setNoteCount] = useState(0);
@@ -22,15 +38,7 @@ export default function NotesPageClient() {
         if (licRes.ok) {
           setStatus((await licRes.json()) as LicenseStatus);
         } else {
-          setStatus({
-            active: false,
-            edition: 'pro',
-            holder: null,
-            order: null,
-            issuedAt: null,
-            activatedAt: null,
-            maskedKey: null,
-          });
+          setStatus(FALLBACK_LICENSE);
         }
         if (notesRes.ok) {
           const list = await notesRes.json();
@@ -38,15 +46,7 @@ export default function NotesPageClient() {
         }
       } catch {
         if (!cancelled) {
-          setStatus({
-            active: false,
-            edition: 'pro',
-            holder: null,
-            order: null,
-            issuedAt: null,
-            activatedAt: null,
-            maskedKey: null,
-          });
+          setStatus(FALLBACK_LICENSE);
         }
       } finally {
         if (!cancelled) setLoading(false);

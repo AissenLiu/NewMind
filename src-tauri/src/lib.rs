@@ -77,8 +77,23 @@ fn kill_server_process() {
                 let _ = std::process::Command::new("taskkill")
                     .args(["/PID", &pid, "/T", "/F"])
                     .output();
+                let _ = child.kill();
             }
-            let _ = child.kill();
+            #[cfg(not(target_os = "windows"))]
+            {
+                // 先发 SIGTERM 让 Node.js 的 process.once('SIGTERM') 钩子级联优雅关闭 WeKnora Go 子进程
+                let pid = child.id().to_string();
+                let _ = std::process::Command::new("kill")
+                    .args(["-TERM", &pid])
+                    .output();
+                for _ in 0..15 {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let _ = child.kill();
+            }
         }
     }
 }
@@ -225,21 +240,55 @@ fn resolve_weknora_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
     None
 }
 
+/// 优先定位应用内置的便携 Node.js（与编译 sqlite3 原生模块的 ABI 严格一致，开箱即用无需用户预装）
+#[cfg(not(debug_assertions))]
+fn resolve_bundled_node_binary(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let bin_name = if cfg!(target_os = "windows") {
+        "node.exe"
+    } else {
+        "node"
+    };
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(ref dir) = exe_dir {
+        candidates.push(dir.join("runtime").join(bin_name));
+    }
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("runtime").join(bin_name));
+    }
+    if let Some(ref dir) = exe_dir {
+        candidates.push(dir.join("../Resources/runtime").join(bin_name));
+    }
+
+    for path in candidates {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 /// 启动 Next.js Node.js 子进程
 /// Windows 下使用 CREATE_NO_WINDOW 标志隐藏控制台窗口
 #[cfg(not(debug_assertions))]
 fn spawn_node_server(
+    app: &AppHandle,
     server_js: &std::path::Path,
     port: u16,
     db_path: &str,
     weknora_dir: Option<&std::path::Path>,
 ) -> Option<std::process::Child> {
     let server_dir = server_js.parent().unwrap_or(std::path::Path::new("."));
+    let bundled_node = resolve_bundled_node_binary(app);
 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("node.exe");
+        let node_bin = bundled_node.unwrap_or_else(|| std::path::PathBuf::from("node.exe"));
+        let mut cmd = std::process::Command::new(&node_bin);
         cmd.arg(server_js)
             .env("PORT", port.to_string())
             .env("HOSTNAME", "127.0.0.1")
@@ -251,13 +300,13 @@ fn spawn_node_server(
             cmd.env("WEKNORA_RUNTIME_DIR", wk_dir);
         }
         cmd.spawn()
-            .map_err(|e| eprintln!("启动 Node.js 失败: {}，请确认 node 已加入系统 PATH", e))
+            .map_err(|e| eprintln!("启动 Node.js ({}) 失败: {}", node_bin.display(), e))
             .ok()
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let node_bin = resolve_node_binary();
+        let node_bin = bundled_node.unwrap_or_else(resolve_node_binary);
         let mut cmd = std::process::Command::new(&node_bin);
         if let Some(node_dir) = node_bin.parent() {
             let current_path = std::env::var("PATH").unwrap_or_default();
@@ -280,7 +329,7 @@ fn spawn_node_server(
         cmd.spawn()
             .map_err(|e| {
                 eprintln!(
-                    "启动 Node.js ({}) 失败: {}，请确认已安装 Node.js 20.17+",
+                    "启动 Node.js ({}) 失败: {}，请确认已内置或安装 Node.js 20+",
                     node_bin.display(),
                     e
                 )
@@ -294,9 +343,19 @@ pub fn run() {
     // 开发模式用 3000，生产用 38749（避免与 Next.js dev 端口冲突）
     let port: u16 = if cfg!(debug_assertions) { 3000 } else { 38749 };
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_notification::init());
+
+    // 桌面端单实例锁：重复双击直接唤起已有主窗口，防止抢占固定 MCP 端口 38749
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }));
+    }
+
+    let app = builder
         .invoke_handler(tauri::generate_handler![set_app_icon])
         .setup(move |app| {
             // ── 生产模式：启动内嵌 Next.js 服务器 ─────────────────────────
@@ -313,7 +372,7 @@ pub fn run() {
                 let weknora_dir = resolve_weknora_dir(app.handle());
 
                 if let Some(child) =
-                    spawn_node_server(&server_js, port, &db_path_str, weknora_dir.as_deref())
+                    spawn_node_server(app.handle(), &server_js, port, &db_path_str, weknora_dir.as_deref())
                 {
                     *SERVER_PROCESS.lock().unwrap() = Some(child);
                     // 等待服务器就绪，最多 15 秒

@@ -67,10 +67,10 @@ jobs:
           ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
 
-      - name: 安装 Node.js 20
+      - name: 安装 Node.js 20.19.0（严格锁定 ABI）
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '20.19.0'
           cache: 'npm'
 
       - name: 安装 Rust 稳定版
@@ -123,14 +123,39 @@ jobs:
             exit 1
           fi
 
-          # 将 Next.js standalone 与 WeKnora Lite 放入 .app/Contents/Resources/
+          # 将 Next.js standalone、同 ABI 便携 Node.js 与 WeKnora Lite 放入 .app/Contents/Resources/
           RESOURCES_DIR="$APP_PATH/Contents/Resources"
-          mkdir -p "$RESOURCES_DIR"
+          mkdir -p "$RESOURCES_DIR/runtime"
           rm -rf "$RESOURCES_DIR/server" "$RESOURCES_DIR/weknora"
           cp -R .next/standalone "$RESOURCES_DIR/server"
+          cp "$(which node)" "$RESOURCES_DIR/runtime/node"
+          chmod +x "$RESOURCES_DIR/runtime/node"
           if [ -d ".weknora-runtime" ]; then
             cp -R .weknora-runtime "$RESOURCES_DIR/weknora"
           fi
+
+          # 冒烟验证：使用内嵌便携 Node.js 直接拉起 standalone/server.js 并验证 SQLite 原生模块与 /api/license
+          SMOKE_DB="/tmp/newmind-ci-smoke.sqlite"
+          rm -f "$SMOKE_DB" "${SMOKE_DB}-wal" "${SMOKE_DB}-shm"
+          PORT=38799 HOSTNAME=127.0.0.1 DATABASE_PATH="$SMOKE_DB" NEWMIND_DISABLE_DAEMON=1 \
+            "$RESOURCES_DIR/runtime/node" "$RESOURCES_DIR/server/server.js" >/tmp/ci-smoke.log 2>&1 &
+          SMOKE_PID=$!
+          SMOKE_OK=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:38799/api/license | grep -q '"trialState"'; then
+              SMOKE_OK=1
+              break
+            fi
+            sleep 0.5
+          done
+          kill "$SMOKE_PID" 2>/dev/null || true
+          rm -f "$SMOKE_DB" "${SMOKE_DB}-wal" "${SMOKE_DB}-shm"
+          if [ "$SMOKE_OK" -ne 1 ]; then
+            echo "内嵌 Node.js 冒烟验证失败："
+            cat /tmp/ci-smoke.log || true
+            exit 1
+          fi
+          echo "✅ 内嵌便携 Node.js + SQLite ABI 冒烟验活通过"
 
           # 修改 .app 内容后重新执行 ad-hoc 签名，避免 Apple Silicon 校验失败
           codesign --force --deep --sign - "$APP_PATH"
@@ -183,10 +208,9 @@ jobs:
             - **Apple Silicon（M1/M2/M3/M4）**：下载 `NewMind-macos-arm64.dmg`
             - **Intel Mac**：下载 `NewMind-macos-x64.dmg`
 
-            ### 使用步骤
-            1. 确认本机已安装 `Node.js 20.17` 或更高版本
-            2. 双击 `.dmg` 并将 `NewMind.app` 拖入 `Applications` 文件夹
-            3. 首次打开若提示「已损坏」或「无法验证开发者」（未经过 Apple 公证），可在终端执行一次：
+            ### 使用步骤（内置便携 Node.js，开箱即用无需预装环境）
+            1. 双击 `.dmg` 并将 `NewMind.app` 拖入 `Applications` 文件夹
+            2. 首次打开若提示「已损坏」或「无法验证开发者」（未经过 Apple 公证），可在终端执行一次：
                ```bash
                xattr -cr /Applications/NewMind.app
                ```

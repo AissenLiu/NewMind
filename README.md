@@ -4,17 +4,18 @@
 
 一个基于 `Next.js 15 + React 19 + Tauri 2 + SQLite` 的本地优先 AI 上下文治理工作台：**人管上下文，AI 用上下文**。所有核心数据默认保存在本机，零云端依赖，围绕**五层认知架构（L1~L4 四源输入 + L5 中枢大脑）**沉淀并融合你的个人上下文，通过 **Digest 主动注入** 与 **精简统一 MCP 窗口（`recall_context`）** 安全喂给 Claude Code、Cursor、Codex、Antigravity 等所有外部 AI Agent。
 
-### 五层认知架构
+### 五层认知架构（One Brain 统一个人大脑）
 
-- **L1 用户高频输入层（待办 / 剪切板 · 免费）**：高频碎片输入与当下实时工作态，保留为默认首页承接每日打开率；支持行内子任务、往期顺延、AI 文本/多图提取待办、快捷指令与提醒推送
-- **L2 用户低频经验层（Obsidian 风格双链笔记 · Pro）**：三栏工作台、多标签页、CodeMirror 6 实时预览、`[[双向链接]]`、知识图谱、日记联动与整库 `.zip` 导入导出
-- **L3 外部体系知识层（本地 AI 知识库 & 自动 Wiki · Pro）**：零 Docker 依赖，内置 SQLite FTS5 + 向量混合检索 + Rerank 重排，支持 PDF / Office / Markdown / 网页离线解析、自动 Wiki 词条图谱与笔记增量同步
-- **L4 Agent 会话采集层（本地只读适配器 + 网页导入 · Pro）**：读写分离设计——不指望外部 Agent 自觉写记忆，由 NewMind 后台只读、按增量游标采集 Claude Code / Cursor / Codex / Antigravity / OpenCode / Cline 本机日志（支持 `Stop` Hook 近实时触发），并支持 ChatGPT / Claude 网页导出包、Magpie Memory 与 `claude-mem` 一键导入
-- **L5 中枢大脑归属层（全局自我 + 项目/领域空间 · Pro）**：
-  - **分级治理**：后台蒸馏出的高权记忆（`profile` / `rule` / `preference`）先入「待审核收件箱」由人拍板，丢弃项自动入防重复黑名单；客观事实与决策（`fact` / `episode` / `reference` / `procedure`）自动生效且可溯源，用户手写与置顶永不覆写
-  - **自演化与跨层晋升**：30 天半衰期强化衰减、夜间整理（Dreaming）自动合并去重并支持一键撤销、高频流程/跨项目重复规则支持一键晋升为全局规则或 L2 双链笔记
-  - **主动推 + 按需拉**：按字符预算编译 Digest 通过安全围栏块自动同步至 `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`；内置 MCP 默认以 7 个核心工具提供统一召回窗口 `recall_context`（留空由中枢自动路由，传入 `layers` 可精准直达 L1~L5 任意层级）
-- **效率扩展与桌面原生体验（免费）**：番茄钟、小组件（今日已赚、倒计时、喝水打卡、时间进度）收纳至侧栏「效率扩展」区；系统托盘常驻、6 套神经星芒图标、深浅色双主题
+- **L1 日常效率工作台（待办 / 剪切板 / 番茄钟 / 小组件 / 统计 · 永久免费）**：默认首页承接高频打开率，保持纯净零干扰；支持行内子任务、往期顺延、AI 文本/多图提取待办、快捷指令与提醒推送
+- **L2 双链笔记（Obsidian 风格个人写作 · Pro）**：三栏工作台、多标签页、CodeMirror 6 实时预览、`[[双向链接]]`、知识图谱、日记联动与整库 `.zip` 导入导出；改动经 15 秒防抖自动汇入 L5
+- **L3 外部资料知识库（纯粹资料入库与查询 · Pro）**：零 Docker 依赖，内置 SQLite FTS5 + 向量混合检索 + Rerank 重排，专注 PDF / Office / Markdown / 网页正文解析与带引用轻量问答
+- **L4 多端 AI 会话采集（本地只读适配器 + 可选 Hook + 网页导入 · Pro）**：读写分离采集 Claude Code / Cursor / Codex / Antigravity / OpenCode / Cline 本机对话，支持隐私目录黑名单与 ChatGPT/Claude 网页导出导入
+- **L5 One Brain 统一记忆湖（阿里云 Context Lake × WeKnora Lite × Magpie Memory 三合一 · Pro）**：
+  - **零空间负担**：取消重型空间管理，每条记忆仅带轻量可选 `project` 与 `#tags`；外部 Agent 召回时自动软加权防多项目串台（当前项目 `×1.28` / 通用 `×1.08` / 其他项目 `×0.65`）
+  - **三档无感降级**：有 Embedding 时走 WeKnora 隐藏系统库混合检索（1.2s 冷启竞速不卡顿）；零 API Key 或引擎休眠时无缝走 `database.sqlite` 原生双语 FTS5 毫秒级检索
+  - **人类主权与三层本地脱敏**：高权记忆键盘流分诊（`↑/↓/Enter/P/E/X`）、手写与置顶永不覆写、30 天半衰期与可撤销 Dreaming（72h 零重算撤销）、统一「个人百科（Auto-Wiki）」第三视图；外发前强制 L0 硬密钥拦截 + L1 PII 脱敏 + L2 `#private`/目录黑名单
+  - **统一模型池 + 服务端常驻调度**：按场景独立绑定主力模型、低价/本机 Ollama 后台蒸馏、Embedding 与 Rerank，自动单向同步引擎凭据并配每日预算账本；由 Next.js `instrumentation.ts` 托管 Node 常驻 `BrainDaemon`
+  - **一键安全接入**：自动备份 `.newmind.bak` + Diff 预览一键写入 Claude Code / Cursor / Antigravity / Codex 的精简 7 工具 MCP（固定端口 `38749`）与可选 `Stop` Hook，并提供全局 `⌘K` 全脑秒搜面板与 `VACUUM INTO` 整库一致性快照备份
 
 ---
 
@@ -80,9 +81,12 @@
 
 ---
 
-## Free / Pro 授权机制
+## Free / Pro 授权与 14 天全功能试用
 
-NewMind 采用**全平台单一完整安装包**（应用标识 `com.newmind.app`），安装即可永久免费使用 L1 日常工作台（待办、AI 提取、剪切板、快捷指令、提醒、统计、效率扩展与基础待办 MCP）；输入 `NMPRO-` 开头的离线激活码即可原地一次性解锁完整 **「AI 第二大脑」三件套**：**L2 双链笔记 + L3 本地 AI 知识库（含自动 Wiki）+ L4~L5 中枢大脑（多端 Agent 会话自动蒸馏、Digest 注入与五层统一召回 MCP）**，无需重装。
+NewMind 采用**全平台单一完整安装包**（应用标识 `com.newmind.app`，内置便携 Node.js 开箱即用），安装即可永久免费使用 L1 日常工作台（待办、AI 提取、剪切板、快捷指令、提醒、统计与效率扩展）。
+
+- **主动触发式 14 天全功能试用**：进入任一 Pro 模块后由用户主动点击「免费开启 14 天全功能试用」才开始计时；试用到期后后台调度自动休眠，已有数据永久保留并支持一键导出完整 `.newmind-backup.zip` 快照包与 Markdown 笔记，绝不绑架用户数据。
+- **离线 Ed25519 买断激活**：输入 `NMPRO-` 开头的离线激活码即可原地永久解锁全部 Pro 模块（双链笔记 + 本地资料知识库 + One Brain L5 Context Lake），无需账号与联网，支持本机解绑换机。
 
 - **离线验签**：内置 Ed25519 非对称加密离线验签（公钥位于 `lib/license.ts`），激活全程无需联网或账号，支持本机解绑换机
 - **开发者签发 CLI（`scripts/license-keygen.mjs`）**：
@@ -104,20 +108,11 @@ NewMind 采用**全平台单一完整安装包**（应用标识 `com.newmind.app
 
 ## MCP 接入（AI Agent）
 
-应用内置 MCP（Model Context Protocol）服务端，外部 AI Agent 可按模式安全查询与操作本地五层个人上下文湖：
+应用内置精简 MCP（Model Context Protocol）服务端（固定监听本机 `127.0.0.1:38749/api/mcp`），仅暴露 7 个高信号核心工具，不污染外部 Agent 上下文窗口：
 
-- **传输协议**：Streamable HTTP，端点 `/api/mcp`
-- **三种工具集模式**（可在设置页切换默认模式，或通过 URL 参数 `?mode=brain|readonly|full` 按客户端覆盖）：
-  - **中枢精简模式（默认，`?mode=brain` · 7 工具）**：`recall_context`（五层统一召回，支持自动路由或显式指定 `layers`）、`read_item`（穿透直达任意层读原文）、`get_working_state`（一键读取 L1 待办与剪切板）、`brain_context`（查看空间与层级状态）、`save_memory`（兜底显式记住）、`capture_note`（沉淀至 L2 双链笔记）、`manage_tasks`（轻量 L1 待办操作）
-  - **只读安全模式（`?mode=readonly` · 4 工具）**：仅暴露 `recall_context`、`read_item`、`get_working_state`、`brain_context`，绝不修改任何用户数据
-  - **完整工作台模式（`?mode=full` · 54 工具）**：包含上述 7 个中枢工具 + 原有 10 个领域共 47 个底层 CRUD 工具
-
-| 领域 | 工具数 | 工具列表 |
-|---|---|---|
-| 待办 | 7 | `list_tasks`、`get_task`、`create_task`、`create_tasks`、`update_task`、`set_task_completed`、`delete_task` |
-| 双链笔记 | 9 | `list_notes`、`get_note`、`create_note`、`update_note`、`delete_note`、`list_note_folders`、`create_note_folder`、`get_note_backlinks`、`get_or_create_daily_note` |
-| 本地 AI 知识库 & Wiki（Pro） | 12 | `list_knowledge_bases`、`search_knowledge`、`list_documents`、`read_document`、`ingest_text`、`ingest_url`、`ingest_file`、`tag_document`、`list_wiki_pages`、`read_wiki_page`、`search_wiki`、`get_wiki_graph` |
-| 备忘录（兼容旧接口） | 5 | `list_memos`、`get_memo`、`create_memo`、`update_memo`、`delete_memo` |
+- **默认模式（7 工具）**：`recall_context`（One Brain 五层统一召回，支持自动路由、项目软加权防串台与个人百科）、`read_item`（穿透直达任意层读原文，支持分页与自动脱敏）、`get_working_state`（一键读取 L1 待办、剪切板与当前项目置顶红线）、`brain_context`（查看湖区健康度与活跃项目）、`save_memory`（兜底显式记住，带 L0 硬密钥拦截）、`capture_note`（沉淀至 L2 双链笔记）、`manage_tasks`（轻量 L1 待办操作）
+- **只读安全模式（`?mode=readonly` · 4 工具）**：仅暴露前 4 个只读工具，绝不修改任何本地数据
+- **一键安全写入**：在「Context → 接入」页可预览 Diff 并一键安全写入 Claude Code / Cursor / Antigravity / Codex CLI 配置文件（写入前自动生成 `.newmind.bak` 备份）
 | 倒计时 | 4 | `list_countdowns`、`create_countdown`、`update_countdown`、`delete_countdown` |
 | 番茄钟 | 3 | `get_pomodoro_settings`、`update_pomodoro_settings`、`list_pomodoro_sessions` |
 | 剪切板 | 3 | `search_clipboard`、`delete_clipboard_item`、`clear_clipboard` |

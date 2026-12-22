@@ -1,12 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
   FolderTree,
+  HardDriveDownload,
   KeyRound,
   Link2,
   Loader2,
@@ -18,28 +20,28 @@ import type { LicenseStatus } from '@/lib/license';
 const PRO_HIGHLIGHTS = [
   {
     icon: FolderTree,
-    title: '多级文件夹树与多标签页',
-    desc: '自由拖拽整理目录层级，同时打开多篇笔记沉浸写作',
+    title: 'Obsidian 风格双链笔记（L2）',
+    desc: '多级文件夹树、CodeMirror 6 实时预览、[[双向链接]] 与图谱，自动汇入 L5 个人大脑',
   },
   {
     icon: Sparkles,
-    title: 'Obsidian 风格实时预览',
-    desc: 'CodeMirror 6 内核，光标行显源码、其余行实时渲染与交互复选框',
-  },
-  {
-    icon: Link2,
-    title: '[[双向链接]] 与反向链接',
-    desc: '输入 [[ 自动补全、一键新建关联笔记、重命名自动同步内链',
+    title: '纯粹本地资料知识库（L3）',
+    desc: '支持 PDF / Office / Markdown / 网页导入与向量 + 关键词混合检索，离线可用',
   },
   {
     icon: Network,
-    title: '全局 & 局部知识关系图谱',
-    desc: '交互式力导向画布直观浏览知识脉络与隐藏联系',
+    title: 'One Brain L5 记忆与个人百科',
+    desc: '四源自动入湖、键盘流审核、30 天半衰期衰减、可撤销整理与统一个人百科',
+  },
+  {
+    icon: Link2,
+    title: '一键安全接入所有外部 AI',
+    desc: '自动备份并写入 Claude Code / Cursor / Antigravity / Codex 的 MCP 与提示词围栏',
   },
   {
     icon: CalendarDays,
-    title: '今日日记与当日待办联动',
-    desc: '一键生成当日日记并实时同步 NewMind 待办与 AI 笔记助手',
+    title: '100% 本地零云端 + 模型池自由分流',
+    desc: 'BYOK 与本机 Ollama 免费离线兼得，L0~L2 三层本地脱敏与隐私黑名单守卫安全',
   },
 ];
 
@@ -59,14 +61,44 @@ type ProLicenseGateProps = {
 
 export default function ProLicenseGate({
   existingNoteCount = 0,
-  title = '激活 NewMind Pro',
-  description = '一次买断、离线签名验证，无需登录云端账号。激活后一次性解锁笔记、本地知识库与完整 Context Lake（记忆、知识图谱与观测）。',
+  title = '开启 NewMind Pro 一体化第二大脑',
+  description = '一次买断、离线签名验证，无需账号与云端订阅。支持先免费体验 14 天全功能，到期数据永久可读可导出，绝不绑架你的知识。',
   highlights = PRO_HIGHLIGHTS,
   onActivated,
 }: ProLicenseGateProps) {
   const [licenseKey, setLicenseKey] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [startingTrial, setStartingTrial] = useState(false);
+  const [currentStatus, setCurrentStatus] = useState<LicenseStatus | null>(null);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    fetch('/api/license')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setCurrentStatus(d as LicenseStatus);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleStartTrial = async () => {
+    try {
+      setStartingTrial(true);
+      setError('');
+      const res = await fetch('/api/license', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'start_trial' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || '开启试用失败');
+      onActivated(data as LicenseStatus);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '开启试用失败');
+    } finally {
+      setStartingTrial(false);
+    }
+  };
 
   const handleActivate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,32 +127,65 @@ export default function ProLicenseGate({
     }
   };
 
+  const isExpired = currentStatus?.trialState === 'expired';
+  const canStartTrial = !currentStatus || currentStatus.trialState === 'not_started';
+
   return (
     <div className="flex h-full w-full flex-col items-center overflow-y-auto bg-[var(--surface-canvas)] p-6">
       <div className="apple-card my-auto w-full max-w-[780px] shrink-0 overflow-hidden p-7 sm:p-9">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-hairline)] pb-6">
           <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] font-semibold text-gray-700">
               <Sparkles className="h-3 w-3" />
-              NewMind Pro 专属模块
+              NewMind v3.0 Pro
             </span>
             <h1 className="mt-2.5 text-[22px] font-bold tracking-[-0.02em] text-gray-900">
-              {title}
+              {isExpired ? '14 天全功能试用已结束' : title}
             </h1>
             <p className="mt-1.5 max-w-xl text-[13px] leading-6 text-gray-500">
-              {description}
+              {isExpired
+                ? '后台自动入湖与跨层 MCP 召回已安全暂停。你的全部笔记、记忆与资料仍完整保存在本机，可随时一键导出整库快照备份；输入 NMPRO- 离线激活码即刻原地无损恢复。'
+                : description}
             </p>
           </div>
           <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-4 py-2.5 text-right">
-            <div className="text-[11px] text-gray-400">早鸟买断价</div>
+            <div className="text-[11px] text-gray-400">v3.0 早鸟买断价</div>
             <div className="mt-0.5 flex items-baseline justify-end gap-1.5">
-              <span className="text-[22px] font-bold tabular-nums text-gray-900">¥69</span>
-              <span className="text-[12px] text-gray-400 line-through">¥129</span>
+              <span className="text-[22px] font-bold tabular-nums text-gray-900">¥99</span>
+              <span className="text-[12px] text-gray-400 line-through">¥199</span>
             </div>
           </div>
         </div>
 
-        <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {/* 主动触发式 14 天全功能试用横幅（未开启时高亮呈现） */}
+        {canStartTrial && (
+          <div className="mt-5 rounded-xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-inspector)] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-gray-900">
+                <Clock className="h-3.5 w-3.5 text-gray-500" />
+                先深度自用 14 天，顺手再决定买断
+              </div>
+              <p className="text-[11.5px] text-gray-500">
+                无需注册、无需绑卡，仅在你点击右侧按钮后开始计时；到期绝不锁死数据，支持完整导出。
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={startingTrial}
+              onClick={handleStartTrial}
+              className="apple-btn-primary h-9 px-4 text-[12.5px] shrink-0"
+            >
+              {startingTrial ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              免费开启 14 天全功能试用
+            </button>
+          </div>
+        )}
+
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {highlights.map((item) => {
             const Icon = item.icon;
             return (
@@ -128,7 +193,7 @@ export default function ProLicenseGate({
                 key={item.title}
                 className="flex items-start gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-3.5"
               >
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-hairline)] text-indigo-600 dark:text-indigo-400">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-hairline)] text-gray-700">
                   <Icon className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
@@ -142,7 +207,7 @@ export default function ProLicenseGate({
 
         <form onSubmit={handleActivate} className="mt-6 space-y-3">
           <label className="block text-[12px] font-medium text-gray-700">
-            输入您的 NewMind Pro 激活码（以 <code className="rounded bg-[var(--surface-subtle)] px-1 font-mono">NMPRO-</code> 开头）
+            已有激活码？输入 <code className="rounded bg-[var(--surface-subtle)] px-1 font-mono">NMPRO-</code> 离线激活码永久解锁
           </label>
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
@@ -160,7 +225,7 @@ export default function ProLicenseGate({
             <button
               type="submit"
               disabled={submitting}
-              className="apple-btn-primary h-10 shrink-0 px-5 text-[13px]"
+              className="apple-btn-secondary h-10 shrink-0 px-5 text-[13px] font-medium"
             >
               {submitting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -179,28 +244,36 @@ export default function ProLicenseGate({
         </form>
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4 text-[12px] text-gray-500">
-          <div className="flex flex-wrap items-center gap-3">
-            <a
-              href="https://wzyp.cn/item/h45d2l"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
-            >
-              前往发卡网购买激活码（自动秒发）
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-          </div>
+          <a
+            href="https://wzyp.cn/item/h45d2l"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 font-medium text-gray-800 hover:underline"
+          >
+            前往获取永久买断激活码（自动秒发）
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
 
-          {existingNoteCount > 0 && (
+          <div className="flex items-center gap-2 flex-wrap">
             <a
-              href="/api/notes/export"
+              href="/api/backup?download=1"
               download
               className="apple-btn-secondary h-8 px-3 text-[11.5px]"
             >
-              <Download className="h-3.5 w-3.5" />
-              导出本地已有 {existingNoteCount} 篇笔记备份 (.zip)
+              <HardDriveDownload className="h-3.5 w-3.5" />
+              导出整库快照 (.zip)
             </a>
-          )}
+            {existingNoteCount > 0 && (
+              <a
+                href="/api/notes/export"
+                download
+                className="apple-btn-secondary h-8 px-3 text-[11.5px]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出 {existingNoteCount} 篇笔记
+              </a>
+            )}
+          </div>
         </div>
       </div>
     </div>
