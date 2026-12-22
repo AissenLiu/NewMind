@@ -1531,40 +1531,6 @@ export default function KnowledgeWorkspace() {
             )}
           </div>
 
-          {/* 极简单行底栏：引擎状态 + 引擎设置 */}
-          <div className="relative flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2 bg-[var(--surface-elevated)]/60 text-[11.5px]">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                className={`h-2 w-2 rounded-full shrink-0 ${
-                  engineStatus?.healthy
-                    ? 'bg-emerald-500'
-                    : startingEngine
-                    ? 'bg-amber-400 animate-pulse'
-                    : 'bg-gray-300'
-                }`}
-              />
-              <span className="truncate text-gray-500 font-medium">
-                {startingEngine
-                  ? '引擎启动中...'
-                  : engineStatus?.healthy
-                  ? engineStatus.mode === 'external'
-                    ? '外部引擎运行中'
-                    : '本地引擎运行中'
-                  : '引擎休眠'}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              <Link
-                href="/settings#kb-settings"
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800 transition-colors"
-                title="知识库引擎与模型设置"
-              >
-                <Settings className="h-3.5 w-3.5" />
-              </Link>
-            </div>
-          </div>
-
           {/* 右边缘拖拽调宽手柄 */}
           <div
             onPointerDown={kbSidebarPane.handlePointerDown}
