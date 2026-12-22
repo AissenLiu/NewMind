@@ -26,7 +26,7 @@ import {
   AGENT_SOURCE_META,
   type AgentSessionRecord,
   type AgentSourceType,
-  type BrainSpaceRecord,
+  type BrainProjectSummary,
 } from '@/lib/brain/types';
 import type { IngestSourceKey, IngestSourceSummary } from '@/lib/brain/ingest';
 import type { McpTraceLayer, McpTraceSummary } from '@/lib/mcp/audit';
@@ -109,14 +109,15 @@ type ObservePayload = {
       source_layer: IngestSourceKey;
       source_ref_id: string;
       title: string;
-      space_key: string;
+      project_key: string;
       status: string;
       memories_created: number;
       last_ingested_at_iso: string;
     }>;
     recentMemories: Array<{
       id: string;
-      space_key: string;
+      project_key: string;
+      project_name?: string;
       kind: string;
       status: string;
       origin: string;
@@ -137,7 +138,8 @@ type SessionDetail = {
   turns: Array<{ role: string; content: string }>;
   memories: Array<{
     id: string;
-    space_key: string;
+    project_key: string;
+    project_name?: string;
     kind: string;
     status: string;
     text: string;
@@ -151,7 +153,7 @@ const KIND_SHORT: Record<string, string> = {
   profile: '画像',
   rule: '规则',
   preference: '习惯',
-  procedure: '技能',
+  procedure: '流程',
   fact: '项目',
   reference: '索引',
   episode: '决策',
@@ -217,7 +219,7 @@ export default function ContextObserveView() {
 
   const [observe, setObserve] = useState<ObservePayload | null>(null);
   const [sessions, setSessions] = useState<AgentSessionRecord[]>([]);
-  const [spaces, setSpaces] = useState<BrainSpaceRecord[]>([]);
+  const [projects, setProjects] = useState<BrainProjectSummary[]>([]);
 
   // Call telemetry filters & selection
   const [clientFilter, setClientFilter] = useState<string | null>(initialClient);
@@ -243,7 +245,7 @@ export default function ContextObserveView() {
   const [extractingId, setExtractingId] = useState<string | null>(null);
   const [importDrawerOpen, setImportDrawerOpen] = useState(false);
   const [webTitle, setWebTitle] = useState('');
-  const [webSpaceKey, setWebSpaceKey] = useState('global');
+  const [webProjectKey, setWebProjectKey] = useState('global');
   const [webRawText, setWebRawText] = useState('');
   const [importingWeb, setImportingWeb] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -271,7 +273,7 @@ export default function ContextObserveView() {
         }
         if (ovRes.ok) {
           const ov = await ovRes.json();
-          setSpaces(ov.spaces || []);
+          setProjects(ov.projects || []);
         }
       } finally {
         setLoading(false);
@@ -363,7 +365,7 @@ export default function ContextObserveView() {
       if (ingestStatusFilter !== 'all' && s.status !== ingestStatusFilter) return false;
       if (ingestSearch.trim()) {
         const q = ingestSearch.trim().toLowerCase();
-        const hay = `${s.title} ${s.space_key} ${s.project_cwd} ${s.agent_type}`.toLowerCase();
+        const hay = `${s.title} ${s.project_key} ${s.project_name} ${s.project_cwd} ${s.agent_type}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -510,7 +512,7 @@ export default function ContextObserveView() {
           action: 'import_web',
           rawText: webRawText,
           title: webTitle.trim() || undefined,
-          spaceKey: webSpaceKey,
+          projectKey: webProjectKey,
         }),
       });
       const json = await res.json();
@@ -988,7 +990,7 @@ export default function ContextObserveView() {
                           : activeLog.summary.route_mode === 'auto'
                           ? '自动路由'
                           : '直连工具'}
-                        {activeLog.summary.matched_space ? ` · ${activeLog.summary.matched_space}` : ''}
+                        {activeLog.summary.matched_project ? ` · ${activeLog.summary.matched_project}` : ''}
                       </span>
                     </div>
                     {activeLog.summary.query && (
@@ -1404,9 +1406,9 @@ export default function ContextObserveView() {
                                   </span>
                                   <span>·</span>
                                   <span className="truncate max-w-[180px]">
-                                    {s.space_key === 'global'
-                                      ? 'global'
-                                      : s.space_key.replace(/^project:(?:dir:)?/, '')}
+                                    {s.project_key === 'global'
+                                      ? '通用'
+                                      : s.project_name || s.project_key.replace(/^project:(?:dir:)?/, '')}
                                   </span>
                                   <span>·</span>
                                   <span className="tabular-nums">
@@ -1460,7 +1462,7 @@ export default function ContextObserveView() {
                           {sessionDetail?.session?.title || '会话详情'}
                         </div>
                         <div className="mt-0.5 text-[11px] font-mono text-gray-400">
-                          {sessionDetail?.session?.project_cwd || sessionDetail?.session?.space_key}
+                          {sessionDetail?.session?.project_cwd || sessionDetail?.session?.project_name || sessionDetail?.session?.project_key}
                         </div>
                       </div>
                       <button
@@ -1599,9 +1601,9 @@ export default function ContextObserveView() {
                               </span>
                               <span>·</span>
                               <span className="truncate">
-                                {m.space_key === 'global'
-                                  ? '全局'
-                                  : m.space_key.replace(/^project:(?:dir:)?/, '')}
+                                {m.project_key === 'global'
+                                  ? '通用'
+                                  : m.project_name || m.project_key.replace(/^project:(?:dir:)?/, '')}
                               </span>
                               <span>·</span>
                               <span
@@ -1697,15 +1699,18 @@ export default function ContextObserveView() {
                     className="apple-input h-8 text-[12px]"
                   />
                   <select
-                    value={webSpaceKey}
-                    onChange={(e) => setWebSpaceKey(e.target.value)}
+                    value={webProjectKey}
+                    onChange={(e) => setWebProjectKey(e.target.value)}
                     className="apple-input h-8 text-[12px]"
                   >
-                    {spaces.map((sp) => (
-                      <option key={sp.space_key} value={sp.space_key}>
-                        {sp.kind === 'global' ? '全局' : sp.name}
-                      </option>
-                    ))}
+                    <option value="global">通用（无特定项目）</option>
+                    {projects
+                      .filter((p) => p.project_key !== 'global')
+                      .map((p) => (
+                        <option key={p.project_key} value={p.project_key}>
+                          {p.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <textarea

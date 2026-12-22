@@ -135,7 +135,8 @@ export async function GET(request: Request) {
       db.all<
         Array<{
           id: string;
-          space_key: string;
+          project_key: string;
+          project_name: string;
           kind: string;
           status: string;
           origin: string;
@@ -148,7 +149,7 @@ export async function GET(request: Request) {
           created_at: string;
         }>
       >(
-        `SELECT id, space_key, kind, status, origin, source_layer, source_title, text, why, source_session_id, source_excerpt, created_at
+        `SELECT id, project_key, project_name, kind, status, origin, source_layer, source_title, text, why, source_session_id, source_excerpt, created_at
          FROM brain_memories
          ORDER BY created_at DESC
          LIMIT 40`

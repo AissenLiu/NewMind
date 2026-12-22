@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { upsertFtsTask } from '@/lib/brain/fts';
 import { compareTaskGroupDateDesc } from '@/lib/taskDates';
 import { parseSubtasks, serializeSubtasks } from '@/lib/taskTypes';
 
@@ -136,6 +137,15 @@ export async function POST(req: NextRequest) {
         tag_color || null,
       ]
     );
+
+    await upsertFtsTask({
+      id,
+      text,
+      completed: isCompleted,
+      date,
+      tag_text: tag_text || null,
+      subtasks: parsedSubtasks,
+    }).catch(() => {});
 
     return NextResponse.json(
       {

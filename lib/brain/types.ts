@@ -1,3 +1,5 @@
+import type { PrivacyRulesConfig } from '@/lib/brain/privacy';
+
 export type BrainLayer = 'tasks' | 'notes' | 'kb' | 'sessions' | 'brain';
 
 export type MemorySourceLayer =
@@ -24,7 +26,7 @@ export type MemoryOrigin = 'user' | 'agent' | 'distilled' | 'imported';
 
 export type MemoryStatus = 'active' | 'candidate' | 'archived' | 'superseded';
 
-export type BrainSpaceKind = 'global' | 'project' | 'domain';
+export type MemoryPrivacyLevel = 'normal' | 'local_only';
 
 export type AgentSourceType =
   | 'claude_code'
@@ -37,7 +39,9 @@ export type AgentSourceType =
   | 'cline'
   | 'web_import';
 
-export type McpServerMode = 'brain' | 'full';
+export type WikiSynthesisMode = 'off' | 'manual' | 'nightly_digest';
+
+export type RecallEngineTier = 'weknora_rerank' | 'weknora_hybrid' | 'sqlite_fts5' | 'mixed';
 
 export const GLOBAL_DEFAULT_KINDS: ReadonlySet<MemoryKind> = new Set([
   'profile',
@@ -78,10 +82,10 @@ export const MEMORY_KIND_META: Record<
     description: '沟通风格、代码风格、工具链与输出格式偏好',
   },
   procedure: {
-    label: '技能与流程',
-    shortLabel: '技能',
+    label: '常用流程',
+    shortLabel: '流程',
     rank: 4,
-    description: '可复用的标准步骤、发布清单、排错方法或任务 Skill',
+    description: '可复用的标准步骤、发布清单或排错方法',
   },
   fact: {
     label: '客观事实',
@@ -163,25 +167,23 @@ export const AGENT_SOURCE_META: Record<
   },
 };
 
-export interface BrainSpaceRecord {
-  id: string;
-  space_key: string;
+/**
+ * 轻量自动聚合的项目筛选视图（非手动容器，完全由记忆与会话中的 project_key 自动派生）
+ */
+export interface BrainProjectSummary {
+  project_key: string;
   name: string;
-  description: string;
-  kind: BrainSpaceKind;
   root_paths: string[];
-  linked_kb_ids: string[];
-  linked_folder_ids: string[];
-  created_at: string;
-  updated_at: string;
-  memory_count?: number;
-  candidate_count?: number;
-  session_count?: number;
+  memory_count: number;
+  candidate_count: number;
+  session_count: number;
 }
 
 export interface BrainMemoryRecord {
   id: string;
-  space_key: string;
+  project_key: string;
+  project_name: string;
+  project_root: string;
   kind: MemoryKind;
   scope: MemoryScope;
   agent_id: string | null;
@@ -190,6 +192,8 @@ export interface BrainMemoryRecord {
   tags: string[];
   origin: MemoryOrigin;
   status: MemoryStatus;
+  privacy_level: MemoryPrivacyLevel;
+  content_hash: string;
   is_pinned: boolean;
   is_user_edited: boolean;
   source_layer: MemorySourceLayer;
@@ -213,8 +217,10 @@ export interface AgentSessionRecord {
   external_id: string;
   file_path: string;
   project_cwd: string;
-  space_key: string;
+  project_key: string;
+  project_name: string;
   title: string;
+  summary_text: string;
   message_count: number;
   cursor_offset: number;
   cursor_hash: string;
@@ -248,7 +254,12 @@ export interface BrainSettingsRecord {
   digest_include_why: boolean;
   digest_targets: DigestTargetConfig[];
   digest_last_published_at: string | null;
-  mcp_mode: McpServerMode;
+  privacy_redact_enabled: boolean;
+  privacy_rules: PrivacyRulesConfig;
+  wiki_synthesis_mode: WikiSynthesisMode;
+  weknora_idle_minutes: number;
+  daily_llm_token_budget: number;
+  daily_embed_char_budget: number;
   updated_at: string;
 }
 
@@ -261,6 +272,20 @@ export interface BrainPromotionSuggestion {
   preview_text: string;
 }
 
+export interface RecallCitation {
+  cite_key: string;
+  source_layer: BrainLayer;
+  origin_layer?: MemorySourceLayer;
+  origin_ref_id?: string | null;
+  origin_title?: string;
+  kb_id?: string;
+  kb_name?: string;
+  chunk_index?: number;
+  wiki_slug?: string;
+  engine: 'weknora_rerank' | 'weknora_hybrid' | 'sqlite_fts5' | 'hot_sqlite';
+  related_items?: Array<{ layer: BrainLayer; id: string; title: string }>;
+}
+
 export interface RecallResultItem {
   layer: BrainLayer;
   layer_label: string;
@@ -269,8 +294,10 @@ export interface RecallResultItem {
   snippet: string;
   score: number;
   authority: number;
-  space_key?: string;
+  project_key?: string;
+  project_name?: string;
   kind?: string;
+  citation?: RecallCitation;
   meta?: Record<string, unknown>;
   updated_at?: string;
 }
@@ -278,8 +305,11 @@ export interface RecallResultItem {
 export interface RecallContextResponse {
   query: string;
   routed_mode: 'auto' | 'explicit';
+  intent_hint?: string;
+  engine_tier: RecallEngineTier;
+  degraded_reason?: string;
   searched_layers: BrainLayer[];
-  matched_space: { space_key: string; name: string } | null;
+  matched_project: { project_key: string; name: string } | null;
   pro_active: boolean;
   upgrade_hint?: string;
   total: number;

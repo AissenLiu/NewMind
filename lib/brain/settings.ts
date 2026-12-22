@@ -2,11 +2,16 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getDb } from '@/lib/db';
+import {
+  DEFAULT_PRIVACY_RULES,
+  normalizePrivacyRules,
+  type PrivacyRulesConfig,
+} from '@/lib/brain/privacy';
 import type {
   AgentSourceType,
   BrainSettingsRecord,
   DigestTargetConfig,
-  McpServerMode,
+  WikiSynthesisMode,
 } from '@/lib/brain/types';
 
 export const DIGEST_START_MARKER = '<!-- NEWMIND:BRAIN:START -->';
@@ -66,6 +71,11 @@ async function inspectDigestTarget(target: DigestTargetConfig): Promise<DigestTa
   }
 }
 
+function normalizeWikiMode(raw: unknown): WikiSynthesisMode {
+  if (raw === 'off' || raw === 'nightly_digest') return raw;
+  return 'manual';
+}
+
 export async function getBrainSettings(): Promise<BrainSettingsRecord> {
   const db = await getDb();
   await db.run(`INSERT OR IGNORE INTO brain_settings (id) VALUES (1)`);
@@ -88,15 +98,15 @@ export async function getBrainSettings(): Promise<BrainSettingsRecord> {
     }
   } catch {}
 
-  const defaults = buildDefaultDigestTargets();
+  let privacyRules: PrivacyRulesConfig = { ...DEFAULT_PRIVACY_RULES };
+  try {
+    const parsed = JSON.parse(String(row?.privacy_rules_json || '{}'));
+    privacyRules = normalizePrivacyRules(parsed);
+  } catch {}
+
   const mergedTargets: DigestTargetConfig[] =
-    storedTargets.length > 0
-      ? storedTargets
-      : defaults;
-
+    storedTargets.length > 0 ? storedTargets : buildDefaultDigestTargets();
   const inspectedTargets = await Promise.all(mergedTargets.map(inspectDigestTarget));
-
-  const mcpMode: McpServerMode = row?.mcp_mode === 'full' ? 'full' : 'brain';
 
   return {
     enabled_agents: enabledAgents,
@@ -114,7 +124,13 @@ export async function getBrainSettings(): Promise<BrainSettingsRecord> {
     digest_include_why: row?.digest_include_why !== 0 && row?.digest_include_why !== false,
     digest_targets: inspectedTargets,
     digest_last_published_at: (row?.digest_last_published_at as string | null) ?? null,
-    mcp_mode: mcpMode,
+    privacy_redact_enabled:
+      row?.privacy_redact_enabled !== 0 && row?.privacy_redact_enabled !== false,
+    privacy_rules: privacyRules,
+    wiki_synthesis_mode: normalizeWikiMode(row?.wiki_synthesis_mode),
+    weknora_idle_minutes: Math.max(0, Math.min(240, Number(row?.weknora_idle_minutes ?? 30))),
+    daily_llm_token_budget: Math.max(0, Number(row?.daily_llm_token_budget ?? 200000)),
+    daily_embed_char_budget: Math.max(0, Number(row?.daily_embed_char_budget ?? 500000)),
     updated_at: String(row?.updated_at || new Date().toISOString()),
   };
 }
@@ -131,7 +147,12 @@ export async function updateBrainSettings(
     digest_budget_chars: number;
     digest_include_why: boolean;
     digest_targets: DigestTargetConfig[];
-    mcp_mode: McpServerMode;
+    privacy_redact_enabled: boolean;
+    privacy_rules: Partial<PrivacyRulesConfig>;
+    wiki_synthesis_mode: WikiSynthesisMode;
+    weknora_idle_minutes: number;
+    daily_llm_token_budget: number;
+    daily_embed_char_budget: number;
   }>
 ): Promise<BrainSettingsRecord> {
   const current = await getBrainSettings();
@@ -156,6 +177,10 @@ export async function updateBrainSettings(
         enabled: Boolean(t.enabled),
       }));
 
+  const nextPrivacyRules = patch.privacy_rules
+    ? normalizePrivacyRules({ ...current.privacy_rules, ...patch.privacy_rules })
+    : current.privacy_rules;
+
   await db.run(
     `UPDATE brain_settings
      SET enabled_agents_json = ?,
@@ -168,7 +193,12 @@ export async function updateBrainSettings(
          digest_budget_chars = ?,
          digest_include_why = ?,
          digest_targets_json = ?,
-         mcp_mode = ?,
+         privacy_redact_enabled = ?,
+         privacy_rules_json = ?,
+         wiki_synthesis_mode = ?,
+         weknora_idle_minutes = ?,
+         daily_llm_token_budget = ?,
+         daily_embed_char_budget = ?,
          updated_at = ?
      WHERE id = 1`,
     [
@@ -184,7 +214,12 @@ export async function updateBrainSettings(
       Math.min(12000, Math.max(1500, patch.digest_budget_chars ?? current.digest_budget_chars)),
       (patch.digest_include_why ?? current.digest_include_why) ? 1 : 0,
       JSON.stringify(nextTargets),
-      patch.mcp_mode === 'full' ? 'full' : patch.mcp_mode === 'brain' ? 'brain' : current.mcp_mode,
+      (patch.privacy_redact_enabled ?? current.privacy_redact_enabled) ? 1 : 0,
+      JSON.stringify(nextPrivacyRules),
+      normalizeWikiMode(patch.wiki_synthesis_mode ?? current.wiki_synthesis_mode),
+      Math.max(0, Math.min(240, patch.weknora_idle_minutes ?? current.weknora_idle_minutes)),
+      Math.max(0, patch.daily_llm_token_budget ?? current.daily_llm_token_budget),
+      Math.max(0, patch.daily_embed_char_budget ?? current.daily_embed_char_budget),
       now,
     ]
   );

@@ -31,9 +31,8 @@ const NODE_STYLE: Record<
   ContextGraphNodeType,
   { label: string; color: string; dotClass: string }
 > = {
-  space: { label: '空间', color: '#111827', dotClass: 'bg-gray-900 dark:bg-white' },
+  project: { label: '项目', color: '#111827', dotClass: 'bg-gray-900 dark:bg-white' },
   memory: { label: '记忆', color: '#6366f1', dotClass: 'bg-indigo-500' },
-  skill: { label: '技能', color: '#10b981', dotClass: 'bg-emerald-500' },
   note: { label: '笔记', color: '#3b82f6', dotClass: 'bg-blue-500' },
   kb: { label: '知识库', color: '#f59e0b', dotClass: 'bg-amber-500' },
   wiki: { label: 'Wiki', color: '#8b5cf6', dotClass: 'bg-violet-500' },
@@ -41,7 +40,7 @@ const NODE_STYLE: Record<
 };
 
 const RELATION_LABEL: Record<ContextGraphEdge['relation'], string> = {
-  belongs_to: '归属空间',
+  belongs_to: '所属项目',
   distilled_from: '提炼溯源',
   wikilink: '词条关联',
   shared_tag: '主题共现',
@@ -113,14 +112,14 @@ export default function ContextGraphCanvas({ graph, loading, onRefresh }: Props)
     const count = filteredGraph.nodes.length;
     const simNodes: SimNode[] = filteredGraph.nodes.map((n, idx) => {
       const angle = (idx / Math.max(1, count)) * Math.PI * 2;
-      const ring = n.type === 'space' ? 50 : 120 + (idx % 4) * 55;
+      const ring = n.type === 'project' ? 50 : 120 + (idx % 4) * 55;
       return {
         ...n,
         x: Math.cos(angle) * ring + (Math.random() - 0.5) * 24,
         y: Math.sin(angle) * ring + (Math.random() - 0.5) * 24,
         vx: 0,
         vy: 0,
-        radius: n.type === 'space' ? 14 : Math.max(5.5, Math.min(10.5, 4.5 + n.weight * 1.1)),
+        radius: n.type === 'project' ? 14 : Math.max(5.5, Math.min(10.5, 4.5 + n.weight * 1.1)),
       };
     });
 
@@ -289,7 +288,7 @@ export default function ContextGraphCanvas({ graph, loading, onRefresh }: Props)
         const isHi = !focusId || activeSet.has(n.id);
         const isFocused = focusId === n.id;
         const baseColor =
-          n.type === 'space'
+          n.type === 'project'
             ? isDark
               ? '#f3f4f6'
               : '#111827'
@@ -297,8 +296,8 @@ export default function ContextGraphCanvas({ graph, loading, onRefresh }: Props)
 
         ctx.globalAlpha = isHi ? 1 : 0.16;
 
-        // Subtle glow ring on focused or space nodes
-        if (isFocused || n.type === 'space') {
+        // Subtle glow ring on focused or project nodes
+        if (isFocused || n.type === 'project') {
           ctx.beginPath();
           ctx.arc(n.x, n.y, n.radius + (isFocused ? 5 : 3), 0, Math.PI * 2);
           ctx.fillStyle = isFocused
@@ -314,17 +313,17 @@ export default function ContextGraphCanvas({ graph, loading, onRefresh }: Props)
         ctx.fillStyle = baseColor;
         ctx.fill();
 
-        // Labels for spaces, focused/neighbor nodes, or when zoomed in
+        // Labels for projects, focused/neighbor nodes, or when zoomed in
         const showLabel =
-          n.type === 'space' ||
+          n.type === 'project' ||
           isFocused ||
           (focusId && activeSet.has(n.id)) ||
           k > 1.12 ||
           nodes.length <= 28;
         if (showLabel) {
-          ctx.font = `${n.type === 'space' || isFocused ? '600' : '500'} ${Math.max(
+          ctx.font = `${n.type === 'project' || isFocused ? '600' : '500'} ${Math.max(
             9.5,
-            (n.type === 'space' ? 11.5 : 10.5) / Math.min(1.4, k)
+            (n.type === 'project' ? 11.5 : 10.5) / Math.min(1.4, k)
           )}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
           ctx.textAlign = 'center';
           ctx.fillStyle = isDark ? 'rgba(243,244,246,0.92)' : 'rgba(17,24,39,0.88)';

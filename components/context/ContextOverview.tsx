@@ -40,13 +40,12 @@ type McpTraceLog = {
 };
 
 type OverviewPayload = {
-  mcpMode: 'brain' | 'full';
   counts: {
     activeMemories: number;
     candidateMemories: number;
     sessionsTotal: number;
     todayMcpCalls: number;
-    spacesCount: number;
+    projectsCount: number;
     activeTasks: number;
     notesTotal: number;
     kbTotal: number;
@@ -297,9 +296,8 @@ export default function ContextOverview() {
         lake={{
           activeMemories: data.counts.activeMemories,
           candidateMemories: data.counts.candidateMemories,
-          spacesCount: data.counts.spacesCount,
+          projectsCount: data.counts.projectsCount,
           todayMcpCalls: data.counts.todayMcpCalls,
-          mcpMode: data.mcpMode,
           digestSyncedCount: data.settings.digest_synced_count,
           hasLiveTraffic,
         }}

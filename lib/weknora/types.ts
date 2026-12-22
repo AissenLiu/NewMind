@@ -1,7 +1,13 @@
 export type KbEngineMode = 'embedded' | 'external';
 export type KbModelSource = 'remote' | 'local';
 export type KbMcpAccess = 'private' | 'readonly' | 'readwrite';
-export type KbDocumentOrigin = 'ui' | 'mcp' | 'note_sync';
+export type KbDocumentOrigin = 'ui' | 'mcp';
+export type KbRole =
+  | 'user'
+  | 'system_memories'
+  | 'system_notes'
+  | 'system_sessions'
+  | 'system_wiki';
 export type KbCloudParserProvider = 'none' | 'mineru_cloud' | 'weknora_cloud';
 
 export type KbSettings = {
@@ -25,8 +31,10 @@ export type KbSettings = {
   cloudParserProvider: KbCloudParserProvider;
   cloudParserApiKey: string;
   ollamaBaseUrl: string;
-  notesKbId: string;
-  notesAutoSync: boolean;
+  sysMemoriesKbId: string;
+  sysNotesKbId: string;
+  sysSessionsKbId: string;
+  sysWikiKbId: string;
   weknoraEmbeddingModelId: string;
   weknoraChatModelId: string;
   weknoraRerankModelId: string;
@@ -67,7 +75,8 @@ export type WeKnoraKnowledgeBase = {
 
 export type EnrichedKnowledgeBase = WeKnoraKnowledgeBase & {
   mcp_access: KbMcpAccess;
-  is_notes_kb: boolean;
+  kb_role: KbRole;
+  is_hidden_in_ui: boolean;
 };
 
 export type WeKnoraKnowledge = {

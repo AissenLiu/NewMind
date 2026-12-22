@@ -37,8 +37,8 @@ const KB_PRO_HIGHLIGHTS: ProHighlightItem[] = [
   },
   {
     icon: RefreshCw,
-    title: '专属「我的笔记」增量自动同步',
-    desc: '基于内容哈希按需增量同步笔记，省向量 Token，支持检索问答结果一键转待办/存笔记',
+    title: '直入 L5 Context Lake 统一召回',
+    desc: '外部文档与双链笔记、多端 AI 会话各自独立入湖，统一供外部 Agent 精准检索与百科编织',
   },
   {
     icon: FileSearch,
@@ -80,7 +80,7 @@ export default function KnowledgePageClient() {
     return (
       <ProLicenseGate
         title="激活本地知识库与 MCP 知识中枢"
-        description="专为本地优先打造的 AI 知识库工作台。一次买断离线激活，同步解锁笔记与知识库全套能力。"
+        description="专为本地优先打造的 AI 资料知识库。一次买断离线激活，同步解锁双链笔记、本地资料库与完整 Context Lake。"
         highlights={KB_PRO_HIGHLIGHTS}
         onActivated={(next) => setLicense(next)}
       />

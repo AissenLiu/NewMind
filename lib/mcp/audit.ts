@@ -14,7 +14,7 @@ export interface McpTraceSummary {
   action_label: string;
   query?: string;
   route_mode?: 'auto' | 'explicit';
-  matched_space?: string;
+  matched_project?: string;
   layers_searched?: McpTraceLayer[];
   layers_hit: McpTraceLayer[];
   layer_counts?: Partial<Record<McpTraceLayer, number>>;
@@ -125,7 +125,7 @@ export function extractToolTraceSummary(
       .map(toLayer)
       .filter((x): x is McpTraceLayer => Boolean(x));
 
-    const matchedSpaceObj = asRecord(payload?.matched_space);
+    const matchedProjectObj = asRecord(payload?.matched_project);
     const routeMode =
       payload?.routed_mode === 'explicit' || Array.isArray(argObj.layers)
         ? 'explicit'
@@ -135,7 +135,7 @@ export function extractToolTraceSummary(
       action_label: routeMode === 'explicit' ? '定向检索上下文' : '自动路由检索',
       query: str(argObj.query) ?? str(payload?.query),
       route_mode: routeMode,
-      matched_space: str(matchedSpaceObj?.name, 60) ?? str(argObj.project, 60),
+      matched_project: str(matchedProjectObj?.name, 60) ?? str(argObj.project, 60),
       layers_searched: layersSearched,
       layers_hit: Object.keys(layerCounts) as McpTraceLayer[],
       layer_counts: layerCounts,
@@ -189,23 +189,23 @@ export function extractToolTraceSummary(
     };
   }
 
-  // 4. brain_context（读取空间概览）
+  // 4. brain_context（读取 One Brain 概览与活跃项目）
   if (toolName === 'brain_context') {
-    const spaces = Array.isArray(payload?.spaces) ? payload.spaces : [];
-    const hitItems: McpTraceHit[] = spaces.slice(0, 5).map((s) => {
-      const rec = asRecord(s);
+    const projects = Array.isArray(payload?.projects) ? payload.projects : [];
+    const hitItems: McpTraceHit[] = projects.slice(0, 5).map((p) => {
+      const rec = asRecord(p);
       return {
         layer: 'brain',
-        id: str(rec?.space_key, 80) ?? '',
-        title: str(rec?.name, 60) ?? '空间',
+        id: str(rec?.project_key, 80) ?? '',
+        title: str(rec?.name, 60) ?? '项目',
       };
     });
     return {
-      action_label: '读取上下文空间',
+      action_label: '读取大脑项目概览',
       layers_searched: ['brain'],
-      layers_hit: spaces.length > 0 ? ['brain'] : [],
-      layer_counts: spaces.length > 0 ? { brain: spaces.length } : {},
-      hit_count: spaces.length,
+      layers_hit: projects.length > 0 ? ['brain'] : [],
+      layer_counts: projects.length > 0 ? { brain: projects.length } : {},
+      hit_count: projects.length,
       items: hitItems,
     };
   }

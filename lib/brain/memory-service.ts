@@ -1,19 +1,22 @@
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
 import { createNote, ensureFolderPath } from '@/lib/services/notes';
+import { deleteFtsMemory, searchFtsLayer, upsertFtsMemory } from '@/lib/brain/fts';
+import { containsHardSecret, redactHardSecrets } from '@/lib/brain/privacy';
+import { deriveProjectDisplayName } from '@/lib/brain/sessions/project';
 import {
   GLOBAL_DEFAULT_KINDS,
   HIGH_AUTHORITY_KINDS,
   MEMORY_KIND_META,
   type BrainMemoryRecord,
+  type BrainProjectSummary,
   type BrainPromotionSuggestion,
-  type BrainSpaceKind,
-  type BrainSpaceRecord,
   type MemoryKind,
   type MemoryOrigin,
+  type MemoryPrivacyLevel,
   type MemoryScope,
   type MemorySourceLayer,
   type MemoryStatus,
@@ -22,7 +25,6 @@ import {
   computeMemoryStrength,
   isMemoryAlike,
   normalizeMemoryText,
-  scoreTextMatch,
   todayDateKey,
 } from '@/lib/brain/strength';
 
@@ -47,6 +49,27 @@ function safeParseArray<T = string>(raw: unknown): T[] {
   }
 }
 
+function normalizeProjectKey(raw?: string | null): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned || cleaned === 'global' || cleaned === 'all') return '';
+  return cleaned.replace(/^project:/i, '');
+}
+
+function computeContentHash(parts: {
+  projectKey: string;
+  kind: string;
+  text: string;
+  why: string;
+  tags: string[];
+}): string {
+  return createHash('sha256')
+    .update(
+      `${parts.projectKey}|${parts.kind}|${parts.text}|${parts.why}|${parts.tags.join(',')}`
+    )
+    .digest('hex')
+    .slice(0, 24);
+}
+
 function hydrateMemoryRow(row: Record<string, unknown>): BrainMemoryRecord {
   const reinforcedDays = safeParseArray<string>(row.reinforced_days_json);
   const updatedAt = String(row.updated_at || row.created_at || new Date().toISOString());
@@ -63,21 +86,41 @@ function hydrateMemoryRow(row: Record<string, unknown>): BrainMemoryRecord {
       ? 'imported'
       : 'manual';
 
+  const projectKey = normalizeProjectKey(
+    typeof row.project_key === 'string' ? row.project_key : ''
+  );
+  const projectName = deriveProjectDisplayName(
+    projectKey,
+    typeof row.project_name === 'string' ? row.project_name : ''
+  );
+
   return {
     id: String(row.id),
-    space_key: String(row.space_key || 'global'),
+    project_key: projectKey,
+    project_name: projectKey ? projectName : '',
+    project_root: String(row.project_root || ''),
     kind: (VALID_KINDS.has(row.kind as MemoryKind) ? row.kind : 'fact') as MemoryKind,
-    scope: (row.scope === 'global' || row.scope === 'agent' ? row.scope : 'project') as MemoryScope,
+    scope: (row.scope === 'agent'
+      ? 'agent'
+      : projectKey
+      ? 'project'
+      : 'global') as MemoryScope,
     agent_id: row.agent_id ? String(row.agent_id) : null,
     text: String(row.text || ''),
     why: String(row.why || ''),
     tags: safeParseArray<string>(row.tags_json),
     origin: (row.origin || 'user') as MemoryOrigin,
     status: (row.status || 'active') as MemoryStatus,
+    privacy_level: (row.privacy_level === 'local_only' ? 'local_only' : 'normal') as MemoryPrivacyLevel,
+    content_hash: String(row.content_hash || ''),
     is_pinned: Boolean(row.is_pinned),
     is_user_edited: Boolean(row.is_user_edited),
     source_layer: inferredSourceLayer,
-    source_ref_id: row.source_ref_id ? String(row.source_ref_id) : row.source_session_id ? String(row.source_session_id) : null,
+    source_ref_id: row.source_ref_id
+      ? String(row.source_ref_id)
+      : row.source_session_id
+      ? String(row.source_session_id)
+      : null,
     source_title: String(row.source_title || ''),
     source_session_id: row.source_session_id ? String(row.source_session_id) : null,
     source_excerpt: String(row.source_excerpt || ''),
@@ -92,161 +135,198 @@ function hydrateMemoryRow(row: Record<string, unknown>): BrainMemoryRecord {
   };
 }
 
-export function isFixedMemory(mem: Pick<BrainMemoryRecord, 'is_pinned' | 'is_user_edited' | 'origin'>): boolean {
+export function isFixedMemory(
+  mem: Pick<BrainMemoryRecord, 'is_pinned' | 'is_user_edited' | 'origin'>
+): boolean {
   return mem.is_pinned || mem.is_user_edited || mem.origin === 'user';
 }
 
-/** ===================== Spaces (全局自我 + 项目/领域空间) ===================== */
+/**
+ * 自动从记忆与会话聚合轻量项目清单（One Brain 模型：无需手动建空间，零管理负担）。
+ */
+export async function listBrainProjects(): Promise<BrainProjectSummary[]> {
+  const db = await getDb();
+  const [memRows, sessRows] = await Promise.all([
+    db.all<
+      Array<{
+        project_key: string;
+        project_name: string;
+        project_root: string;
+        active_count: number;
+        candidate_count: number;
+      }>
+    >(
+      `SELECT project_key,
+              MAX(project_name) AS project_name,
+              MAX(project_root) AS project_root,
+              SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
+              SUM(CASE WHEN status = 'candidate' THEN 1 ELSE 0 END) AS candidate_count
+       FROM brain_memories
+       WHERE project_key <> '' AND status IN ('active', 'candidate')
+       GROUP BY project_key`
+    ),
+    db.all<
+      Array<{
+        project_key: string;
+        project_name: string;
+        project_cwd: string;
+        session_count: number;
+      }>
+    >(
+      `SELECT project_key,
+              MAX(project_name) AS project_name,
+              MAX(project_cwd) AS project_cwd,
+              COUNT(*) AS session_count
+       FROM agent_sessions
+       WHERE project_key <> ''
+       GROUP BY project_key`
+    ),
+  ]);
 
-export async function listBrainSpaces(): Promise<BrainSpaceRecord[]> {
+  const map = new Map<string, BrainProjectSummary>();
+
+  for (const r of memRows) {
+    const key = normalizeProjectKey(r.project_key);
+    if (!key) continue;
+    map.set(key, {
+      project_key: key,
+      name: deriveProjectDisplayName(key, r.project_name),
+      root_paths: r.project_root ? [r.project_root] : [],
+      memory_count: Number(r.active_count || 0),
+      candidate_count: Number(r.candidate_count || 0),
+      session_count: 0,
+    });
+  }
+
+  for (const r of sessRows) {
+    const key = normalizeProjectKey(r.project_key);
+    if (!key) continue;
+    const existing = map.get(key);
+    if (existing) {
+      existing.session_count = Number(r.session_count || 0);
+      if (r.project_cwd && !existing.root_paths.includes(r.project_cwd)) {
+        existing.root_paths.push(r.project_cwd);
+      }
+      if (!existing.name && r.project_name) {
+        existing.name = deriveProjectDisplayName(key, r.project_name);
+      }
+    } else {
+      map.set(key, {
+        project_key: key,
+        name: deriveProjectDisplayName(key, r.project_name),
+        root_paths: r.project_cwd ? [r.project_cwd] : [],
+        memory_count: 0,
+        candidate_count: 0,
+        session_count: Number(r.session_count || 0),
+      });
+    }
+  }
+
+  return Array.from(map.values()).sort(
+    (a, b) =>
+      b.memory_count + b.candidate_count - (a.memory_count + a.candidate_count) ||
+      b.session_count - a.session_count ||
+      a.name.localeCompare(b.name)
+  );
+}
+
+/** 一键归档某个已完结旧项目的全部记忆 */
+export async function archiveProjectMemories(projectKey: string): Promise<number> {
+  const key = normalizeProjectKey(projectKey);
+  if (!key) return 0;
   const db = await getDb();
   const rows = (await db.all(
-    `SELECT s.*,
-      (SELECT COUNT(*) FROM brain_memories m WHERE m.space_key = s.space_key AND m.status = 'active') AS memory_count,
-      (SELECT COUNT(*) FROM brain_memories m WHERE m.space_key = s.space_key AND m.status = 'candidate') AS candidate_count,
-      (SELECT COUNT(*) FROM agent_sessions a WHERE a.space_key = s.space_key) AS session_count
-     FROM brain_spaces s
-     ORDER BY CASE WHEN s.kind = 'global' THEN 0 ELSE 1 END, s.updated_at DESC`
-  )) as Array<Record<string, unknown>>;
-
-  return rows.map((r) => ({
-    id: String(r.id),
-    space_key: String(r.space_key),
-    name: String(r.name),
-    description: String(r.description || ''),
-    kind: (r.kind || 'project') as BrainSpaceKind,
-    root_paths: safeParseArray<string>(r.root_paths_json),
-    linked_kb_ids: safeParseArray<string>(r.linked_kb_ids_json),
-    linked_folder_ids: safeParseArray<string>(r.linked_folder_ids_json),
-    created_at: String(r.created_at || ''),
-    updated_at: String(r.updated_at || ''),
-    memory_count: Number(r.memory_count || 0),
-    candidate_count: Number(r.candidate_count || 0),
-    session_count: Number(r.session_count || 0),
-  }));
-}
-
-export async function createBrainSpace(input: {
-  name: string;
-  description?: string;
-  kind?: 'project' | 'domain';
-  spaceKey?: string;
-  rootPaths?: string[];
-  linkedKbIds?: string[];
-  linkedFolderIds?: string[];
-}): Promise<BrainSpaceRecord> {
-  const name = input.name.trim();
-  if (!name) throw new Error('空间名称不能为空');
-
-  const db = await getDb();
-  const kind: BrainSpaceKind = input.kind === 'domain' ? 'domain' : 'project';
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
-    .replace(/^-|-$/g, '') || randomUUID().slice(0, 8);
-  const spaceKey = (input.spaceKey || `${kind}:${slug}`).trim();
-  const id = randomUUID();
-  const now = new Date().toISOString();
-
-  await db.run(
-    `INSERT INTO brain_spaces
-     (id, space_key, name, description, kind, root_paths_json, linked_kb_ids_json, linked_folder_ids_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      id,
-      spaceKey,
-      name,
-      (input.description || '').trim(),
-      kind,
-      JSON.stringify(input.rootPaths ?? []),
-      JSON.stringify(input.linkedKbIds ?? []),
-      JSON.stringify(input.linkedFolderIds ?? []),
-      now,
-      now,
-    ]
-  );
-
-  const all = await listBrainSpaces();
-  return all.find((s) => s.id === id)!;
-}
-
-export async function updateBrainSpace(
-  id: string,
-  patch: Partial<{
-    name: string;
-    description: string;
-    root_paths: string[];
-    linked_kb_ids: string[];
-    linked_folder_ids: string[];
-  }>
-): Promise<BrainSpaceRecord | null> {
-  const db = await getDb();
-  const existing = (await db.get(`SELECT * FROM brain_spaces WHERE id = ?`, [id])) as
-    | Record<string, unknown>
-    | undefined;
-  if (!existing) return null;
+    `SELECT id FROM brain_memories WHERE project_key = ? AND status IN ('active', 'candidate')`,
+    [key]
+  )) as Array<{ id: string }>;
 
   const now = new Date().toISOString();
   await db.run(
-    `UPDATE brain_spaces
-     SET name = ?, description = ?, root_paths_json = ?, linked_kb_ids_json = ?, linked_folder_ids_json = ?, updated_at = ?
-     WHERE id = ?`,
-    [
-      patch.name?.trim() || String(existing.name),
-      patch.description !== undefined ? patch.description.trim() : String(existing.description || ''),
-      patch.root_paths !== undefined
-        ? JSON.stringify(patch.root_paths)
-        : String(existing.root_paths_json || '[]'),
-      patch.linked_kb_ids !== undefined
-        ? JSON.stringify(patch.linked_kb_ids)
-        : String(existing.linked_kb_ids_json || '[]'),
-      patch.linked_folder_ids !== undefined
-        ? JSON.stringify(patch.linked_folder_ids)
-        : String(existing.linked_folder_ids_json || '[]'),
-      now,
-      id,
-    ]
+    `UPDATE brain_memories SET status = 'archived', updated_at = ?
+     WHERE project_key = ? AND status IN ('active', 'candidate')`,
+    [now, key]
   );
 
-  const all = await listBrainSpaces();
-  return all.find((s) => s.id === id) ?? null;
+  for (const r of rows) {
+    await deleteFtsMemory(r.id).catch(() => {});
+  }
+
+  return rows.length;
 }
 
-export async function deleteBrainSpace(id: string): Promise<boolean> {
+/** ===================== Memories (One Brain 分级治理、FTS5 全量检索与强化衰减) ===================== */
+
+export async function listBrainMemories(
+  options: {
+    projectKey?: string;
+    kind?: MemoryKind | 'all';
+    status?: MemoryStatus | 'all';
+    tag?: string;
+    query?: string;
+    limit?: number;
+  } = {}
+): Promise<BrainMemoryRecord[]> {
   const db = await getDb();
-  const existing = (await db.get(`SELECT space_key, kind FROM brain_spaces WHERE id = ?`, [id])) as
-    | { space_key: string; kind: string }
-    | undefined;
-  if (!existing || existing.kind === 'global') return false;
+  const limit = Math.min(500, Math.max(1, options.limit ?? 200));
 
-  // Move orphaned memories back to global so deleting a space never loses user knowledge
-  await db.run(
-    `UPDATE brain_memories SET space_key = 'global', scope = 'global' WHERE space_key = ?`,
-    [existing.space_key]
-  );
-  await db.run(`UPDATE agent_sessions SET space_key = 'global' WHERE space_key = ?`, [
-    existing.space_key,
-  ]);
-  await db.run(`DELETE FROM brain_spaces WHERE id = ?`, [id]);
-  return true;
-}
+  // 有搜索词且查询 active 时，优先走原生双语 FTS5 倒排索引（彻底告别截断）
+  if (
+    options.query &&
+    options.query.trim() &&
+    (!options.status || options.status === 'active')
+  ) {
+    const ftsHits = await searchFtsLayer('brain', options.query.trim(), {
+      limit: Math.min(100, limit * 2),
+      projectKey:
+        options.projectKey && options.projectKey !== 'all' && options.projectKey !== 'global'
+          ? normalizeProjectKey(options.projectKey)
+          : undefined,
+    });
 
-/** ===================== Memories (分级治理、强化衰减、跨层晋升) ===================== */
+    if (ftsHits.length > 0) {
+      const ids = ftsHits.map((h) => h.entity_id);
+      const placeholders = ids.map(() => '?').join(', ');
+      const rows = (await db.all(
+        `SELECT * FROM brain_memories WHERE id IN (${placeholders})`,
+        ids
+      )) as Array<Record<string, unknown>>;
 
-export async function listBrainMemories(options: {
-  spaceKey?: string;
-  kind?: MemoryKind | 'all';
-  status?: MemoryStatus | 'all';
-  query?: string;
-  limit?: number;
-} = {}): Promise<BrainMemoryRecord[]> {
-  const db = await getDb();
+      const scoreMap = new Map(ftsHits.map((h) => [h.entity_id, h.score]));
+      let hydrated = rows
+        .map(hydrateMemoryRow)
+        .filter((m) => m.status === 'active');
+
+      if (options.projectKey === 'global') {
+        hydrated = hydrated.filter((m) => m.project_key === '');
+      } else if (options.projectKey && options.projectKey !== 'all') {
+        const key = normalizeProjectKey(options.projectKey);
+        hydrated = hydrated.filter((m) => m.project_key === key);
+      }
+      if (options.kind && options.kind !== 'all') {
+        hydrated = hydrated.filter((m) => m.kind === options.kind);
+      }
+      if (options.tag && options.tag.trim()) {
+        const tLower = options.tag.trim().toLowerCase();
+        hydrated = hydrated.filter((m) => m.tags.some((t) => t.toLowerCase() === tLower));
+      }
+
+      hydrated.sort((a, b) => {
+        const sA = (scoreMap.get(a.id) ?? 0.2) * (a.is_pinned ? 1.25 : 1);
+        const sB = (scoreMap.get(b.id) ?? 0.2) * (b.is_pinned ? 1.25 : 1);
+        return sB - sA;
+      });
+      return hydrated.slice(0, limit);
+    }
+  }
+
   const where: string[] = [];
   const params: unknown[] = [];
 
-  if (options.spaceKey && options.spaceKey !== 'all') {
-    where.push('space_key = ?');
-    params.push(options.spaceKey);
+  if (options.projectKey === 'global') {
+    where.push(`project_key = ''`);
+  } else if (options.projectKey && options.projectKey !== 'all') {
+    where.push('project_key = ?');
+    params.push(normalizeProjectKey(options.projectKey));
   }
   if (options.kind && options.kind !== 'all') {
     where.push('kind = ?');
@@ -258,8 +338,12 @@ export async function listBrainMemories(options: {
   } else if (!options.status) {
     where.push(`status IN ('active', 'candidate')`);
   }
+  if (options.query && options.query.trim()) {
+    const like = `%${options.query.trim()}%`;
+    where.push(`(text LIKE ? OR why LIKE ? OR tags_json LIKE ? OR project_name LIKE ?)`);
+    params.push(like, like, like, like);
+  }
 
-  const limit = Math.min(500, Math.max(1, options.limit ?? 200));
   const rows = (await db.all(
     `SELECT * FROM brain_memories
      ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
@@ -269,20 +353,10 @@ export async function listBrainMemories(options: {
   )) as Array<Record<string, unknown>>;
 
   let items = rows.map(hydrateMemoryRow);
-
-  if (options.query && options.query.trim()) {
-    const q = options.query.trim();
-    items = items
-      .map((item) => {
-        const hay = `${item.text} ${item.why} ${item.tags.join(' ')}`;
-        const score = scoreTextMatch(q, hay);
-        return { item, score };
-      })
-      .filter((x) => x.score > 0.12)
-      .sort((a, b) => b.score * (b.item.is_pinned ? 1.25 : 1) - a.score * (a.item.is_pinned ? 1.25 : 1))
-      .map((x) => x.item);
+  if (options.tag && options.tag.trim()) {
+    const tLower = options.tag.trim().toLowerCase();
+    items = items.filter((m) => m.tags.some((t) => t.toLowerCase() === tLower));
   }
-
   return items;
 }
 
@@ -294,25 +368,46 @@ export async function getBrainMemory(id: string): Promise<BrainMemoryRecord | nu
   return row ? hydrateMemoryRow(row) : null;
 }
 
-export async function isDismissedText(text: string, spaceKey: string): Promise<boolean> {
+export async function getBrainMemoriesByIds(ids: string[]): Promise<Map<string, BrainMemoryRecord>> {
+  const unique = Array.from(new Set(ids.filter(Boolean)));
+  const map = new Map<string, BrainMemoryRecord>();
+  if (unique.length === 0) return map;
+
   const db = await getDb();
+  const placeholders = unique.map(() => '?').join(', ');
+  const rows = (await db.all(
+    `SELECT * FROM brain_memories WHERE id IN (${placeholders})`,
+    unique
+  )) as Array<Record<string, unknown>>;
+
+  for (const r of rows) {
+    const hydrated = hydrateMemoryRow(r);
+    map.set(hydrated.id, hydrated);
+  }
+  return map;
+}
+
+export async function isDismissedText(text: string, projectKey = ''): Promise<boolean> {
+  const db = await getDb();
+  const key = normalizeProjectKey(projectKey);
   const rows = (await db.all(
     `SELECT text FROM brain_dismissed
-     WHERE space_key = 'global' OR space_key = ?
+     WHERE project_key = '' OR project_key = ?
      ORDER BY created_at DESC LIMIT 200`,
-    [spaceKey]
+    [key]
   )) as Array<{ text: string }>;
 
   return rows.some((r) => isMemoryAlike(text, r.text, 0.6));
 }
 
-export async function listRecentDismissed(spaceKey: string, limit = 30): Promise<string[]> {
+export async function listRecentDismissed(projectKey = '', limit = 30): Promise<string[]> {
   const db = await getDb();
+  const key = normalizeProjectKey(projectKey);
   const rows = (await db.all(
     `SELECT text FROM brain_dismissed
-     WHERE space_key = 'global' OR space_key = ?
+     WHERE project_key = '' OR project_key = ?
      ORDER BY created_at DESC LIMIT ?`,
-    [spaceKey, limit]
+    [key, limit]
   )) as Array<{ text: string }>;
   return rows.map((r) => r.text);
 }
@@ -321,12 +416,15 @@ export async function saveBrainMemory(input: {
   text: string;
   kind?: MemoryKind;
   scope?: MemoryScope;
-  spaceKey?: string;
+  projectKey?: string;
+  projectName?: string;
+  projectRoot?: string;
   agentId?: string | null;
   why?: string;
   tags?: string[];
   origin?: MemoryOrigin;
   status?: MemoryStatus;
+  privacyLevel?: MemoryPrivacyLevel;
   isPinned?: boolean;
   sourceLayer?: MemorySourceLayer;
   sourceRefId?: string | null;
@@ -334,27 +432,36 @@ export async function saveBrainMemory(input: {
   sourceSessionId?: string | null;
   sourceExcerpt?: string;
 }): Promise<{ memory: BrainMemoryRecord; action: 'created' | 'reinforced' | 'skipped_dismissed' }> {
-  const text = input.text.trim();
-  if (!text) throw new Error('记忆内容不能为空');
-  if (text.length > 1200) throw new Error('单条原子记忆过长（建议不超过 1200 字），长文建议沉淀为笔记');
+  const rawText = input.text.trim();
+  if (!rawText) throw new Error('记忆内容不能为空');
+  if (rawText.length > 1200) throw new Error('单条原子记忆过长（建议不超过 1200 字），长文建议沉淀为笔记');
 
-  const kind: MemoryKind = input.kind && VALID_KINDS.has(input.kind) ? input.kind : 'fact';
   const origin: MemoryOrigin = input.origin ?? 'user';
 
-  // Determine default scope & space following kind semantics
-  let scope: MemoryScope = input.scope ?? (GLOBAL_DEFAULT_KINDS.has(kind) ? 'global' : 'project');
-  let spaceKey = (input.spaceKey || '').trim();
-  if (scope === 'global' || !spaceKey) {
-    spaceKey = 'global';
-    if (!input.scope) scope = 'global';
+  // L0 硬密钥安全护栏：显式写入含密钥直接拒绝；自动蒸馏自动脱敏
+  if ((origin === 'agent' || origin === 'user') && containsHardSecret(rawText)) {
+    throw new Error('检测到疑似 API Key / 私钥 / 数据库密码等敏感凭据，为保护隐私已拒绝写入记忆');
   }
+  const text = origin === 'distilled' ? redactHardSecrets(rawText).text : rawText;
 
-  // Respect dismissed blacklist for automatic distillation
+  const kind: MemoryKind = input.kind && VALID_KINDS.has(input.kind) ? input.kind : 'fact';
+
+  let projectKey = normalizeProjectKey(input.projectKey);
+  let scope: MemoryScope =
+    input.scope ?? (GLOBAL_DEFAULT_KINDS.has(kind) || !projectKey ? 'global' : 'project');
+  if (scope === 'global') {
+    projectKey = '';
+  }
+  const projectName = projectKey ? deriveProjectDisplayName(projectKey, input.projectName) : '';
+  const projectRoot = projectKey ? (input.projectRoot || '').trim() : '';
+
+  // 尊重用户丢弃黑名单
   if (origin === 'distilled') {
-    if (await isDismissedText(text, spaceKey)) {
+    if (await isDismissedText(text, projectKey)) {
       const dummy = hydrateMemoryRow({
         id: '',
-        space_key: spaceKey,
+        project_key: projectKey,
+        project_name: projectName,
         kind,
         scope,
         text,
@@ -369,32 +476,37 @@ export async function saveBrainMemory(input: {
   const now = new Date().toISOString();
   const today = todayDateKey();
 
-  // Ensure space exists if not global
-  if (spaceKey !== 'global') {
-    const sp = await db.get(`SELECT id FROM brain_spaces WHERE space_key = ?`, [spaceKey]);
-    if (!sp) {
-      const displayName = spaceKey.split('/').pop()?.replace(/^project:dir:/, '') || spaceKey;
-      await db.run(
-        `INSERT OR IGNORE INTO brain_spaces (id, space_key, name, kind, created_at, updated_at)
-         VALUES (?, ?, ?, 'project', ?, ?)`,
-        [randomUUID(), spaceKey, displayName, now, now]
-      );
+  // 加速去重：先用 FTS5 取语义/词法近邻 Top-15 + 同项目最新 60 条（覆盖 candidate）
+  const [ftsCandidates, recentRows] = await Promise.all([
+    searchFtsLayer('brain', text.slice(0, 160), {
+      limit: 15,
+      projectKey: projectKey || undefined,
+    }),
+    db.all(
+      `SELECT * FROM brain_memories
+       WHERE project_key = ? AND status IN ('active', 'candidate')
+       ORDER BY updated_at DESC LIMIT 60`,
+      [projectKey]
+    ) as Promise<Array<Record<string, unknown>>>,
+  ]);
+
+  const candidateMap = new Map<string, BrainMemoryRecord>();
+  for (const r of recentRows) {
+    const h = hydrateMemoryRow(r);
+    candidateMap.set(h.id, h);
+  }
+  if (ftsCandidates.length > 0) {
+    const extra = await getBrainMemoriesByIds(ftsCandidates.map((h) => h.entity_id));
+    for (const [eid, mem] of extra.entries()) {
+      if (mem.project_key === projectKey && (mem.status === 'active' || mem.status === 'candidate')) {
+        candidateMap.set(eid, mem);
+      }
     }
   }
 
-  // Check duplicate / reinforcement in same space
-  const existingRows = (await db.all(
-    `SELECT * FROM brain_memories
-     WHERE space_key = ? AND status IN ('active', 'candidate')
-     ORDER BY updated_at DESC LIMIT 300`,
-    [spaceKey]
-  )) as Array<Record<string, unknown>>;
-
-  for (const row of existingRows) {
-    const existing = hydrateMemoryRow(row);
+  for (const existing of candidateMap.values()) {
     if (isMemoryAlike(text, existing.text, 0.72)) {
       const days = Array.from(new Set([...existing.reinforced_days, today])).slice(-60);
-      // Second distinct conversation confirms a candidate!
       const shouldPromoteCandidate =
         existing.status === 'candidate' &&
         input.sourceSessionId &&
@@ -402,30 +514,32 @@ export async function saveBrainMemory(input: {
         input.sourceSessionId !== existing.source_session_id;
 
       const nextStatus: MemoryStatus = shouldPromoteCandidate ? 'active' : existing.status;
-      // Never overwrite user-fixed text from agent/distill save
-      const nextText =
-        origin === 'user' || !isFixedMemory(existing) ? existing.text : existing.text;
       const mergedTags = Array.from(
         new Set([...existing.tags, ...(input.tags ?? []).map((t) => t.trim()).filter(Boolean)])
       ).slice(0, 12);
+      const nextHash = computeContentHash({
+        projectKey: existing.project_key,
+        kind: existing.kind,
+        text: existing.text,
+        why: existing.why,
+        tags: mergedTags,
+      });
 
       await db.run(
         `UPDATE brain_memories
-         SET status = ?, text = ?, tags_json = ?, reinforced_days_json = ?,
+         SET status = ?, tags_json = ?, content_hash = ?, reinforced_days_json = ?,
              use_count = use_count + 1, last_used_at = ?, updated_at = ?
          WHERE id = ?`,
-        [nextStatus, nextText, JSON.stringify(mergedTags), JSON.stringify(days), now, now, existing.id]
+        [nextStatus, JSON.stringify(mergedTags), nextHash, JSON.stringify(days), now, now, existing.id]
       );
 
       const refreshed = (await getBrainMemory(existing.id))!;
+      await upsertFtsMemory(refreshed).catch(() => {});
       return { memory: refreshed, action: 'reinforced' };
     }
   }
 
-  // Tiered governance for newly created memories:
-  // - User & imported & explicit agent saves -> active immediately
-  // - Distilled high-authority (profile / preference / rule) -> candidate (Inbox for human approval)
-  // - Distilled low-risk (fact / episode / reference / procedure) -> active immediately with provenance
+  // 分级治理：高权类型自动蒸馏先入 candidate 收件箱；其余自动生效
   let status: MemoryStatus;
   if (input.status) {
     status = input.status;
@@ -439,6 +553,17 @@ export async function saveBrainMemory(input: {
   const cleanTags = Array.from(
     new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))
   ).slice(0, 12);
+  const cleanWhy = (input.why || '').trim().slice(0, 400);
+  const cleanExcerpt = redactHardSecrets((input.sourceExcerpt || '').slice(0, 500)).text;
+  const privacyLevel: MemoryPrivacyLevel =
+    input.privacyLevel === 'local_only' ? 'local_only' : 'normal';
+  const contentHash = computeContentHash({
+    projectKey,
+    kind,
+    text,
+    why: cleanWhy,
+    tags: cleanTags,
+  });
 
   const resolvedSourceLayer: MemorySourceLayer =
     input.sourceLayer ??
@@ -452,27 +577,33 @@ export async function saveBrainMemory(input: {
 
   await db.run(
     `INSERT INTO brain_memories
-     (id, space_key, kind, scope, agent_id, text, why, tags_json, origin, status,
-      is_pinned, is_user_edited, source_layer, source_ref_id, source_title, source_session_id, source_excerpt, use_count, reinforced_days_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+     (id, project_key, project_name, project_root, kind, scope, agent_id, text, why, tags_json,
+      origin, status, privacy_level, content_hash, is_pinned, is_user_edited,
+      source_layer, source_ref_id, source_title, source_session_id, source_excerpt,
+      use_count, reinforced_days_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
     [
       id,
-      spaceKey,
+      projectKey,
+      projectName,
+      projectRoot,
       kind,
       scope,
       input.agentId ?? null,
       text,
-      (input.why || '').trim().slice(0, 400),
+      cleanWhy,
       JSON.stringify(cleanTags),
       origin,
       status,
+      privacyLevel,
+      contentHash,
       input.isPinned ? 1 : 0,
       origin === 'user' ? 1 : 0,
       resolvedSourceLayer,
       input.sourceRefId ?? input.sourceSessionId ?? null,
       (input.sourceTitle || '').trim().slice(0, 140),
       input.sourceSessionId ?? null,
-      (input.sourceExcerpt || '').slice(0, 500),
+      cleanExcerpt,
       JSON.stringify([today]),
       now,
       now,
@@ -480,6 +611,7 @@ export async function saveBrainMemory(input: {
   );
 
   const created = (await getBrainMemory(id))!;
+  await upsertFtsMemory(created).catch(() => {});
   return { memory: created, action: 'created' };
 }
 
@@ -490,9 +622,11 @@ export async function updateBrainMemory(
     why: string;
     kind: MemoryKind;
     scope: MemoryScope;
-    space_key: string;
+    project_key: string;
+    project_name: string;
     tags: string[];
     status: MemoryStatus;
+    privacy_level: MemoryPrivacyLevel;
     is_pinned: boolean;
   }>,
   actor: 'user' | 'system' = 'user'
@@ -503,48 +637,63 @@ export async function updateBrainMemory(
   const db = await getDb();
   const now = new Date().toISOString();
 
-  // If user discards a candidate memory -> record in dismissed blacklist
-  if (
-    actor === 'user' &&
-    existing.status === 'candidate' &&
-    patch.status === 'archived'
-  ) {
+  // 用户丢弃待审核记忆 -> 加入防重复黑名单
+  if (actor === 'user' && existing.status === 'candidate' && patch.status === 'archived') {
     await db.run(
-      `INSERT INTO brain_dismissed (id, space_key, text, norm_text, created_at)
+      `INSERT INTO brain_dismissed (id, project_key, text, norm_text, created_at)
        VALUES (?, ?, ?, ?, ?)`,
-      [randomUUID(), existing.space_key, existing.text, normalizeMemoryText(existing.text), now]
+      [randomUUID(), existing.project_key, existing.text, normalizeMemoryText(existing.text), now]
     );
   }
 
   const nextText = patch.text !== undefined ? patch.text.trim() : existing.text;
   if (!nextText) throw new Error('记忆内容不能为空');
+  if (actor === 'user' && patch.text !== undefined && containsHardSecret(nextText)) {
+    throw new Error('检测到疑似敏感密钥/密码，请移除后再保存');
+  }
+
   const nextKind = patch.kind && VALID_KINDS.has(patch.kind) ? patch.kind : existing.kind;
-  const nextSpace = patch.space_key !== undefined ? patch.space_key.trim() || 'global' : existing.space_key;
-  const nextScope =
-    patch.scope !== undefined
-      ? patch.scope
-      : nextSpace === 'global'
-      ? 'global'
-      : 'project';
+  const nextProjectKey =
+    patch.project_key !== undefined ? normalizeProjectKey(patch.project_key) : existing.project_key;
+  const nextProjectName = nextProjectKey
+    ? deriveProjectDisplayName(nextProjectKey, patch.project_name ?? existing.project_name)
+    : '';
+  const nextScope: MemoryScope =
+    patch.scope !== undefined ? patch.scope : nextProjectKey ? 'project' : 'global';
+  const nextWhy = patch.why !== undefined ? patch.why.trim() : existing.why;
+  const nextTags = patch.tags !== undefined ? patch.tags : existing.tags;
+  const nextStatus = patch.status ?? existing.status;
+  const nextPrivacy: MemoryPrivacyLevel = patch.privacy_level ?? existing.privacy_level;
+  const nextHash = computeContentHash({
+    projectKey: nextProjectKey,
+    kind: nextKind,
+    text: nextText,
+    why: nextWhy,
+    tags: nextTags,
+  });
 
   const markUserEdited =
-    actor === 'user' && (patch.text !== undefined || patch.why !== undefined || patch.status === 'active');
+    actor === 'user' &&
+    (patch.text !== undefined || patch.why !== undefined || patch.status === 'active');
 
   await db.run(
     `UPDATE brain_memories
-     SET text = ?, why = ?, kind = ?, scope = ?, space_key = ?,
-         tags_json = ?, status = ?, is_pinned = ?,
+     SET text = ?, why = ?, kind = ?, scope = ?, project_key = ?, project_name = ?,
+         tags_json = ?, status = ?, privacy_level = ?, content_hash = ?, is_pinned = ?,
          is_user_edited = CASE WHEN ? = 1 THEN 1 ELSE is_user_edited END,
          updated_at = ?
      WHERE id = ?`,
     [
       nextText,
-      patch.why !== undefined ? patch.why.trim() : existing.why,
+      nextWhy,
       nextKind,
       nextScope,
-      nextSpace,
-      patch.tags !== undefined ? JSON.stringify(patch.tags) : JSON.stringify(existing.tags),
-      patch.status ?? existing.status,
+      nextProjectKey,
+      nextProjectName,
+      JSON.stringify(nextTags),
+      nextStatus,
+      nextPrivacy,
+      nextHash,
       (patch.is_pinned ?? existing.is_pinned) ? 1 : 0,
       markUserEdited ? 1 : 0,
       now,
@@ -552,7 +701,11 @@ export async function updateBrainMemory(
     ]
   );
 
-  return getBrainMemory(id);
+  const updated = await getBrainMemory(id);
+  if (updated) {
+    await upsertFtsMemory(updated).catch(() => {});
+  }
+  return updated;
 }
 
 export async function deleteBrainMemory(id: string, recordDismissed = false): Promise<boolean> {
@@ -561,11 +714,11 @@ export async function deleteBrainMemory(id: string, recordDismissed = false): Pr
   const db = await getDb();
   if (recordDismissed || existing.status === 'candidate') {
     await db.run(
-      `INSERT INTO brain_dismissed (id, space_key, text, norm_text, created_at)
+      `INSERT INTO brain_dismissed (id, project_key, text, norm_text, created_at)
        VALUES (?, ?, ?, ?, ?)`,
       [
         randomUUID(),
-        existing.space_key,
+        existing.project_key,
         existing.text,
         normalizeMemoryText(existing.text),
         new Date().toISOString(),
@@ -573,10 +726,10 @@ export async function deleteBrainMemory(id: string, recordDismissed = false): Pr
     );
   }
   await db.run(`DELETE FROM brain_memories WHERE id = ?`, [id]);
+  await deleteFtsMemory(id).catch(() => {});
   return true;
 }
 
-/** 记录被召回命中（每日最多强化一次，不改写用户文本） */
 export async function touchMemoriesOnRecall(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const db = await getDb();
@@ -615,18 +768,20 @@ export async function promoteMemoryToNote(memoryId: string): Promise<{
   const kindMeta = MEMORY_KIND_META[mem.kind];
   const shortTitle = mem.text.split('\n')[0].trim().slice(0, 36);
   const noteTitle = `[${kindMeta.shortLabel}] ${shortTitle}`;
-  const tagLine = mem.tags.length > 0 ? mem.tags.map((t) => `#${t.replace(/^#/, '')}`).join(' ') : '#AI中枢沉淀';
+  const tagLine =
+    mem.tags.length > 0 ? mem.tags.map((t) => `#${t.replace(/^#/, '')}`).join(' ') : '#AI中枢沉淀';
 
+  const projectLabel = mem.project_name || '通用';
   const content = [
     `# ${shortTitle}`,
     '',
-    `> 由 NewMind L5 中枢大脑跨层晋升沉淀 · 类型：${kindMeta.label} · 归属空间：\`${mem.space_key}\``,
+    `> 由 NewMind L5 中枢大脑跨层晋升沉淀 · 类型：${kindMeta.label} · 归属：\`${projectLabel}\``,
     '',
     '## 核心结论',
     '',
     mem.text,
     ...(mem.why ? ['', '## 背景与原因', '', mem.why] : []),
-    ...(mem.source_excerpt ? ['', '## 原始对话摘录', '', `> ${mem.source_excerpt}`] : []),
+    ...(mem.source_excerpt ? ['', '## 原始摘录', '', `> ${mem.source_excerpt}`] : []),
     '',
     tagLine,
   ].join('\n');
@@ -638,10 +793,11 @@ export async function promoteMemoryToNote(memoryId: string): Promise<{
   });
 
   const db = await getDb();
-  await db.run(
-    `UPDATE brain_memories SET promoted_note_id = ?, updated_at = ? WHERE id = ?`,
-    [note.id, new Date().toISOString(), mem.id]
-  );
+  await db.run(`UPDATE brain_memories SET promoted_note_id = ?, updated_at = ? WHERE id = ?`, [
+    note.id,
+    new Date().toISOString(),
+    mem.id,
+  ]);
 
   return {
     memory: (await getBrainMemory(mem.id))!,
@@ -650,7 +806,7 @@ export async function promoteMemoryToNote(memoryId: string): Promise<{
   };
 }
 
-/** 跨层晋升：将多项目重复记忆合并升格为全局记忆 */
+/** 将多项目重复记忆合并升格为通用个人记忆 */
 export async function promoteMemoriesToGlobal(memoryIds: string[]): Promise<BrainMemoryRecord> {
   if (memoryIds.length === 0) throw new Error('请选择要晋升的记忆');
   const memories = (await Promise.all(memoryIds.map((id) => getBrainMemory(id)))).filter(
@@ -658,7 +814,6 @@ export async function promoteMemoriesToGlobal(memoryIds: string[]): Promise<Brai
   );
   if (memories.length === 0) throw new Error('目标记忆不存在');
 
-  // Keep user-fixed or strongest memory as canonical
   memories.sort((a, b) => {
     const fixedDiff = Number(isFixedMemory(b)) - Number(isFixedMemory(a));
     if (fixedDiff !== 0) return fixedDiff;
@@ -675,7 +830,7 @@ export async function promoteMemoriesToGlobal(memoryIds: string[]): Promise<Brai
 
   await db.run(
     `UPDATE brain_memories
-     SET space_key = 'global', scope = 'global', status = 'active',
+     SET project_key = '', project_name = '', project_root = '', scope = 'global', status = 'active',
          tags_json = ?, reinforced_days_json = ?, use_count = ?, is_user_edited = 1, updated_at = ?
      WHERE id = ?`,
     [JSON.stringify(mergedTags), JSON.stringify(mergedDays), totalUses, now, primary.id]
@@ -686,39 +841,41 @@ export async function promoteMemoriesToGlobal(memoryIds: string[]): Promise<Brai
       `UPDATE brain_memories SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?`,
       [primary.id, now, other.id]
     );
+    await deleteFtsMemory(other.id).catch(() => {});
   }
 
-  return (await getBrainMemory(primary.id))!;
+  const updated = (await getBrainMemory(primary.id))!;
+  await upsertFtsMemory(updated).catch(() => {});
+  return updated;
 }
 
-/** 检测跨层晋升建议（参考 Magpie Promotion：跨 ≥2 项目重复 -> 建议升全局；高频流程/决策 -> 建议转 L2 笔记） */
 export async function detectPromotionSuggestions(): Promise<BrainPromotionSuggestion[]> {
   const active = await listBrainMemories({ status: 'active', limit: 300 });
   const suggestions: BrainPromotionSuggestion[] = [];
 
-  // 1. Cross-project duplicates -> suggest promoting to global
-  const projectMemories = active.filter((m) => m.space_key !== 'global');
+  // 1. 跨 ≥2 个项目重复 -> 建议升格为通用个人规则
+  const projectMemories = active.filter((m) => m.project_key !== '');
   const visited = new Set<string>();
   for (let i = 0; i < projectMemories.length; i++) {
     const a = projectMemories[i];
     if (visited.has(a.id)) continue;
     const group = [a];
-    const spaces = new Set([a.space_key]);
+    const projects = new Set([a.project_name || a.project_key]);
     for (let j = i + 1; j < projectMemories.length; j++) {
       const b = projectMemories[j];
-      if (visited.has(b.id) || b.space_key === a.space_key) continue;
+      if (visited.has(b.id) || b.project_key === a.project_key) continue;
       if (isMemoryAlike(a.text, b.text, 0.58)) {
         group.push(b);
-        spaces.add(b.space_key);
+        projects.add(b.project_name || b.project_key);
       }
     }
-    if (spaces.size >= 2) {
+    if (projects.size >= 2) {
       group.forEach((m) => visited.add(m.id));
       suggestions.push({
         id: `global-${a.id}`,
         type: 'to_global',
-        title: `在 ${spaces.size} 个项目中反复出现，建议晋升为全局规则`,
-        reason: `涉及空间：${Array.from(spaces).map((s) => s.replace(/^project:/, '')).join('、')}`,
+        title: `在 ${projects.size} 个项目中反复出现，建议升格为通用规则`,
+        reason: `涉及项目：${Array.from(projects).join('、')}`,
         memory_ids: group.map((m) => m.id),
         preview_text: a.text,
       });
@@ -726,7 +883,7 @@ export async function detectPromotionSuggestions(): Promise<BrainPromotionSugges
     if (suggestions.length >= 5) break;
   }
 
-  // 2. High-use procedures/episodes not yet promoted -> suggest promoting to L2 Note
+  // 2. 高频流程/决策 -> 建议沉淀为 L2 双链笔记
   const noteCandidates = active
     .filter(
       (m) =>
@@ -742,7 +899,7 @@ export async function detectPromotionSuggestions(): Promise<BrainPromotionSugges
       id: `note-${mem.id}`,
       type: 'to_note',
       title: `高频${MEMORY_KIND_META[mem.kind].label}，建议沉淀为 L2 双链笔记`,
-      reason: `已被召回 ${mem.use_count} 次 · 归属 ${mem.space_key}`,
+      reason: `已被召回 ${mem.use_count} 次 · ${mem.project_name || '通用'}`,
       memory_ids: [mem.id],
       preview_text: mem.text,
     });
@@ -809,19 +966,19 @@ export async function importFromMagpieMemory(): Promise<{
       }
       const kind = VALID_KINDS.has(meta.kind as MemoryKind) ? (meta.kind as MemoryKind) : 'fact';
       const rawScope = meta.scope || 'global';
-      const spaceKey = rawScope.startsWith('project:') ? rawScope : 'global';
-      const scope: MemoryScope = rawScope.startsWith('project:')
+      const projectKey = rawScope.startsWith('project:') ? rawScope.slice('project:'.length) : '';
+      const scope: MemoryScope = projectKey
         ? 'project'
         : rawScope.startsWith('agent:')
         ? 'agent'
         : 'global';
 
       const res = await saveBrainMemory({
-        text: body.slice(0, 1200),
+        text: redactHardSecrets(body.slice(0, 1200)).text,
         why: meta.why || '',
         kind,
         scope,
-        spaceKey,
+        projectKey,
         tags: ['magpie-import'],
         origin: 'imported',
         status: meta.status === 'candidate' ? 'candidate' : 'active',
@@ -873,23 +1030,26 @@ export async function importFromClaudeMem(): Promise<{
     for (const r of rows) {
       const title = String(r.title || '').trim();
       const body = String(r.narrative || r.facts || r.subtitle || '').trim();
-      const text = [title, body].filter(Boolean).join('：').slice(0, 1200);
+      const text = redactHardSecrets([title, body].filter(Boolean).join('：').slice(0, 1200)).text;
       if (!text) {
         skipped++;
         continue;
       }
       const obsType = String(r.type || '').toLowerCase();
-      const kind: MemoryKind = ['decision', 'bugfix', 'feature', 'change', 'refactor'].includes(obsType)
+      const kind: MemoryKind = ['decision', 'bugfix', 'feature', 'change', 'refactor'].includes(
+        obsType
+      )
         ? 'episode'
         : 'fact';
       const proj = String(r.project || '').trim();
-      const spaceKey = proj ? `project:dir:${proj.toLowerCase()}` : 'global';
+      const projectKey = proj ? `dir:${proj.toLowerCase()}` : '';
 
       const res = await saveBrainMemory({
         text,
         kind,
         scope: proj ? 'project' : 'global',
-        spaceKey,
+        projectKey,
+        projectName: proj,
         tags: ['claude-mem', ...(obsType ? [obsType] : [])],
         origin: 'imported',
         status: 'active',

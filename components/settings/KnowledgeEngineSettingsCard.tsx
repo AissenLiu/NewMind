@@ -707,26 +707,6 @@ export default function KnowledgeEngineSettingsCard() {
         )}
       </div>
 
-      {/* 笔记自动同步（轻量设置项） */}
-      <div className="border-t border-[var(--border-hairline)] pt-4">
-        <label className="flex items-center justify-between gap-3 cursor-pointer">
-          <div>
-            <div className="text-[13px] font-semibold text-gray-900">
-              笔记保存后自动同步到知识库
-            </div>
-            <p className="text-[11.5px] text-gray-400">
-              开启后，在「笔记」中新建或编辑内容时会在后台按需增量同步到「我的笔记」知识库
-            </p>
-          </div>
-          <input
-            type="checkbox"
-            checked={settings.notesAutoSync}
-            onChange={(e) => setSettings({ ...settings, notesAutoSync: e.target.checked })}
-            className="h-4 w-4 accent-gray-900 rounded cursor-pointer"
-          />
-        </label>
-      </div>
-
       {/* 高级解析（VLM，默认折叠） */}
       <div className="border-t border-[var(--border-hairline)] pt-3">
         <button

@@ -19,20 +19,15 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const body = (await request.json()) as Record<string, unknown>;
-    const keys = Object.keys(body);
-    const onlyMcpMode = keys.length > 0 && keys.every((k) => k === 'mcp_mode');
-
-    if (!onlyMcpMode) {
-      const license = await getLicenseStatus();
-      if (!license.active) {
-        return NextResponse.json(
-          { error: 'Context Lake 自动化配置需要 NewMind Pro 专业版授权' },
-          { status: 403 }
-        );
-      }
+    const license = await getLicenseStatus();
+    if (!license.active) {
+      return NextResponse.json(
+        { error: 'Context Lake 自动化配置需要 NewMind Pro 专业版授权' },
+        { status: 403 }
+      );
     }
 
+    const body = (await request.json()) as Record<string, unknown>;
     const updated = await updateBrainSettings(body);
     return NextResponse.json(updated);
   } catch (err) {

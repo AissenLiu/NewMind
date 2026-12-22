@@ -62,9 +62,8 @@ type Props = {
   lake: {
     activeMemories: number;
     candidateMemories: number;
-    spacesCount: number;
+    projectsCount: number;
     todayMcpCalls: number;
-    mcpMode: 'brain' | 'full';
     digestSyncedCount: number;
     hasLiveTraffic: boolean;
   };
@@ -372,9 +371,9 @@ export default function ContextFlowCanvas({
                 </Link>
                 <Link href="/context/memory" className="px-3 text-center hover:opacity-80 transition-opacity">
                   <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
-                    {lake.spacesCount}
+                    {lake.projectsCount}
                   </div>
-                  <div className="mt-1.5 text-[10.5px] text-gray-400">归属空间</div>
+                  <div className="mt-1.5 text-[10.5px] text-gray-400">关联项目</div>
                 </Link>
                 <Link
                   href="/context/memory?tab=inbox"

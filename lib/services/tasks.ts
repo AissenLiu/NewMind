@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
+import { deleteFtsTask, upsertFtsTask } from '@/lib/brain/fts';
 import {
   compareTaskGroupDateDesc,
   formatTaskGroupDate,
@@ -196,6 +197,7 @@ export async function createTask(input: TaskInput): Promise<TaskRecord> {
 
   const created = await getTask(id);
   if (!created) throw new Error('创建待办后无法读回记录');
+  await upsertFtsTask(created).catch(() => {});
   return created;
 }
 
@@ -251,7 +253,11 @@ export async function updateTask(id: string, patch: TaskPatch): Promise<TaskReco
     id,
   ]);
 
-  return getTask(id);
+  const updated = await getTask(id);
+  if (updated) {
+    await upsertFtsTask(updated).catch(() => {});
+  }
+  return updated;
 }
 
 export async function setTaskCompleted(id: string, completed: boolean): Promise<TaskRecord | null> {
@@ -261,7 +267,11 @@ export async function setTaskCompleted(id: string, completed: boolean): Promise<
 export async function deleteTask(id: string): Promise<boolean> {
   const db = await getDb();
   const result = await db.run('DELETE FROM tasks WHERE id = ?', [id]);
-  return (result.changes ?? 0) > 0;
+  if ((result.changes ?? 0) > 0) {
+    await deleteFtsTask(id).catch(() => {});
+    return true;
+  }
+  return false;
 }
 
 export async function countTasks(): Promise<number> {

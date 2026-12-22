@@ -102,7 +102,7 @@ const OPPOSITE_PAIRS: Array<[RegExp, RegExp]> = [
   [/公开|\bpublic\b/i, /私密|私有|\bprivate\b/i],
 ];
 
-function hasOppositePolarity(a: string, b: string): boolean {
+export function hasOppositePolarity(a: string, b: string): boolean {
   if (countNegations(a) !== countNegations(b)) return true;
   if (extractNumbers(a) !== extractNumbers(b)) return true;
   for (const [pos, neg] of OPPOSITE_PAIRS) {

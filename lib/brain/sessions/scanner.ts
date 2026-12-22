@@ -6,8 +6,11 @@ import {
   type DiscoveredSession,
   type TranscriptTurn,
 } from '@/lib/brain/sessions/adapters';
-import { ensureProjectSpace, resolveProjectSpaceFromCwd } from '@/lib/brain/sessions/project';
+import { deriveProjectDisplayName, resolveProjectFromCwd } from '@/lib/brain/sessions/project';
 import { parseWebConversationPayload } from '@/lib/brain/sessions/web-import';
+import { getBrainSettings } from '@/lib/brain/settings';
+import { isPathBlocked } from '@/lib/brain/privacy';
+import { upsertFtsSession } from '@/lib/brain/fts';
 
 export interface LocalScanPreview {
   totalFound: number;
@@ -59,8 +62,9 @@ export async function scanLocalAgentSessions(options: {
   discovered: number;
   created: number;
   updated: number;
+  blocked: number;
 }> {
-  const db = await getDb();
+  const [db, settings] = await Promise.all([getDb(), getBrainSettings()]);
   const lookbackDays = options.lookbackDays ?? -1;
   const sinceMs =
     lookbackDays <= 0 ? 0 : Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
@@ -70,6 +74,7 @@ export async function scanLocalAgentSessions(options: {
   let discovered = 0;
   let created = 0;
   let updated = 0;
+  let blocked = 0;
 
   for (const [agentKey, adapter] of Object.entries(LOCAL_SESSION_ADAPTERS)) {
     const agentType = agentKey as Exclude<AgentSourceType, 'web_import'>;
@@ -85,31 +90,47 @@ export async function scanLocalAgentSessions(options: {
     }
 
     for (const item of list) {
+      // L2 隐私目录/项目黑名单：命中的本地工作目录永不采集
+      if (isPathBlocked(item.projectCwd, settings.privacy_rules)) {
+        blocked++;
+        continue;
+      }
+
       discovered++;
-      const resolved = await resolveProjectSpaceFromCwd(item.projectCwd);
-      const spaceKey = await ensureProjectSpace(resolved);
+      const resolved = await resolveProjectFromCwd(item.projectCwd);
+      const projectKey = resolved?.projectKey ?? '';
+      const projectName = resolved?.projectName ?? '';
       const now = new Date().toISOString();
 
       const existing = (await db.get(
-        `SELECT id, message_count, session_updated_at, status FROM agent_sessions
+        `SELECT id, message_count, session_updated_at, status, summary_text FROM agent_sessions
          WHERE agent_type = ? AND external_id = ?`,
         [item.agentType, item.externalId]
       )) as
-        | { id: string; message_count: number; session_updated_at: string; status: string }
+        | {
+            id: string;
+            message_count: number;
+            session_updated_at: string;
+            status: string;
+            summary_text?: string;
+          }
         | undefined;
 
       if (!existing) {
+        const id = randomUUID();
         await db.run(
           `INSERT INTO agent_sessions
-           (id, agent_type, external_id, file_path, project_cwd, space_key, title, message_count, cursor_offset, session_updated_at, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'discovered', ?, ?)`,
+           (id, agent_type, external_id, file_path, project_cwd, project_key, project_name, title,
+            message_count, cursor_offset, session_updated_at, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'discovered', ?, ?)`,
           [
-            randomUUID(),
+            id,
             item.agentType,
             item.externalId,
             item.filePath,
             item.projectCwd,
-            spaceKey,
+            projectKey,
+            projectName,
             item.title,
             item.messageCount,
             item.updatedAt,
@@ -117,6 +138,14 @@ export async function scanLocalAgentSessions(options: {
             now,
           ]
         );
+        await upsertFtsSession({
+          id,
+          project_key: projectKey,
+          project_name: projectName,
+          agent_type: item.agentType,
+          title: item.title,
+          project_cwd: item.projectCwd,
+        }).catch(() => {});
         created++;
       } else {
         const hasNewContent =
@@ -125,14 +154,15 @@ export async function scanLocalAgentSessions(options: {
         await db.run(
           `UPDATE agent_sessions
            SET file_path = ?, project_cwd = COALESCE(NULLIF(?, ''), project_cwd),
-               space_key = ?, title = ?, message_count = ?, session_updated_at = ?,
+               project_key = ?, project_name = ?, title = ?, message_count = ?, session_updated_at = ?,
                status = CASE WHEN ? = 1 AND status = 'distilled' THEN 'discovered' ELSE status END,
                updated_at = ?
            WHERE id = ?`,
           [
             item.filePath,
             item.projectCwd,
-            spaceKey,
+            projectKey,
+            projectName,
             item.title,
             item.messageCount,
             item.updatedAt,
@@ -141,26 +171,41 @@ export async function scanLocalAgentSessions(options: {
             existing.id,
           ]
         );
-        if (hasNewContent) updated++;
+        if (hasNewContent) {
+          updated++;
+          await upsertFtsSession({
+            id: existing.id,
+            project_key: projectKey,
+            project_name: projectName,
+            agent_type: item.agentType,
+            title: item.title,
+            summary_text: existing.summary_text || '',
+            project_cwd: item.projectCwd,
+          }).catch(() => {});
+        }
       }
     }
   }
 
-  return { scannedAgents, discovered, created, updated };
+  return { scannedAgents, discovered, created, updated, blocked };
 }
 
 export async function importWebConversations(params: {
   rawText: string;
   title?: string;
-  spaceKey?: string;
+  projectKey?: string;
 }): Promise<{ imported: number; sessionIds: string[] }> {
   const parsed = parseWebConversationPayload(params.rawText, params.title);
   if (parsed.length === 0) {
-    throw new Error('未能解析出有效对话内容，请检查格式或粘贴包含对话内容的文本 / ChatGPT / Claude JSON');
+    throw new Error(
+      '未能解析出有效对话内容，请检查格式或粘贴包含对话内容的文本 / ChatGPT / Claude JSON'
+    );
   }
 
   const db = await getDb();
-  const spaceKey = (params.spaceKey || 'global').trim() || 'global';
+  const projectKey =
+    params.projectKey && params.projectKey !== 'global' ? params.projectKey.trim() : '';
+  const projectName = projectKey ? deriveProjectDisplayName(projectKey) : '';
   const now = new Date().toISOString();
   const sessionIds: string[] = [];
 
@@ -168,12 +213,14 @@ export async function importWebConversations(params: {
     const id = randomUUID();
     await db.run(
       `INSERT OR IGNORE INTO agent_sessions
-       (id, agent_type, external_id, file_path, project_cwd, space_key, title, message_count, cursor_offset, session_updated_at, status, raw_transcript, created_at, updated_at)
-       VALUES (?, 'web_import', ?, '', '', ?, ?, ?, 0, ?, 'discovered', ?, ?, ?)`,
+       (id, agent_type, external_id, file_path, project_cwd, project_key, project_name, title,
+        message_count, cursor_offset, session_updated_at, status, raw_transcript, created_at, updated_at)
+       VALUES (?, 'web_import', ?, '', '', ?, ?, ?, ?, 0, ?, 'discovered', ?, ?, ?)`,
       [
         id,
         conv.externalId,
-        spaceKey,
+        projectKey,
+        projectName,
         conv.title,
         conv.turns.length,
         conv.updatedAt,
@@ -182,18 +229,27 @@ export async function importWebConversations(params: {
         now,
       ]
     );
+    await upsertFtsSession({
+      id,
+      project_key: projectKey,
+      project_name: projectName,
+      agent_type: 'web_import',
+      title: conv.title,
+    }).catch(() => {});
     sessionIds.push(id);
   }
 
   return { imported: sessionIds.length, sessionIds };
 }
 
-export async function listAgentSessions(options: {
-  agentType?: AgentSourceType;
-  spaceKey?: string;
-  status?: string;
-  limit?: number;
-} = {}): Promise<AgentSessionRecord[]> {
+export async function listAgentSessions(
+  options: {
+    agentType?: AgentSourceType;
+    projectKey?: string;
+    status?: string;
+    limit?: number;
+  } = {}
+): Promise<AgentSessionRecord[]> {
   const db = await getDb();
   const where: string[] = [];
   const params: unknown[] = [];
@@ -202,9 +258,11 @@ export async function listAgentSessions(options: {
     where.push('agent_type = ?');
     params.push(options.agentType);
   }
-  if (options.spaceKey && options.spaceKey !== 'all') {
-    where.push('space_key = ?');
-    params.push(options.spaceKey);
+  if (options.projectKey === 'global') {
+    where.push(`project_key = ''`);
+  } else if (options.projectKey && options.projectKey !== 'all') {
+    where.push('project_key = ?');
+    params.push(options.projectKey.replace(/^project:/i, ''));
   }
   if (options.status && options.status !== 'all') {
     where.push('status = ?');
@@ -213,9 +271,9 @@ export async function listAgentSessions(options: {
 
   const limit = Math.min(500, Math.max(1, options.limit ?? 200));
   const sql = `
-    SELECT id, agent_type, external_id, file_path, project_cwd, space_key, title,
-           message_count, cursor_offset, cursor_hash, last_distilled_at, session_updated_at,
-           status, last_error, created_at, updated_at
+    SELECT id, agent_type, external_id, file_path, project_cwd, project_key, project_name,
+           title, summary_text, message_count, cursor_offset, cursor_hash, last_distilled_at,
+           session_updated_at, status, last_error, created_at, updated_at
     FROM agent_sessions
     ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
     ORDER BY session_updated_at DESC
@@ -238,10 +296,9 @@ export async function readSessionTranscriptSlice(
   hasMore: boolean;
 }> {
   const db = await getDb();
-  const row = (await db.get(
-    `SELECT * FROM agent_sessions WHERE id = ?`,
-    [sessionId]
-  )) as (AgentSessionRecord & { raw_transcript?: string }) | undefined;
+  const row = (await db.get(`SELECT * FROM agent_sessions WHERE id = ?`, [sessionId])) as
+    | (AgentSessionRecord & { raw_transcript?: string })
+    | undefined;
 
   if (!row) {
     throw new Error('会话记录不存在');
@@ -261,7 +318,6 @@ export async function readSessionTranscriptSlice(
     }
   }
 
-  // Verify cursor continuity (similar to Magpie's hash check; if file shrank/rewritten, restart from 0)
   let startOffset = Math.max(0, row.cursor_offset || 0);
   if (startOffset > turns.length) {
     startOffset = 0;
@@ -273,7 +329,8 @@ export async function readSessionTranscriptSlice(
     }
   }
 
-  const contextTurns = startOffset > 0 ? turns.slice(Math.max(0, startOffset - 2), startOffset) : [];
+  const contextTurns =
+    startOffset > 0 ? turns.slice(Math.max(0, startOffset - 2), startOffset) : [];
   const newTurns: TranscriptTurn[] = [];
   let bytes = 0;
   let endOffset = startOffset;

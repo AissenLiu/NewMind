@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   BrainLayer,
-  BrainSpaceRecord,
+  BrainProjectSummary,
   DigestTargetConfig,
   RecallContextResponse,
 } from '@/lib/brain/types';
@@ -60,7 +60,7 @@ export default function ContextConnectView() {
   const [includeWhy, setIncludeWhy] = useState(true);
   const [targets, setTargets] = useState<DigestTargetConfig[]>([]);
   const [showPreview, setShowPreview] = useState(false);
-  const [spaces, setSpaces] = useState<BrainSpaceRecord[]>([]);
+  const [projects, setProjects] = useState<BrainProjectSummary[]>([]);
 
   // Spotlight retrieval playground
   const [query, setQuery] = useState('');
@@ -90,8 +90,8 @@ export default function ContextConnectView() {
           setIncludeWhy(Boolean(dig.includeWhy));
           setTargets(dig.targets || []);
         }
-        if (ov?.spaces) {
-          setSpaces(ov.spaces as BrainSpaceRecord[]);
+        if (ov?.projects) {
+          setProjects(ov.projects as BrainProjectSummary[]);
         }
       })
       .finally(() => setLoadingDigest(false));
@@ -428,11 +428,11 @@ export default function ContextConnectView() {
                   className="apple-input h-9.5 w-36 text-[12px]"
                 >
                   <option value="">自动项目</option>
-                  {spaces
-                    .filter((s) => s.kind !== 'global')
-                    .map((s) => (
-                      <option key={s.space_key} value={s.space_key}>
-                        {s.name}
+                  {projects
+                    .filter((p) => p.project_key !== 'global')
+                    .map((p) => (
+                      <option key={p.project_key} value={p.project_key}>
+                        {p.name}
                       </option>
                     ))}
                 </select>
@@ -507,7 +507,7 @@ export default function ContextConnectView() {
                 <div className="px-6 py-2.5 bg-[var(--surface-inspector)] flex items-center justify-between text-[11px] font-mono text-gray-400">
                   <span>
                     {result.total} hits · {result.routed_mode}
-                    {result.matched_space ? ` · ${result.matched_space.name}` : ''}
+                    {result.matched_project ? ` · ${result.matched_project.name}` : ''}
                   </span>
                   <span>{result.searched_layers.map((l) => SOURCE_BADGE[l]).join(' / ')}</span>
                 </div>

@@ -1,16 +1,15 @@
 import { getDb } from '@/lib/db';
-import { callLlmJson } from '@/lib/llm';
+import { callLlmJson, loadLlmSettings } from '@/lib/llm';
 import type { MemoryKind, MemoryScope } from '@/lib/brain/types';
 import { getBrainSettings } from '@/lib/brain/settings';
-import {
-  listRecentDismissed,
-  saveBrainMemory,
-} from '@/lib/brain/memory-service';
+import { upsertFtsSession } from '@/lib/brain/fts';
+import { isPathBlocked, redactForExternalLlm } from '@/lib/brain/privacy';
+import { listRecentDismissed, saveBrainMemory } from '@/lib/brain/memory-service';
 import {
   readSessionTranscriptSlice,
   scanLocalAgentSessions,
 } from '@/lib/brain/sessions/scanner';
-import { ensureProjectSpace, resolveProjectSpaceFromCwd } from '@/lib/brain/sessions/project';
+import { resolveProjectFromCwd } from '@/lib/brain/sessions/project';
 
 interface DistilledMemoryItem {
   text: string;
@@ -22,11 +21,12 @@ interface DistilledMemoryItem {
 }
 
 interface DistillLlmResponse {
+  session_summary?: string;
   memories?: DistilledMemoryItem[];
 }
 
-const DISTILL_SYSTEM_PROMPT = `你是 NewMind 第五层「中枢大脑」的后台记忆蒸馏引擎。
-你的职责是从用户与外部 AI Agent 的对话记录中，提炼出**未来跨会话、跨 Agent 仍然有长期价值**的原子记忆。
+const DISTILL_SYSTEM_PROMPT = `你是 NewMind 第五层「One Brain 个人大脑」的后台记忆蒸馏引擎。
+你的职责是从用户与外部 AI Agent 的对话记录中，提炼出**未来跨会话、跨 Agent 仍然有长期价值**的原子记忆，并给本段对话写一句高密度摘要。
 
 严格遵循以下原则：
 1. 每条记忆必须是一句完整、独立、脱离开当前对话也能看懂的中文陈述（或保留必要英文术语），字数控制在 20~240 字。
@@ -40,11 +40,13 @@ const DISTILL_SYSTEM_PROMPT = `你是 NewMind 第五层「中枢大脑」的后�
    - \`reference\`：重要仓库、文档、服务入口或资源位置（默认 project）
    - \`episode\`：重要的方案取舍、为什么选 A 不选 B、值得牢记的踩坑教训（默认 project）
 4. 如果某条规则明确只适用于当前项目，设置 \`scope: "project"\`；若跨项目通用，设置 \`scope: "global"\`。
-5. 若对话里没有任何值得长期沉淀的信息（如纯闲聊或一次性问答），直接返回 \`{"memories": []}\`，宁缺毋滥！
+5. 若对话里没有任何值得长期沉淀的信息（如纯闲聊或一次性问答），返回 \`"memories": []\`，宁缺毋滥！
 6. 严格避开「用户此前已拒绝的提议」列表中任何意思相近的内容。
+7. \`session_summary\`：用 60~260 字总结本段对话的核心主题、讨论结论与涉及的关键模块，供后续检索会话历史使用。
 
 请只输出合法 JSON：
 {
+  "session_summary": "本段对话讨论的核心主题与结论摘要",
   "memories": [
     {
       "text": "简洁独立的记忆内容",
@@ -65,18 +67,45 @@ export interface DistillSessionResult {
   createdCandidate: number;
   reinforced: number;
   skippedDismissed: number;
+  redactedSecrets: number;
   hasMore: boolean;
   skippedReason?: string;
 }
 
+function isLocalBaseUrl(apiBase?: string): boolean {
+  const lower = (apiBase || '').toLowerCase();
+  return lower.includes('127.0.0.1') || lower.includes('localhost') || lower.includes('::1');
+}
+
 export async function distillSessionById(sessionId: string): Promise<DistillSessionResult> {
-  const settings = await getBrainSettings();
+  const [settings, llmCfg] = await Promise.all([
+    getBrainSettings(),
+    loadLlmSettings().catch(() => null),
+  ]);
   const slice = await readSessionTranscriptSlice(sessionId, 24_000);
   const { session, contextTurns, newTurns, nextCursorOffset, nextCursorHash, hasMore } = slice;
   const db = await getDb();
   const now = new Date().toISOString();
 
-  // Check if there is at least 1 meaningful user turn in the new slice
+  if (isPathBlocked(session.project_cwd, settings.privacy_rules)) {
+    await db.run(
+      `UPDATE agent_sessions SET status = 'skipped', last_error = NULL, updated_at = ? WHERE id = ?`,
+      [now, sessionId]
+    );
+    return {
+      sessionId,
+      title: session.title,
+      processedTurns: 0,
+      createdActive: 0,
+      createdCandidate: 0,
+      reinforced: 0,
+      skippedDismissed: 0,
+      redactedSecrets: 0,
+      hasMore: false,
+      skippedReason: '命中隐私目录黑名单已跳过',
+    };
+  }
+
   const userTurns = newTurns.filter((t) => t.role === 'user' && t.text.trim().length >= 6);
   if (newTurns.length === 0 || (userTurns.length === 0 && !hasMore)) {
     await db.run(
@@ -93,21 +122,32 @@ export async function distillSessionById(sessionId: string): Promise<DistillSess
       createdCandidate: 0,
       reinforced: 0,
       skippedDismissed: 0,
+      redactedSecrets: 0,
       hasMore,
       skippedReason: '无新增有效用户对话轮次',
     };
   }
 
-  const dismissed = await listRecentDismissed(session.space_key, 30);
+  const dismissed = await listRecentDismissed(session.project_key, 30);
+  const isLocalModel = isLocalBaseUrl(llmCfg?.apiBase);
+  let redactedSecrets = 0;
 
   const formatTurns = (turns: typeof newTurns) =>
     turns
-      .map((t) => `[${t.role === 'user' ? '用户' : 'AI'}] ${t.text.slice(0, 2200)}`)
+      .map((t) => {
+        const res = redactForExternalLlm(t.text.slice(0, 2200), {
+          enabled: settings.privacy_redact_enabled,
+          rules: settings.privacy_rules,
+          isLocalModel,
+        });
+        redactedSecrets += res.redactedCount;
+        return `[${t.role === 'user' ? '用户' : 'AI'}] ${res.text}`;
+      })
       .join('\n\n');
 
   const userPrompt = [
     `来源 Agent：${session.agent_type}`,
-    `归属空间：${session.space_key}${session.project_cwd ? `（路径：${session.project_cwd}）` : ''}`,
+    `所属项目：${session.project_name || '通用'}${session.project_cwd ? `（路径：${session.project_cwd}）` : ''}`,
     `会话标题：${session.title}`,
     dismissed.length > 0
       ? `\n【用户此前已拒绝的提议（请勿重复提出语义相似项）】：\n${dismissed.map((d) => `- ${d}`).join('\n')}`
@@ -147,15 +187,17 @@ export async function distillSessionById(sessionId: string): Promise<DistillSess
   for (const item of items.slice(0, 12)) {
     if (!item || typeof item.text !== 'string' || !item.text.trim()) continue;
     const scope: MemoryScope =
-      item.scope === 'global' || session.space_key === 'global' ? 'global' : 'project';
-    const targetSpace = scope === 'global' ? 'global' : session.space_key;
+      item.scope === 'global' || !session.project_key ? 'global' : 'project';
+    const targetProjectKey = scope === 'global' ? '' : session.project_key;
 
     try {
       const saved = await saveBrainMemory({
         text: item.text.trim(),
         kind: item.kind,
         scope,
-        spaceKey: targetSpace,
+        projectKey: targetProjectKey,
+        projectName: targetProjectKey ? session.project_name : '',
+        projectRoot: targetProjectKey ? session.project_cwd : '',
         agentId: session.agent_type,
         why: typeof item.why === 'string' ? item.why : '',
         tags: Array.isArray(item.tags) ? item.tags.map(String) : [session.agent_type],
@@ -181,22 +223,40 @@ export async function distillSessionById(sessionId: string): Promise<DistillSess
     }
   }
 
-  // Advance cursor only after LLM succeeded and memories were saved
+  const nextSummary =
+    typeof parsed?.session_summary === 'string' && parsed.session_summary.trim()
+      ? [session.summary_text, parsed.session_summary.trim()]
+          .filter(Boolean)
+          .join('\n')
+          .slice(-900)
+      : session.summary_text || '';
+
   await db.run(
     `UPDATE agent_sessions
-     SET cursor_offset = ?, cursor_hash = ?, message_count = ?,
+     SET cursor_offset = ?, cursor_hash = ?, message_count = ?, summary_text = ?,
          status = ?, last_distilled_at = ?, last_error = NULL, updated_at = ?
      WHERE id = ?`,
     [
       nextCursorOffset,
       nextCursorHash,
       slice.totalTurns,
+      nextSummary,
       hasMore ? 'discovered' : 'distilled',
       now,
       now,
       sessionId,
     ]
   );
+
+  await upsertFtsSession({
+    id: sessionId,
+    project_key: session.project_key,
+    project_name: session.project_name,
+    agent_type: session.agent_type,
+    title: session.title,
+    summary_text: nextSummary,
+    project_cwd: session.project_cwd,
+  }).catch(() => {});
 
   return {
     sessionId,
@@ -206,16 +266,18 @@ export async function distillSessionById(sessionId: string): Promise<DistillSess
     createdCandidate,
     reinforced,
     skippedDismissed,
+    redactedSecrets,
     hasMore,
   };
 }
 
-/** 批量增量蒸馏所有待处理的 L4 会话（每次最多处理 maxSessions 个，防止长阻塞） */
-export async function distillPendingSessions(options: {
-  maxSessions?: number;
-  scanFirst?: boolean;
-} = {}): Promise<{
-  scanned?: { discovered: number; created: number; updated: number };
+export async function distillPendingSessions(
+  options: {
+    maxSessions?: number;
+    scanFirst?: boolean;
+  } = {}
+): Promise<{
+  scanned?: { discovered: number; created: number; updated: number; blocked: number };
   processed: DistillSessionResult[];
   errors: Array<{ sessionId: string; title: string; error: string }>;
 }> {
@@ -226,7 +288,12 @@ export async function distillPendingSessions(options: {
       enabledAgents: settings.enabled_agents,
       lookbackDays: settings.distill_lookback_days,
     });
-    scanned = { discovered: res.discovered, created: res.created, updated: res.updated };
+    scanned = {
+      discovered: res.discovered,
+      created: res.created,
+      updated: res.updated,
+      blocked: res.blocked,
+    };
   }
 
   const db = await getDb();
@@ -258,23 +325,19 @@ export async function distillPendingSessions(options: {
   return { scanned, processed, errors };
 }
 
-/**
- * 响应外部 Agent Hook（例如 Claude Code Stop / SessionEnd Hook）：
- * 接收 cwd / agent / session_id 信号，近实时扫描该 Agent 并触发单会话增量蒸馏。
- */
 export async function handleAgentSessionHook(payload: {
   agent?: string;
   cwd?: string;
   session_id?: string;
   distill?: boolean;
 }): Promise<{
-  spaceKey: string;
+  projectKey: string;
   scanned: number;
   distilled?: DistillSessionResult;
 }> {
   const settings = await getBrainSettings();
-  const resolved = await resolveProjectSpaceFromCwd(payload.cwd);
-  const spaceKey = await ensureProjectSpace(resolved);
+  const resolved = await resolveProjectFromCwd(payload.cwd);
+  const projectKey = resolved?.projectKey ?? '';
 
   const scanRes = await scanLocalAgentSessions({
     enabledAgents: settings.enabled_agents,
@@ -283,7 +346,7 @@ export async function handleAgentSessionHook(payload: {
   });
 
   if (payload.distill === false) {
-    return { spaceKey, scanned: scanRes.discovered };
+    return { projectKey, scanned: scanRes.discovered };
   }
 
   const db = await getDb();
@@ -294,10 +357,10 @@ export async function handleAgentSessionHook(payload: {
       [payload.session_id]
     )) as { id: string } | undefined;
   }
-  if (!targetRow) {
+  if (!targetRow && projectKey) {
     targetRow = (await db.get(
-      `SELECT id FROM agent_sessions WHERE status = 'discovered' AND space_key = ? ORDER BY session_updated_at DESC LIMIT 1`,
-      [spaceKey]
+      `SELECT id FROM agent_sessions WHERE status = 'discovered' AND project_key = ? ORDER BY session_updated_at DESC LIMIT 1`,
+      [projectKey]
     )) as { id: string } | undefined;
   }
   if (!targetRow) {
@@ -307,9 +370,9 @@ export async function handleAgentSessionHook(payload: {
   }
 
   if (!targetRow) {
-    return { spaceKey, scanned: scanRes.discovered };
+    return { projectKey, scanned: scanRes.discovered };
   }
 
   const distilled = await distillSessionById(targetRow.id);
-  return { spaceKey, scanned: scanRes.discovered, distilled };
+  return { projectKey, scanned: scanRes.discovered, distilled };
 }

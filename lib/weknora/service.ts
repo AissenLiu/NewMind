@@ -61,6 +61,7 @@ import type {
   EnrichedKnowledgeBase,
   KbDocumentOrigin,
   KbMcpAccess,
+  KbRole,
   WeKnoraChunk,
   WeKnoraKnowledge,
   WeKnoraModel,
@@ -261,28 +262,31 @@ export async function syncModelsToWeKnora(): Promise<{
   return { embeddingModelId, chatModelId, rerankModelId, vlmModelId };
 }
 
-export async function listEnrichedKnowledgeBases(): Promise<EnrichedKnowledgeBase[]> {
-  const [kbs, perms, kbSettings] = await Promise.all([
+export async function listEnrichedKnowledgeBases(options?: {
+  includeSystem?: boolean;
+}): Promise<EnrichedKnowledgeBase[]> {
+  const [kbs, perms] = await Promise.all([
     wkListKnowledgeBases(),
     getAllKbPermissions(),
-    getKbSettings(),
   ]);
 
-  const enriched = kbs.map((kb, index) => {
-    const perm = perms.get(kb.id);
-    const isNotesKb = Boolean(
-      perm?.isNotesKb || (kbSettings.notesKbId && kb.id === kbSettings.notesKbId)
-    );
-    return {
-      item: {
-        ...kb,
-        mcp_access: perm?.mcpAccess ?? 'readonly',
-        is_notes_kb: isNotesKb,
-      },
-      sortOrder: perm?.sortOrder ?? 0,
-      originalIndex: index,
-    };
-  });
+  const enriched = kbs
+    .map((kb, index) => {
+      const perm = perms.get(kb.id);
+      const kbRole: KbRole = perm?.kbRole ?? 'user';
+      const isHiddenInUi = Boolean(perm?.isHiddenInUi || kbRole !== 'user');
+      return {
+        item: {
+          ...kb,
+          mcp_access: perm?.mcpAccess ?? 'readonly',
+          kb_role: kbRole,
+          is_hidden_in_ui: isHiddenInUi,
+        },
+        sortOrder: perm?.sortOrder ?? 0,
+        originalIndex: index,
+      };
+    })
+    .filter((entry) => options?.includeSystem || !entry.item.is_hidden_in_ui);
 
   enriched.sort((a, b) => {
     const aHas = a.sortOrder > 0;
@@ -300,15 +304,15 @@ export async function reorderKnowledgeBases(orderedIds: string[]): Promise<void>
 }
 
 export async function getEnrichedKnowledgeBase(kbId: string): Promise<EnrichedKnowledgeBase> {
-  const [kb, perm, kbSettings] = await Promise.all([
+  const [kb, perm] = await Promise.all([
     wkGetKnowledgeBase(kbId),
     getKbPermission(kbId),
-    getKbSettings(),
   ]);
   return {
     ...kb,
     mcp_access: perm.mcpAccess,
-    is_notes_kb: Boolean(perm.isNotesKb || (kbSettings.notesKbId && kb.id === kbSettings.notesKbId)),
+    kb_role: perm.kbRole,
+    is_hidden_in_ui: Boolean(perm.isHiddenInUi || perm.kbRole !== 'user'),
   };
 }
 
@@ -343,7 +347,8 @@ export async function createKnowledgeBaseWithMeta(params: {
   name: string;
   description?: string;
   mcpAccess?: KbMcpAccess;
-  isNotesKb?: boolean;
+  kbRole?: KbRole;
+  isHiddenInUi?: boolean;
   chunkSize?: number;
   chunkOverlap?: number;
 }): Promise<EnrichedKnowledgeBase> {
@@ -371,12 +376,15 @@ export async function createKnowledgeBaseWithMeta(params: {
   });
 
   const access: KbMcpAccess = params.mcpAccess ?? 'readonly';
-  await setKbPermission(created.id, access, Boolean(params.isNotesKb));
+  const kbRole: KbRole = params.kbRole ?? 'user';
+  const isHiddenInUi = Boolean(params.isHiddenInUi || kbRole !== 'user');
+  await setKbPermission(created.id, access, { kbRole, isHiddenInUi });
 
   return {
     ...created,
     mcp_access: access,
-    is_notes_kb: Boolean(params.isNotesKb),
+    kb_role: kbRole,
+    is_hidden_in_ui: isHiddenInUi,
   };
 }
 
@@ -390,13 +398,18 @@ export async function updateKnowledgeBaseWithMeta(
     chunkOverlap?: number;
   }
 ): Promise<EnrichedKnowledgeBase> {
+  const existingPerm = await getKbPermission(kbId);
+  if (existingPerm.kbRole !== 'user') {
+    throw new Error('系统内部索引库不允许手动修改');
+  }
+
   const hasUpstreamChange =
     params.name !== undefined ||
     params.description !== undefined ||
     params.chunkSize !== undefined ||
     params.chunkOverlap !== undefined;
 
-  let kb = hasUpstreamChange
+  const kb = hasUpstreamChange
     ? await wkPatchKnowledgeBase(kbId, {
         name: params.name?.trim(),
         description: params.description?.trim(),
@@ -415,22 +428,25 @@ export async function updateKnowledgeBaseWithMeta(
   }
 
   const perm = await getKbPermission(kbId);
-  const kbSettings = await getKbSettings();
 
   return {
     ...kb,
     mcp_access: perm.mcpAccess,
-    is_notes_kb: Boolean(perm.isNotesKb || (kbSettings.notesKbId && kb.id === kbSettings.notesKbId)),
+    kb_role: perm.kbRole,
+    is_hidden_in_ui: Boolean(perm.isHiddenInUi || perm.kbRole !== 'user'),
   };
 }
 
-export async function deleteKnowledgeBaseWithMeta(kbId: string): Promise<void> {
+export async function deleteKnowledgeBaseWithMeta(
+  kbId: string,
+  options?: { allowSystem?: boolean }
+): Promise<void> {
+  const perm = await getKbPermission(kbId);
+  if (perm.kbRole !== 'user' && !options?.allowSystem) {
+    throw new Error('系统内部索引库不允许手动删除');
+  }
   await wkDeleteKnowledgeBase(kbId);
   await deleteKbPermission(kbId);
-  const kbSettings = await getKbSettings();
-  if (kbSettings.notesKbId === kbId) {
-    await updateKbSettings({ notesKbId: '' });
-  }
 }
 
 export async function listEnrichedDocuments(
@@ -449,7 +465,6 @@ export async function listEnrichedDocuments(
       return {
         ...doc,
         source_origin: meta?.sourceOrigin ?? (doc.channel === 'mcp' ? 'mcp' : 'ui'),
-        note_id: meta?.noteId ?? null,
       };
     }),
   };
@@ -486,8 +501,10 @@ export async function ingestFileDocument(params: {
     knowledgeId: doc.id,
     kbId: params.kbId,
     sourceOrigin: params.origin,
+    title: doc.title || params.fileName,
+    fileType: doc.file_type || params.fileName.split('.').pop() || 'file',
   });
-  return { ...doc, source_origin: params.origin, note_id: null };
+  return { ...doc, source_origin: params.origin };
 }
 
 export async function ingestUrlDocument(params: {
@@ -507,8 +524,10 @@ export async function ingestUrlDocument(params: {
     knowledgeId: doc.id,
     kbId: params.kbId,
     sourceOrigin: params.origin,
+    title: doc.title || params.title || params.url.trim(),
+    fileType: 'url',
   });
-  return { ...doc, source_origin: params.origin, note_id: null };
+  return { ...doc, source_origin: params.origin };
 }
 
 export async function ingestTextDocument(params: {
@@ -517,7 +536,6 @@ export async function ingestTextDocument(params: {
   content: string;
   tagId?: string;
   origin: KbDocumentOrigin;
-  noteId?: string | null;
 }): Promise<EnrichedKnowledge> {
   const doc = await wkCreateManualKnowledge(params.kbId, {
     title: params.title.trim() || '未命名文档',
@@ -529,9 +547,10 @@ export async function ingestTextDocument(params: {
     knowledgeId: doc.id,
     kbId: params.kbId,
     sourceOrigin: params.origin,
-    noteId: params.noteId ?? null,
+    title: doc.title || params.title.trim() || '未命名文档',
+    fileType: 'manual',
   });
-  return { ...doc, source_origin: params.origin, note_id: params.noteId ?? null };
+  return { ...doc, source_origin: params.origin };
 }
 
 export async function removeDocumentWithMeta(knowledgeId: string): Promise<void> {
@@ -649,21 +668,15 @@ export async function moveDocumentsBatchToKnowledgeBase(params: {
     throw new Error('文档已经位于目标知识库中');
   }
 
-  const [sourceKb, targetKb, metaMap, kbSettings] = await Promise.all([
+  const [sourceKb, targetKb, sourcePerm, targetPerm] = await Promise.all([
     wkGetKnowledgeBase(params.sourceKbId),
     wkGetKnowledgeBase(params.targetKbId),
-    getDocumentMetaMap(params.sourceKbId),
-    getKbSettings(),
+    getKbPermission(params.sourceKbId),
+    getKbPermission(params.targetKbId),
   ]);
 
-  for (const id of uniqueIds) {
-    const meta = metaMap.get(id);
-    if (
-      meta?.sourceOrigin === 'note_sync' ||
-      (kbSettings.notesKbId && params.sourceKbId === kbSettings.notesKbId && meta?.noteId)
-    ) {
-      throw new Error('所选文档包含「我的笔记」同步文档，暂不支持移出到其他知识库');
-    }
+  if (sourcePerm.kbRole !== 'user' || targetPerm.kbRole !== 'user') {
+    throw new Error('系统内部索引库不支持跨库移动文档');
   }
 
   let effectiveMode: 'reuse_vectors' | 'reparse' = params.mode || 'reuse_vectors';
@@ -761,11 +774,10 @@ export async function moveDocumentToKnowledgeBase(params: {
   effectiveMode: 'reuse_vectors' | 'reparse';
   targetKbName: string;
 }> {
-  const [doc, targetKb, metaMap, kbSettings] = await Promise.all([
+  const [doc, targetKb, targetPerm] = await Promise.all([
     wkGetKnowledge(params.knowledgeId),
     wkGetKnowledgeBase(params.targetKbId),
-    getDocumentMetaMap(),
-    getKbSettings(),
+    getKbPermission(params.targetKbId),
   ]);
 
   const sourceKbId = params.sourceKbId || doc.knowledge_base_id;
@@ -776,9 +788,9 @@ export async function moveDocumentToKnowledgeBase(params: {
     throw new Error('文档已经位于目标知识库中');
   }
 
-  const meta = metaMap.get(params.knowledgeId);
-  if (meta?.sourceOrigin === 'note_sync' || (kbSettings.notesKbId && sourceKbId === kbSettings.notesKbId && meta?.noteId)) {
-    throw new Error('「我的笔记」同步文档与笔记模块双向绑定，暂不支持移出到其他知识库');
+  const sourcePerm = await getKbPermission(sourceKbId);
+  if (sourcePerm.kbRole !== 'user' || targetPerm.kbRole !== 'user') {
+    throw new Error('系统内部索引库不支持跨库移动文档');
   }
 
   if ((doc.parse_status || '').toLowerCase() !== 'completed') {
@@ -1123,14 +1135,12 @@ export async function enableWikiForKnowledgeBase(
   }
 
   const perm = await getKbPermission(kbId);
-  const kbSettings = await getKbSettings();
   return {
     kb: {
       ...updated,
       mcp_access: perm.mcpAccess,
-      is_notes_kb: Boolean(
-        perm.isNotesKb || (kbSettings.notesKbId && updated.id === kbSettings.notesKbId)
-      ),
+      kb_role: perm.kbRole,
+      is_hidden_in_ui: Boolean(perm.isHiddenInUi || perm.kbRole !== 'user'),
     },
     rebuildTriggered,
     rebuildWarning,
@@ -1142,13 +1152,11 @@ export async function disableWikiForKnowledgeBase(kbId: string): Promise<Enriche
     indexing_strategy: { wiki_enabled: false },
   });
   const perm = await getKbPermission(kbId);
-  const kbSettings = await getKbSettings();
   return {
     ...updated,
     mcp_access: perm.mcpAccess,
-    is_notes_kb: Boolean(
-      perm.isNotesKb || (kbSettings.notesKbId && updated.id === kbSettings.notesKbId)
-    ),
+    kb_role: perm.kbRole,
+    is_hidden_in_ui: Boolean(perm.isHiddenInUi || perm.kbRole !== 'user'),
   };
 }
 
@@ -1167,13 +1175,11 @@ export async function updateWikiConfigForKnowledgeBase(
     },
   });
   const perm = await getKbPermission(kbId);
-  const kbSettings = await getKbSettings();
   return {
     ...updated,
     mcp_access: perm.mcpAccess,
-    is_notes_kb: Boolean(
-      perm.isNotesKb || (kbSettings.notesKbId && updated.id === kbSettings.notesKbId)
-    ),
+    kb_role: perm.kbRole,
+    is_hidden_in_ui: Boolean(perm.isHiddenInUi || perm.kbRole !== 'user'),
   };
 }
 

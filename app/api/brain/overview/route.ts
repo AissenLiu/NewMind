@@ -5,7 +5,7 @@ import { getBrainSettings } from '@/lib/brain/settings';
 import {
   detectPromotionSuggestions,
   listBrainMemories,
-  listBrainSpaces,
+  listBrainProjects,
 } from '@/lib/brain/memory-service';
 import { getLatestDreamLog } from '@/lib/brain/dreamer';
 import { previewLocalAgentSessions } from '@/lib/brain/sessions/scanner';
@@ -250,8 +250,8 @@ export async function GET(request: Request) {
           b.totalRecentCalls - a.totalRecentCalls
       );
 
-    const [spaces, latestDream, promotions, pendingCandidates, localPreview] = await Promise.all([
-      license.active ? listBrainSpaces() : Promise.resolve([]),
+    const [projects, latestDream, promotions, pendingCandidates, localPreview] = await Promise.all([
+      license.active ? listBrainProjects() : Promise.resolve([]),
       license.active ? getLatestDreamLog() : Promise.resolve(null),
       license.active ? detectPromotionSuggestions() : Promise.resolve([]),
       license.active
@@ -262,7 +262,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       proActive: license.active,
-      mcpMode: settings.mcp_mode,
       counts: {
         activeMemories: Number(memCounts?.active || 0),
         candidateMemories: Number(memCounts?.candidate || 0),
@@ -270,7 +269,7 @@ export async function GET(request: Request) {
         sessionsTotal: Number(sessCounts?.total || 0),
         sessionsPending: Number(sessCounts?.pending || 0),
         todayMcpCalls: Number(mcpCountRow?.count || 0),
-        spacesCount: spaces.length,
+        projectsCount: projects.length,
         activeTasks: Number(tasksCountRow?.count || 0),
         notesTotal: Number(notesCountRow?.count || 0),
         kbTotal: Number(kbCountRow?.count || 0),
@@ -286,7 +285,7 @@ export async function GET(request: Request) {
       mcpClients,
       recentMcpLogs: enrichedLogs,
       pendingCandidates,
-      spaces,
+      projects,
       latestDream,
       promotions,
       localPreview,
@@ -297,7 +296,7 @@ export async function GET(request: Request) {
         digest_last_published_at: settings.digest_last_published_at,
         digest_synced_count: settings.digest_targets.filter((t) => t.synced).length,
         dream_last_run_at: settings.dream_last_run_at,
-        mcp_mode: settings.mcp_mode,
+        privacy_redact_enabled: settings.privacy_redact_enabled,
       },
     });
   } catch (err) {

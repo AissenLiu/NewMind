@@ -3,8 +3,9 @@ import { getDb } from '@/lib/db';
 import { callLlmJson } from '@/lib/llm';
 import type { BrainMemoryRecord, MemoryKind } from '@/lib/brain/types';
 import { getBrainSettings } from '@/lib/brain/settings';
-import { isFixedMemory, listBrainMemories } from '@/lib/brain/memory-service';
-import { jaccardSimilarity, tokenizeBilingual } from '@/lib/brain/strength';
+import { getBrainMemory, isFixedMemory, listBrainMemories } from '@/lib/brain/memory-service';
+import { deleteFtsMemory, upsertFtsMemory } from '@/lib/brain/fts';
+import { hasOppositePolarity, jaccardSimilarity, tokenizeBilingual } from '@/lib/brain/strength';
 
 export interface DreamChangeEntry {
   action: 'merge' | 'archive' | 'prune_unreviewed';
@@ -28,8 +29,8 @@ interface DreamLlmResponse {
   }>;
 }
 
-const DREAM_SYSTEM_PROMPT = `你是 NewMind 第五层「中枢大脑」的夜间记忆整理器（Dreaming / Tidy）。
-我会给你同一归属空间内一组可能重复、高度相似或已过时的记忆条目（带编号 n1, n2...）。
+const DREAM_SYSTEM_PROMPT = `你是 NewMind 第五层「One Brain 个人大脑」的夜间记忆整理器（Dreaming / Tidy）。
+我会给你同一归属分组内一组可能重复、高度相似或已过时的记忆条目（带编号 n1, n2...）。
 
 严格规则：
 1. 标记为 [FIXED] 的条目是用户亲手编写或置顶锁定的，**绝对禁止修改其内容，也绝对禁止归档它**；如果其他普通条目与 [FIXED] 重复，可以合并到 [FIXED] 条目中（保留 [FIXED] 为主体）。
@@ -74,6 +75,7 @@ function clusterAlikeMemories(memories: BrainMemoryRecord[]): BrainMemoryRecord[
       if (group.length >= 12) break;
       const b = memories[j];
       if (visited.has(b.id)) continue;
+      if (hasOppositePolarity(a.text, b.text)) continue;
       const sim = jaccardSimilarity(tokA, tokenMap.get(b.id)!);
       if (sim >= 0.32) {
         group.push(b);
@@ -81,7 +83,6 @@ function clusterAlikeMemories(memories: BrainMemoryRecord[]): BrainMemoryRecord[
     }
 
     if (group.length >= 2) {
-      // Skip groups that contain ONLY fixed memories (cannot merge two user-fixed items)
       if (group.every((m) => isFixedMemory(m))) continue;
       group.forEach((m) => visited.add(m.id));
       groups.push(group);
@@ -104,7 +105,7 @@ export async function runBrainDream(): Promise<{
   const nowIso = now.toISOString();
   const changes: DreamChangeEntry[] = [];
 
-  // 1. Prune unreviewed distilled candidates older than 30 days (no LLM needed)
+  // 1. 超过 30 天未审核的自动蒸馏候选自动归档
   const cutoff30d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
   const staleCandidates = (await db.all(
     `SELECT id, status FROM brain_memories
@@ -118,6 +119,7 @@ export async function runBrainDream(): Promise<{
       `UPDATE brain_memories SET status = 'archived', updated_at = ? WHERE id = ?`,
       [nowIso, row.id]
     );
+    await deleteFtsMemory(row.id).catch(() => {});
     changes.push({
       action: 'prune_unreviewed',
       archived_id: row.id,
@@ -127,24 +129,23 @@ export async function runBrainDream(): Promise<{
     prunedCount++;
   }
 
-  // 2. Group similar active/candidate memories per space and let LLM merge/tidy
+  // 2. 按轻量 project_key 分组聚类整理（通用归 ''，各项目各自聚类避免跨项目误合并）
   const all = await listBrainMemories({ status: 'all', limit: 500 });
   const live = all.filter((m) => m.status === 'active' || m.status === 'candidate');
-  const bySpace = new Map<string, BrainMemoryRecord[]>();
+  const byProject = new Map<string, BrainMemoryRecord[]>();
   for (const m of live) {
-    const arr = bySpace.get(m.space_key) ?? [];
+    const arr = byProject.get(m.project_key) ?? [];
     arr.push(m);
-    bySpace.set(m.space_key, arr);
+    byProject.set(m.project_key, arr);
   }
 
   let mergedCount = 0;
   let archivedCount = 0;
 
-  for (const [spaceKey, list] of bySpace.entries()) {
+  for (const [projectKey, list] of byProject.entries()) {
     const groups = clusterAlikeMemories(list);
     if (groups.length === 0) continue;
 
-    // Flatten up to 40 memories per space into one compact prompt
     const indexed: BrainMemoryRecord[] = [];
     const lines: string[] = [];
     for (const grp of groups) {
@@ -161,24 +162,25 @@ export async function runBrainDream(): Promise<{
     }
 
     if (indexed.length < 2) continue;
+    const projectName = list[0]?.project_name || (projectKey ? projectKey : '通用');
+    const projectRoot = list[0]?.project_root || '';
 
     let llmRes: DreamLlmResponse;
     try {
       llmRes = await callLlmJson<DreamLlmResponse>({
         systemPrompt: DREAM_SYSTEM_PROMPT,
-        userPrompt: `归属空间：${spaceKey}\n\n候选相似记忆分组：\n${lines.join('\n')}`,
+        userPrompt: `归属分组：${projectName}\n\n候选相似记忆分组：\n${lines.join('\n')}`,
         temperature: 0.15,
         timeoutMs: 60_000,
         modelOverride: settings.distill_model_override || undefined,
       });
     } catch (err) {
-      console.warn(`[brain/dream] 空间 ${spaceKey} 整理失败:`, err);
+      console.warn(`[brain/dream] 分组 ${projectName} 整理失败:`, err);
       continue;
     }
 
     const touchedIds = new Set<string>();
 
-    // Apply merges safely
     for (const merge of llmRes.merges ?? []) {
       const members = (merge.indices ?? [])
         .map((n) => indexed[n - 1])
@@ -186,7 +188,7 @@ export async function runBrainDream(): Promise<{
       if (members.length < 2) continue;
 
       const fixedMembers = members.filter((m) => isFixedMemory(m));
-      if (fixedMembers.length >= 2) continue; // Never merge two user-fixed memories
+      if (fixedMembers.length >= 2) continue;
 
       const prevStatuses: Record<string, string> = {};
       members.forEach((m) => {
@@ -201,7 +203,6 @@ export async function runBrainDream(): Promise<{
 
       let keptId: string;
       if (fixedMembers.length === 1) {
-        // Keep the user-fixed memory untouched in text, absorb uses & tags
         keptId = fixedMembers[0].id;
         await db.run(
           `UPDATE brain_memories
@@ -210,21 +211,22 @@ export async function runBrainDream(): Promise<{
           [JSON.stringify(mergedTags), JSON.stringify(mergedDays), totalUses, nowIso, keptId]
         );
       } else {
-        // Create new consolidated memory
         keptId = randomUUID();
         const primaryKind: MemoryKind = members[0].kind;
         const text = (merge.merged_text || members[0].text).trim().slice(0, 1200);
         const why = (merge.merged_why || members[0].why).trim().slice(0, 400);
         await db.run(
           `INSERT INTO brain_memories
-           (id, space_key, kind, scope, text, why, tags_json, origin, status,
-            is_pinned, is_user_edited, use_count, reinforced_days_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'distilled', ?, 0, 0, ?, ?, ?, ?)`,
+           (id, project_key, project_name, project_root, kind, scope, text, why, tags_json,
+            origin, status, is_pinned, is_user_edited, use_count, reinforced_days_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'distilled', ?, 0, 0, ?, ?, ?, ?)`,
           [
             keptId,
-            spaceKey,
+            projectKey,
+            projectKey ? projectName : '',
+            projectKey ? projectRoot : '',
             primaryKind,
-            spaceKey === 'global' ? 'global' : 'project',
+            projectKey ? 'project' : 'global',
             text,
             why,
             JSON.stringify(mergedTags),
@@ -237,6 +239,9 @@ export async function runBrainDream(): Promise<{
         );
       }
 
+      const keptMem = await getBrainMemory(keptId);
+      if (keptMem) await upsertFtsMemory(keptMem).catch(() => {});
+
       const supersededIds: string[] = [];
       for (const m of members) {
         if (m.id === keptId) continue;
@@ -244,6 +249,7 @@ export async function runBrainDream(): Promise<{
           `UPDATE brain_memories SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?`,
           [keptId, nowIso, m.id]
         );
+        await deleteFtsMemory(m.id).catch(() => {});
         supersededIds.push(m.id);
       }
 
@@ -257,7 +263,6 @@ export async function runBrainDream(): Promise<{
       mergedCount++;
     }
 
-    // Apply archives safely (NEVER archive user-fixed memories)
     for (const arch of llmRes.archives ?? []) {
       const mem = indexed[(arch.index ?? 0) - 1];
       if (!mem || touchedIds.has(mem.id) || isFixedMemory(mem)) continue;
@@ -266,6 +271,7 @@ export async function runBrainDream(): Promise<{
         `UPDATE brain_memories SET status = 'archived', updated_at = ? WHERE id = ?`,
         [nowIso, mem.id]
       );
+      await deleteFtsMemory(mem.id).catch(() => {});
       changes.push({
         action: 'archive',
         archived_id: mem.id,
@@ -319,20 +325,21 @@ export async function undoLastBrainDream(): Promise<{
 
   for (const ch of changes) {
     if (ch.action === 'merge') {
-      // Restore superseded members
       for (const [memId, prevStatus] of Object.entries(ch.previous_statuses)) {
         await db.run(
           `UPDATE brain_memories SET status = ?, superseded_by = NULL, updated_at = ? WHERE id = ?`,
           [prevStatus, now, memId]
         );
+        const restored = await getBrainMemory(memId);
+        if (restored) await upsertFtsMemory(restored).catch(() => {});
         restoredCount++;
       }
-      // Remove newly synthesized merged row if it wasn't one of the original members and user hasn't edited it
       if (ch.kept_id && !ch.previous_statuses[ch.kept_id]) {
         await db.run(
           `DELETE FROM brain_memories WHERE id = ? AND is_user_edited = 0`,
           [ch.kept_id]
         );
+        await deleteFtsMemory(ch.kept_id).catch(() => {});
       }
     } else if (ch.archived_id) {
       const prevStatus = ch.previous_statuses[ch.archived_id] || 'active';
@@ -340,6 +347,8 @@ export async function undoLastBrainDream(): Promise<{
         `UPDATE brain_memories SET status = ?, updated_at = ? WHERE id = ? AND is_user_edited = 0`,
         [prevStatus, now, ch.archived_id]
       );
+      const restored = await getBrainMemory(ch.archived_id);
+      if (restored) await upsertFtsMemory(restored).catch(() => {});
       restoredCount++;
     }
   }
@@ -363,7 +372,9 @@ export async function getLatestDreamLog(): Promise<{
   const db = await getDb();
   const row = (await db.get(
     `SELECT * FROM brain_dream_logs ORDER BY created_at DESC LIMIT 1`
-  )) as { id: string; summary: string; changes_json: string; undone: number; created_at: string } | undefined;
+  )) as
+    | { id: string; summary: string; changes_json: string; undone: number; created_at: string }
+    | undefined;
   if (!row) return null;
   let count = 0;
   try {

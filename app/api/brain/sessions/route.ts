@@ -33,7 +33,8 @@ export async function GET(request: Request) {
         db.all<
           Array<{
             id: string;
-            space_key: string;
+            project_key: string;
+            project_name: string;
             kind: string;
             status: string;
             text: string;
@@ -42,7 +43,7 @@ export async function GET(request: Request) {
             created_at: string;
           }>
         >(
-          `SELECT id, space_key, kind, status, text, why, source_excerpt, created_at
+          `SELECT id, project_key, project_name, kind, status, text, why, source_excerpt, created_at
            FROM brain_memories
            WHERE source_session_id = ?
            ORDER BY created_at DESC`,
@@ -63,11 +64,11 @@ export async function GET(request: Request) {
     const agentType = (url.searchParams.get('agentType') || undefined) as
       | AgentSourceType
       | undefined;
-    const spaceKey = url.searchParams.get('spaceKey') || 'all';
+    const projectKey = url.searchParams.get('projectKey') || 'all';
     const status = url.searchParams.get('status') || 'all';
     const limit = Number(url.searchParams.get('limit') || 80);
 
-    const sessions = await listAgentSessions({ agentType, spaceKey, status, limit });
+    const sessions = await listAgentSessions({ agentType, projectKey, status, limit });
     return NextResponse.json({ sessions });
   } catch (err) {
     return NextResponse.json(
@@ -120,7 +121,7 @@ export async function POST(request: Request) {
       const result = await importWebConversations({
         rawText,
         title: typeof body?.title === 'string' ? body.title : undefined,
-        spaceKey: typeof body?.spaceKey === 'string' ? body.spaceKey : 'global',
+        projectKey: typeof body?.projectKey === 'string' ? body.projectKey : '',
       });
       return NextResponse.json(result, { status: 201 });
     }

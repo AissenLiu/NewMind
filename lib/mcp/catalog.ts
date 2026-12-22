@@ -33,17 +33,17 @@ export const MCP_CORE_TOOLS_CATALOG: McpToolCatalogItem[] = [
   },
   {
     name: 'brain_context',
-    label: '查看湖区空间概览',
+    label: '查看大脑概览',
     readOnly: true,
     description:
-      '列出 Context Lake 已建立的全局与各项目/领域空间、记忆数量及可用能力状态。',
+      '列出 One Brain 当前沉淀的全局记忆、自动识别的活跃项目清单与可用能力状态。',
   },
   {
     name: 'save_memory',
     label: '写入长期记忆',
     readOnly: false,
     description:
-      '仅在对话中明确要求「记住某条规则/偏好/决策」时写入一条精炼长期记忆或技能（平时由后台自动入库）。',
+      '仅在对话中明确要求「记住某条规则/偏好/决策」时写入一条精炼长期记忆（平时由后台自动入库）。',
   },
   {
     name: 'capture_note',

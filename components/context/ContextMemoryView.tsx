@@ -27,9 +27,9 @@ import {
   AGENT_SOURCE_META,
   type AgentSourceType,
   type BrainMemoryRecord,
+  type BrainProjectSummary,
   type BrainPromotionSuggestion,
   type BrainSettingsRecord,
-  type BrainSpaceRecord,
   type MemoryKind,
   type MemorySourceLayer,
 } from '@/lib/brain/types';
@@ -78,7 +78,7 @@ const KIND_LABEL: Record<MemoryKind, string> = {
   profile: '画像',
   rule: '规则',
   preference: '习惯',
-  procedure: '技能',
+  procedure: '流程',
   fact: '项目',
   reference: '索引',
   episode: '决策',
@@ -94,7 +94,7 @@ export default function ContextMemoryView() {
 
   const [viewMode, setViewMode] = useState<MainViewMode>(initialView);
   const [statusTab, setStatusTab] = useState<StatusTab>(initialTab);
-  const [selectedSpace, setSelectedSpace] = useState<string>('all');
+  const [selectedProject, setSelectedProject] = useState<string>('all');
   const [kindFilter, setKindFilter] = useState<MemoryKind | 'all'>('all');
   const [sourceFilter, setSourceFilter] = useState<MemorySourceLayer | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -103,7 +103,7 @@ export default function ContextMemoryView() {
   const [loadingGraph, setLoadingGraph] = useState(false);
 
   const [loading, setLoading] = useState(true);
-  const [spaces, setSpaces] = useState<BrainSpaceRecord[]>([]);
+  const [projects, setProjects] = useState<BrainProjectSummary[]>([]);
   const [memories, setMemories] = useState<BrainMemoryRecord[]>([]);
   const [candidateCount, setCandidateCount] = useState(0);
   const [promotions, setPromotions] = useState<BrainPromotionSuggestion[]>([]);
@@ -119,7 +119,7 @@ export default function ContextMemoryView() {
   const [draftText, setDraftText] = useState('');
   const [draftWhy, setDraftWhy] = useState('');
   const [draftKind, setDraftKind] = useState<MemoryKind>('fact');
-  const [draftSpace, setDraftSpace] = useState('global');
+  const [draftProject, setDraftProject] = useState('global');
   const [savingDraft, setSavingDraft] = useState(false);
 
   // New memory modal
@@ -127,13 +127,9 @@ export default function ContextMemoryView() {
   const [newText, setNewText] = useState('');
   const [newWhy, setNewWhy] = useState('');
   const [newKind, setNewKind] = useState<MemoryKind>('rule');
-  const [newSpace, setNewSpace] = useState('global');
+  const [newProject, setNewProject] = useState('global');
   const [newPinned, setNewPinned] = useState(false);
   const [creating, setCreating] = useState(false);
-
-  // New space inline
-  const [showAddSpace, setShowAddSpace] = useState(false);
-  const [newSpaceName, setNewSpaceName] = useState('');
 
   const [tidying, setTidying] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -155,7 +151,7 @@ export default function ContextMemoryView() {
       ]);
       if (ovRes.ok) {
         const ov = await ovRes.json();
-        setSpaces(ov.spaces || []);
+        setProjects(ov.projects || []);
         setCandidateCount(Number(ov.counts?.candidateMemories || 0));
         setPromotions(ov.promotions || []);
         setLatestDream(ov.latestDream || null);
@@ -205,25 +201,28 @@ export default function ContextMemoryView() {
     }
   }, [viewMode, loadGraph]);
 
-  const spaceNameMap = useMemo(() => {
+  const projectNameMap = useMemo(() => {
     const map = new Map<string, string>();
-    for (const s of spaces) map.set(s.space_key, s.kind === 'global' ? '全局' : s.name);
+    map.set('global', '通用');
+    for (const p of projects) {
+      map.set(p.project_key, p.project_key === 'global' ? '通用' : p.name);
+    }
     return map;
-  }, [spaces]);
+  }, [projects]);
 
   const filtered = useMemo(() => {
     return memories.filter((m) => {
-      if (selectedSpace !== 'all' && m.space_key !== selectedSpace) return false;
+      if (selectedProject !== 'all' && m.project_key !== selectedProject) return false;
       if (kindFilter !== 'all' && m.kind !== kindFilter) return false;
       if (sourceFilter !== 'all' && m.source_layer !== sourceFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
-        const hay = `${m.text} ${m.why} ${m.tags.join(' ')} ${m.space_key} ${m.source_title}`.toLowerCase();
+        const hay = `${m.text} ${m.why} ${m.tags.join(' ')} ${m.project_key} ${m.project_name} ${m.source_title}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [memories, selectedSpace, kindFilter, sourceFilter, searchQuery]);
+  }, [memories, selectedProject, kindFilter, sourceFilter, searchQuery]);
 
   const selectedMemory = useMemo(
     () => memories.find((m) => m.id === selectedId) ?? null,
@@ -235,7 +234,7 @@ export default function ContextMemoryView() {
     setDraftText(mem.text);
     setDraftWhy(mem.why);
     setDraftKind(mem.kind);
-    setDraftSpace(mem.space_key);
+    setDraftProject(mem.project_key);
   };
 
   const handleSaveInspector = async () => {
@@ -249,7 +248,8 @@ export default function ContextMemoryView() {
           text: draftText.trim(),
           why: draftWhy.trim(),
           kind: draftKind,
-          space_key: draftSpace,
+          project_key: draftProject,
+          project_name: draftProject === 'global' ? '' : projectNameMap.get(draftProject) || '',
         }),
       });
       if (!res.ok) throw new Error('保存失败');
@@ -297,12 +297,16 @@ export default function ContextMemoryView() {
           text: newText.trim(),
           why: newWhy.trim(),
           kind: newKind,
-          space_key: newSpace,
-          scope: newSpace === 'global' ? 'global' : 'project',
+          project_key: newProject,
+          project_name: newProject === 'global' ? '' : projectNameMap.get(newProject) || '',
+          scope: newProject === 'global' ? 'global' : 'project',
           is_pinned: newPinned,
         }),
       });
-      if (!res.ok) throw new Error('创建失败');
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => null);
+        throw new Error(errJson?.error || '创建失败');
+      }
       setNewText('');
       setNewWhy('');
       setNewPinned(false);
@@ -317,20 +321,21 @@ export default function ContextMemoryView() {
     }
   };
 
-  const handleCreateSpace = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newSpaceName.trim()) return;
-    const res = await fetch('/api/brain/spaces', {
+  const handleArchiveProject = async (projectKey: string, name: string) => {
+    if (projectKey === 'global') return;
+    if (!window.confirm(`确定归档项目「${name}」下的全部活跃记忆吗？归档后可在「已归档」随时恢复。`)) {
+      return;
+    }
+    const res = await fetch('/api/brain/memories', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newSpaceName.trim(), kind: 'project' }),
+      body: JSON.stringify({ action: 'archive_project', projectKey }),
     });
     if (res.ok) {
-      const sp = await res.json();
-      setNewSpaceName('');
-      setShowAddSpace(false);
-      setSelectedSpace(sp.space_key);
+      const json = await res.json();
+      if (selectedProject === projectKey) setSelectedProject('all');
       await refresh();
+      notify(`已归档「${name}」下 ${json.archivedCount ?? 0} 条记忆`);
     }
   };
 
@@ -421,42 +426,20 @@ export default function ContextMemoryView() {
 
   return (
     <div className="flex h-full w-full min-w-0 bg-[var(--surface-canvas)] overflow-hidden">
-      {/* 左栏：极简空间列表（仅在记忆与技能列表视角显示） */}
+      {/* 左栏：One Brain 轻量项目筛选（无需手动建空间，项目由会话与代码库自动识别） */}
       {viewMode === 'list' && (
       <aside className="w-[205px] shrink-0 border-r border-[var(--border-hairline)] bg-[var(--surface-inspector)] flex flex-col overflow-hidden">
         <div className="h-14 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
-          <span className="text-[12px] font-medium text-gray-500">空间</span>
-          <button
-            type="button"
-            onClick={() => setShowAddSpace((v) => !v)}
-            title="新建空间"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
+          <span className="text-[12px] font-medium text-gray-500">项目筛选</span>
+          <span className="font-mono text-[10.5px] text-gray-400">One Brain</span>
         </div>
-
-        {showAddSpace && (
-          <form onSubmit={handleCreateSpace} className="p-2.5 border-b border-[var(--border-hairline)] flex gap-1.5">
-            <input
-              value={newSpaceName}
-              onChange={(e) => setNewSpaceName(e.target.value)}
-              placeholder="空间名..."
-              className="apple-input h-7.5 text-[12px] flex-1"
-              autoFocus
-            />
-            <button type="submit" className="apple-btn-primary h-7.5 px-2 text-[11px]">
-              建
-            </button>
-          </form>
-        )}
 
         <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
           <button
             type="button"
-            onClick={() => setSelectedSpace('all')}
+            onClick={() => setSelectedProject('all')}
             className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors ${
-              selectedSpace === 'all'
+              selectedProject === 'all'
                 ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-medium'
                 : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
             }`}
@@ -468,32 +451,46 @@ export default function ContextMemoryView() {
             <span className="font-mono text-[11px] text-gray-400 tabular-nums">{memories.length}</span>
           </button>
 
-          {spaces.map((sp) => {
-            const active = selectedSpace === sp.space_key;
-            const isGlobal = sp.kind === 'global';
+          {projects.map((proj) => {
+            const active = selectedProject === proj.project_key;
+            const isGlobal = proj.project_key === 'global';
             return (
-              <button
-                key={sp.id}
-                type="button"
-                onClick={() => setSelectedSpace(sp.space_key)}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors ${
+              <div
+                key={proj.project_key}
+                className={`group flex items-center rounded-lg transition-colors ${
                   active
                     ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-medium'
                     : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
                 }`}
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  {isGlobal ? (
-                    <Globe className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-                  ) : (
-                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-                  )}
-                  <span className="truncate">{isGlobal ? '全局' : sp.name}</span>
-                </span>
-                <span className="font-mono text-[11px] text-gray-400 tabular-nums shrink-0">
-                  {statusTab === 'candidate' ? sp.candidate_count ?? 0 : sp.memory_count ?? 0}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedProject(proj.project_key)}
+                  className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-[12.5px]"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    {isGlobal ? (
+                      <Globe className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                    ) : (
+                      <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                    )}
+                    <span className="truncate">{isGlobal ? '通用' : proj.name}</span>
+                  </span>
+                  <span className="font-mono text-[11px] text-gray-400 tabular-nums shrink-0">
+                    {statusTab === 'candidate' ? proj.candidate_count ?? 0 : proj.memory_count ?? 0}
+                  </span>
+                </button>
+                {!isGlobal && proj.memory_count > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleArchiveProject(proj.project_key, proj.name)}
+                    title={`一键归档「${proj.name}」的旧记忆`}
+                    className="hidden group-hover:flex h-6 w-6 mr-1 items-center justify-center rounded text-gray-400 hover:text-gray-900 shrink-0"
+                  >
+                    <Archive className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
             );
           })}
         </div>
@@ -516,7 +513,7 @@ export default function ContextMemoryView() {
                 }`}
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                记忆与技能
+                记忆列表
               </button>
               <button
                 type="button"
@@ -570,7 +567,7 @@ export default function ContextMemoryView() {
             <button
               type="button"
               onClick={() => {
-                setNewSpace(selectedSpace === 'all' ? 'global' : selectedSpace);
+                setNewProject(selectedProject === 'all' ? 'global' : selectedProject);
                 setShowCreate(true);
               }}
               className="apple-btn-primary h-7.5 px-2.5 text-[12px]"
@@ -721,7 +718,11 @@ export default function ContextMemoryView() {
                           {SOURCE_LAYER_LABEL[mem.source_layer] || '手动'}
                         </span>
                         <span>·</span>
-                        <span className="truncate">{spaceNameMap.get(mem.space_key) || mem.space_key}</span>
+                        <span className="truncate">
+                          {mem.project_key === 'global'
+                            ? '通用'
+                            : mem.project_name || projectNameMap.get(mem.project_key) || mem.project_key}
+                        </span>
                         {mem.source_title && (
                           <>
                             <span>·</span>
@@ -803,15 +804,18 @@ export default function ContextMemoryView() {
                 ))}
               </select>
               <select
-                value={draftSpace}
-                onChange={(e) => setDraftSpace(e.target.value)}
+                value={draftProject}
+                onChange={(e) => setDraftProject(e.target.value)}
                 className="apple-input h-8 text-[12px]"
               >
-                {spaces.map((sp) => (
-                  <option key={sp.space_key} value={sp.space_key}>
-                    {sp.kind === 'global' ? '全局' : sp.name}
-                  </option>
-                ))}
+                <option value="global">通用</option>
+                {projects
+                  .filter((p) => p.project_key !== 'global')
+                  .map((p) => (
+                    <option key={p.project_key} value={p.project_key}>
+                      {p.name}
+                    </option>
+                  ))}
               </select>
             </div>
 
@@ -954,15 +958,18 @@ export default function ContextMemoryView() {
                 ))}
               </select>
               <select
-                value={newSpace}
-                onChange={(e) => setNewSpace(e.target.value)}
+                value={newProject}
+                onChange={(e) => setNewProject(e.target.value)}
                 className="apple-input h-8.5 text-[12.5px]"
               >
-                {spaces.map((sp) => (
-                  <option key={sp.space_key} value={sp.space_key}>
-                    {sp.kind === 'global' ? '全局' : sp.name}
-                  </option>
-                ))}
+                <option value="global">通用</option>
+                {projects
+                  .filter((p) => p.project_key !== 'global')
+                  .map((p) => (
+                    <option key={p.project_key} value={p.project_key}>
+                      {p.name}
+                    </option>
+                  ))}
               </select>
             </div>
             <textarea

@@ -48,7 +48,6 @@ import {
   X,
 } from 'lucide-react';
 import ConfirmDialog from '@/components/ConfirmDialog';
-import WikiWorkspacePanel from '@/components/knowledge/WikiWorkspacePanel';
 import { useResizablePane } from '@/hooks/useResizablePane';
 import type {
   EngineRuntimeStatus,
@@ -59,21 +58,12 @@ import type {
   WeKnoraTag,
 } from '@/lib/weknora/types';
 
-type NoteSyncStatus = {
-  notesKbId: string;
-  autoSync: boolean;
-  totalNotes: number;
-  syncedNotes: number;
-  pendingNotes: number;
-  lastSyncedAt: string | null;
-};
-
 type AskSource = WeKnoraSearchResult & {
   knowledge_base_name?: string;
   refIndex: number;
 };
 
-const KB_SIDEBAR_COLLAPSED_KEY = 'focusflow-kb-sidebar-collapsed';
+const KB_SIDEBAR_COLLAPSED_KEY = 'newmind-kb-sidebar-collapsed';
 const DOCS_PAGE_SIZE = 30;
 
 function formatParseStatus(status?: string): { label: string; tone: string } {
@@ -108,7 +98,7 @@ function formatParseStatus(status?: string): { label: string; tone: string } {
 function formatDocFileType(doc: EnrichedKnowledge): string {
   const ft = (doc.file_type || doc.type || '').toLowerCase().trim();
   if (!ft) return '';
-  if (ft === 'manual') return doc.source_origin === 'note_sync' ? '笔记文本' : '文本';
+  if (ft === 'manual') return '文本';
   if (ft === 'url') return '网页';
   if (ft === 'faq') return '问答对';
   return ft.toUpperCase();
@@ -169,30 +159,28 @@ export default function KnowledgeWorkspace() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Active workspace tab
-  const [activeTab, setActiveTab] = useState<'docs' | 'wiki' | 'search'>('docs');
+  const [activeTab, setActiveTab] = useState<'docs' | 'search'>('docs');
 
   // Resizable & collapsible panes
   const [kbSidebarCollapsed, setKbSidebarCollapsed] = useState(false);
   const kbSidebarPane = useResizablePane({
-    storageKey: 'focusflow-kb-sidebar-width',
+    storageKey: 'newmind-kb-sidebar-width',
     defaultWidth: 244,
     minWidth: 200,
     maxWidth: 340,
     direction: 'right',
   });
   const chunkDrawerPane = useResizablePane({
-    storageKey: 'focusflow-kb-chunk-drawer-width',
+    storageKey: 'newmind-kb-chunk-drawer-width',
     defaultWidth: 380,
     minWidth: 310,
     maxWidth: 560,
     direction: 'left',
   });
 
-  // Header & footer popovers
+  // Header popover
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [showNoteSyncPopover, setShowNoteSyncPopover] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const noteSyncPopoverRef = useRef<HTMLDivElement | null>(null);
 
   // Create KB modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -271,10 +259,6 @@ export default function KnowledgeWorkspace() {
   const [editingChunkContent, setEditingChunkContent] = useState('');
   const [savingChunk, setSavingChunk] = useState(false);
 
-  // Note sync
-  const [noteSyncStatus, setNoteSyncStatus] = useState<NoteSyncStatus | null>(null);
-  const [syncingNotes, setSyncingNotes] = useState(false);
-
   // Search & lightweight Q&A tab
   const [searchKbIds, setSearchKbIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -315,24 +299,17 @@ export default function KnowledgeWorkspace() {
     });
   };
 
-  // 点击外部关闭头部下拉菜单与笔记同步浮层
+  // 点击外部关闭头部下拉菜单
   useEffect(() => {
-    if (!showMoreMenu && !showNoteSyncPopover) return;
+    if (!showMoreMenu) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (showMoreMenu && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setShowMoreMenu(false);
-      }
-      if (
-        showNoteSyncPopover &&
-        noteSyncPopoverRef.current &&
-        !noteSyncPopoverRef.current.contains(e.target as Node)
-      ) {
-        setShowNoteSyncPopover(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [showMoreMenu, showNoteSyncPopover]);
+  }, [showMoreMenu]);
 
   // 文档搜索防抖 300ms
   useEffect(() => {
@@ -349,19 +326,9 @@ export default function KnowledgeWorkspace() {
   );
 
   const movableTargetBases = useMemo(
-    () => bases.filter((b) => b.id !== activeKbId && !b.is_notes_kb),
+    () => bases.filter((b) => b.id !== activeKbId),
     [bases, activeKbId]
   );
-
-  const loadNoteSyncStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/kb/notes-sync');
-      if (res.ok) {
-        const data = (await res.json()) as NoteSyncStatus;
-        setNoteSyncStatus(data);
-      }
-    } catch {}
-  }, []);
 
   const loadBasesAndStatus = useCallback(
     async (ensureStart = true, opts?: { silent?: boolean }) => {
@@ -428,8 +395,7 @@ export default function KnowledgeWorkspace() {
 
   useEffect(() => {
     void loadBasesAndStatus(true);
-    void loadNoteSyncStatus();
-  }, [loadBasesAndStatus, loadNoteSyncStatus]);
+  }, [loadBasesAndStatus]);
 
   const loadDocumentsAndTags = useCallback(
     async (kbId: string, opts?: { silent?: boolean; pageOverride?: number }) => {
@@ -611,7 +577,6 @@ export default function KnowledgeWorkspace() {
       });
       setChunkDoc(null);
       showToast('知识库已删除');
-      void loadNoteSyncStatus();
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '删除知识库失败');
     }
@@ -785,11 +750,8 @@ export default function KnowledgeWorkspace() {
   };
 
   const openMoveDocModal = (targets: EnrichedKnowledge[]) => {
-    const valid = targets.filter((d) => d.source_origin !== 'note_sync');
-    if (valid.length === 0) {
-      showToast('「我的笔记」同步文档暂不支持移出到其他知识库');
-      return;
-    }
+    const valid = targets;
+    if (valid.length === 0) return;
     const notReady = valid.filter((d) => (d.parse_status || '').toLowerCase() !== 'completed');
     if (notReady.length > 0) {
       showToast('仅「已就绪」状态的文档支持移动，请先等待解析完成或取消勾选未就绪文档');
@@ -1193,52 +1155,6 @@ export default function KnowledgeWorkspace() {
     }
   };
 
-  const handleSyncNotes = async () => {
-    setSyncingNotes(true);
-    setBannerError(null);
-    try {
-      const res = await fetch('/api/kb/notes-sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'sync' }),
-      });
-      const data = (await res.json()) as {
-        summary?: { created: number; updated: number; deleted: number; skipped: number; failed: number };
-        status?: NoteSyncStatus;
-        error?: string;
-      };
-      if (!res.ok) throw new Error(data.error || '笔记同步失败');
-      if (data.status) setNoteSyncStatus(data.status);
-      if (data.summary) {
-        const s = data.summary;
-        showToast(
-          `笔记增量同步完成：新增 ${s.created}，更新 ${s.updated}，跳过未变 ${s.skipped}${s.deleted ? `，清理 ${s.deleted}` : ''}`
-        );
-      }
-      await loadBasesAndStatus(false, { silent: true });
-      if (activeKbId) void loadDocumentsAndTags(activeKbId, { silent: true });
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '笔记同步失败');
-    } finally {
-      setSyncingNotes(false);
-    }
-  };
-
-  const handleToggleAutoNoteSync = async (checked: boolean) => {
-    try {
-      const res = await fetch('/api/kb/notes-sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'set_auto_sync', autoSync: checked }),
-      });
-      const data = (await res.json()) as { status?: NoteSyncStatus };
-      if (res.ok && data.status) {
-        setNoteSyncStatus(data.status);
-        showToast(checked ? '已开启笔记保存后静默自动同步' : '已关闭笔记自动同步');
-      }
-    } catch {}
-  };
-
   const handleRunSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!searchQuery.trim()) return;
@@ -1578,19 +1494,11 @@ export default function KnowledgeWorkspace() {
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                          {kb.is_notes_kb ? (
-                            <NotebookPen
-                              className={`h-3.5 w-3.5 transition-opacity ${
-                                isActive ? 'text-gray-800' : 'text-gray-400'
-                              } ${bases.length > 1 ? 'group-hover:opacity-0' : ''}`}
-                            />
-                          ) : (
-                            <BookOpen
-                              className={`h-3.5 w-3.5 transition-opacity ${
-                                isActive ? 'text-gray-800' : 'text-gray-400'
-                              } ${bases.length > 1 ? 'group-hover:opacity-0' : ''}`}
-                            />
-                          )}
+                          <BookOpen
+                            className={`h-3.5 w-3.5 transition-opacity ${
+                              isActive ? 'text-gray-800' : 'text-gray-400'
+                            } ${bases.length > 1 ? 'group-hover:opacity-0' : ''}`}
+                          />
                           {bases.length > 1 && (
                             <GripVertical
                               className="absolute inset-0 m-auto h-3.5 w-3.5 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity cursor-grab"
@@ -1623,11 +1531,8 @@ export default function KnowledgeWorkspace() {
             )}
           </div>
 
-          {/* 极简单行底栏：引擎状态 + 笔记同步浮层触发器 + 引擎设置 */}
-          <div
-            ref={noteSyncPopoverRef}
-            className="relative flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2 bg-[var(--surface-elevated)]/60 text-[11.5px]"
-          >
+          {/* 极简单行底栏：引擎状态 + 引擎设置 */}
+          <div className="relative flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2 bg-[var(--surface-elevated)]/60 text-[11.5px]">
             <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className={`h-2 w-2 rounded-full shrink-0 ${
@@ -1650,24 +1555,6 @@ export default function KnowledgeWorkspace() {
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowNoteSyncPopover((v) => !v)}
-                className={`relative flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors ${
-                  showNoteSyncPopover
-                    ? 'bg-[var(--surface-sidebar-active)] text-gray-900'
-                    : 'text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
-                }`}
-                title="笔记同步设置与一键同步"
-              >
-                <NotebookPen className="h-3.5 w-3.5" />
-                <span>笔记同步</span>
-                {noteSyncStatus && noteSyncStatus.pendingNotes > 0 && (
-                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-600 px-1 text-[9.5px] font-semibold text-white tabular-nums">
-                    {noteSyncStatus.pendingNotes}
-                  </span>
-                )}
-              </button>
               <Link
                 href="/settings#kb-settings"
                 className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800 transition-colors"
@@ -1676,44 +1563,6 @@ export default function KnowledgeWorkspace() {
                 <Settings className="h-3.5 w-3.5" />
               </Link>
             </div>
-
-            {/* 向上弹出的笔记同步小浮层 */}
-            {showNoteSyncPopover && (
-              <div className="absolute bottom-11 left-2 right-2 z-30 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 shadow-xl space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-semibold text-gray-900">我的笔记同步</span>
-                  {noteSyncStatus && (
-                    <span className="text-[11px] text-gray-400 tabular-nums">
-                      已同步 {noteSyncStatus.syncedNotes}/{noteSyncStatus.totalNotes}
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  disabled={syncingNotes || !engineStatus?.healthy}
-                  onClick={() => void handleSyncNotes()}
-                  className="apple-btn-primary w-full h-8 text-[12px] justify-center"
-                >
-                  {syncingNotes ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  {noteSyncStatus && noteSyncStatus.pendingNotes > 0
-                    ? `立即同步（${noteSyncStatus.pendingNotes} 篇待更新）`
-                    : '立即同步全部笔记'}
-                </button>
-                <label className="flex items-center justify-between text-[11.5px] text-gray-600 cursor-pointer pt-0.5">
-                  <span>笔记保存后自动同步</span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(noteSyncStatus?.autoSync)}
-                    onChange={(e) => void handleToggleAutoNoteSync(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-gray-900 cursor-pointer"
-                  />
-                </label>
-              </div>
-            )}
           </div>
 
           {/* 右边缘拖拽调宽手柄 */}
@@ -1785,13 +1634,8 @@ export default function KnowledgeWorkspace() {
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h1 className="text-[14.5px] font-semibold text-gray-900 truncate">
-                    {activeKb ? activeKb.name : '本地知识库中枢'}
+                    {activeKb ? activeKb.name : '本地资料知识库'}
                   </h1>
-                  {activeKb?.is_notes_kb && (
-                    <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                      笔记同步库
-                    </span>
-                  )}
                 </div>
                 {activeKb?.description && (
                   <p className="text-[11px] text-gray-400 truncate max-w-[360px]">
@@ -2459,11 +2303,6 @@ export default function KnowledgeWorkspace() {
                                         来自 MCP
                                       </span>
                                     )}
-                                    {doc.source_origin === 'note_sync' && (
-                                      <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10.5px] font-medium text-indigo-700">
-                                        笔记同步
-                                      </span>
-                                    )}
                                   </div>
                                   <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-gray-400">
                                     {formatDocFileType(doc) && <span>{formatDocFileType(doc)}</span>}
@@ -2567,16 +2406,6 @@ export default function KnowledgeWorkspace() {
                                             在浏览器打开
                                           </button>
                                         )}
-                                        {doc.note_id && (
-                                          <Link
-                                            href="/notes"
-                                            onClick={() => setOpenDocMenuId(null)}
-                                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                                          >
-                                            <NotebookPen className="h-3.5 w-3.5 text-gray-400" />
-                                            去笔记查看
-                                          </Link>
-                                        )}
                                         <button
                                           type="button"
                                           onClick={() => {
@@ -2588,8 +2417,7 @@ export default function KnowledgeWorkspace() {
                                           <Layers className="h-3.5 w-3.5 text-gray-400" />
                                           查看分块段落
                                         </button>
-                                        {doc.source_origin !== 'note_sync' &&
-                                          movableTargetBases.length > 0 && (
+                                        {movableTargetBases.length > 0 && (
                                             <button
                                               type="button"
                                               onClick={() => {
@@ -2839,22 +2667,8 @@ export default function KnowledgeWorkspace() {
               </aside>
             )}
           </div>
-        ) : activeTab === 'wiki' ? (
-          activeKb ? (
-            <WikiWorkspacePanel
-              kb={activeKb}
-              chatConfigured={Boolean(engineStatus?.chatConfigured)}
-              onToast={showToast}
-              onError={(msg) => setBannerError(msg)}
-              onKbUpdated={() => void loadBasesAndStatus(false, { silent: true })}
-            />
-          ) : (
-            <div className="flex flex-1 items-center justify-center p-6 text-[13px] text-gray-400">
-              请先在左侧选择或创建一个知识库
-            </div>
-          )
         ) : (
-          /* ================= 视图 3：搜索与 AI 问答 ================= */
+          /* ================= 视图 2：搜索与 AI 问答 ================= */
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
             <div className="apple-card p-4 space-y-3.5">
               {/* 搜索范围 */}

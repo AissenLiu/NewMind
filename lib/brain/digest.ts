@@ -11,19 +11,15 @@ import {
   DIGEST_START_MARKER,
   getBrainSettings,
 } from '@/lib/brain/settings';
-import { listBrainMemories, listBrainSpaces } from '@/lib/brain/memory-service';
-import { spaceExistsOnThisMachine } from '@/lib/brain/sessions/project';
+import { listBrainMemories, listBrainProjects } from '@/lib/brain/memory-service';
+import { projectRootExistsOnThisMachine } from '@/lib/brain/sessions/project';
 
 function rankMemoriesForDigest(memories: BrainMemoryRecord[]): BrainMemoryRecord[] {
   return [...memories].sort((a, b) => {
-    // 1. Pinned first
     if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
-    // 2. Kind rank (profile -> rule -> preference -> procedure -> fact -> reference -> episode)
     const rankDiff = MEMORY_KIND_META[a.kind].rank - MEMORY_KIND_META[b.kind].rank;
     if (rankDiff !== 0) return rankDiff;
-    // 3. 30-day half-life reinforcement strength
     if (Math.abs(b.strength - a.strength) > 0.01) return b.strength - a.strength;
-    // 4. Latest updated
     return b.updated_at.localeCompare(a.updated_at);
   });
 }
@@ -51,36 +47,34 @@ export async function renderBrainDigest(options?: {
   const budgetChars = options?.budgetChars ?? settings.digest_budget_chars;
   const includeWhy = options?.includeWhy ?? settings.digest_include_why;
 
-  const [spaces, activeMemories] = await Promise.all([
-    listBrainSpaces(),
+  const [projects, activeMemories] = await Promise.all([
+    listBrainProjects(),
     listBrainMemories({ status: 'active', limit: 400 }),
   ]);
 
-  // Filter project spaces whose recorded root directories exist on this machine
-  const localSpaces = [];
-  for (const sp of spaces) {
-    if (sp.kind === 'global' || sp.kind === 'domain') {
-      localSpaces.push(sp);
-    } else if (await spaceExistsOnThisMachine(sp.root_paths)) {
-      localSpaces.push(sp);
+  // 过滤本机存在的活跃项目，避免异机旧项目污染当前电脑的指令文件
+  const localProjectKeys = new Set<string>();
+  const projectNameMap = new Map<string, string>();
+  for (const proj of projects) {
+    if (await projectRootExistsOnThisMachine(proj.root_paths)) {
+      localProjectKeys.add(proj.project_key);
+      projectNameMap.set(proj.project_key, proj.name);
     }
   }
-  const allowedSpaceKeys = new Set(localSpaces.map((s) => s.space_key));
-  const spaceNameMap = new Map(localSpaces.map((s) => [s.space_key, s.name]));
 
   const globalMemories = rankMemoriesForDigest(
-    activeMemories.filter((m) => m.space_key === 'global')
+    activeMemories.filter((m) => m.project_key === '')
   );
   const projectMemories = rankMemoriesForDigest(
-    activeMemories.filter((m) => m.space_key !== 'global' && allowedSpaceKeys.has(m.space_key))
+    activeMemories.filter((m) => m.project_key !== '' && localProjectKeys.has(m.project_key))
   );
 
   const header = [
     '## Personal Context Digest (NewMind Brain)',
     '',
-    '> 以下是由本地 NewMind 中枢大脑编译的高价值个人上下文摘要。',
+    '> 以下是由本地 NewMind 个人大脑编译的高价值上下文摘要。',
     '> 若某条记忆与当前项目仓库内的文档或指令文件（如 `AGENTS.md` / `CLAUDE.md` / 代码本身）冲突，以项目文件为准。',
-    '> 此摘要受篇幅预算限制，涉及完整历史经验、双链笔记、本地知识库文档或今日待办时，请优先调用 `recall_context` 工具（可留空由中枢自动路由，或指定 `layers` 精准查询某层）。',
+    '> 此摘要受篇幅预算限制，涉及完整历史经验、双链笔记、本地资料库或今日待办时，请优先调用 `recall_context` 工具。',
     '',
   ].join('\n');
 
@@ -88,9 +82,8 @@ export async function renderBrainDigest(options?: {
   let currentLen = header.length;
   let includedCount = 0;
 
-  // 1. Global self & rules
   if (globalMemories.length > 0) {
-    const secTitle = '### 全局自我与通用原则\n';
+    const secTitle = '### 通用自我与原则\n';
     const secLines: string[] = [];
     for (const mem of globalMemories) {
       const line = formatMemoryLine(mem, includeWhy);
@@ -105,17 +98,16 @@ export async function renderBrainDigest(options?: {
     }
   }
 
-  // 2. Local project spaces grouped cleanly
   const byProject = new Map<string, BrainMemoryRecord[]>();
   for (const mem of projectMemories) {
-    const arr = byProject.get(mem.space_key) ?? [];
+    const arr = byProject.get(mem.project_key) ?? [];
     arr.push(mem);
-    byProject.set(mem.space_key, arr);
+    byProject.set(mem.project_key, arr);
   }
 
-  for (const [spaceKey, list] of byProject.entries()) {
-    const name = spaceNameMap.get(spaceKey) || spaceKey.replace(/^project:/, '');
-    const secTitle = `### 项目空间：${name}\n`;
+  for (const [projKey, list] of byProject.entries()) {
+    const name = projectNameMap.get(projKey) || list[0]?.project_name || projKey;
+    const secTitle = `### 项目：${name}\n`;
     const secLines: string[] = [];
     for (const mem of list) {
       const line = formatMemoryLine(mem, includeWhy);
@@ -166,9 +158,6 @@ async function writeFileAtomically(filePath: string, content: string): Promise<v
   await fs.rename(tmpPath, filePath);
 }
 
-/**
- * 将 Digest 安全同步到所有已勾选的外部 Agent 指令文件（未勾选的若曾注入则自动无痕清除围栏块）。
- */
 export async function publishBrainDigest(overrideTargets?: DigestTargetConfig[]): Promise<{
   digest: Awaited<ReturnType<typeof renderBrainDigest>>;
   results: Array<{

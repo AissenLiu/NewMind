@@ -5,6 +5,7 @@ import type {
   KbEngineMode,
   KbMcpAccess,
   KbModelSource,
+  KbRole,
   KbSettings,
 } from '@/lib/weknora/types';
 
@@ -19,6 +20,18 @@ function normalizeModelSource(v: unknown): KbModelSource {
 export function normalizeMcpAccess(v: unknown): KbMcpAccess {
   if (v === 'private' || v === 'readwrite') return v;
   return 'readonly';
+}
+
+export function normalizeKbRole(v: unknown): KbRole {
+  if (
+    v === 'system_memories' ||
+    v === 'system_notes' ||
+    v === 'system_sessions' ||
+    v === 'system_wiki'
+  ) {
+    return v;
+  }
+  return 'user';
 }
 
 function normalizeCloudParser(v: unknown): KbCloudParserProvider {
@@ -53,8 +66,10 @@ export async function getKbSettings(): Promise<KbSettings> {
     cloudParserProvider: normalizeCloudParser(row?.cloud_parser_provider),
     cloudParserApiKey: String(row?.cloud_parser_api_key ?? '').trim(),
     ollamaBaseUrl: String(row?.ollama_base_url || 'http://127.0.0.1:11434').trim().replace(/\/+$/, ''),
-    notesKbId: String(row?.notes_kb_id ?? '').trim(),
-    notesAutoSync: Boolean(row?.notes_auto_sync),
+    sysMemoriesKbId: String(row?.sys_memories_kb_id ?? '').trim(),
+    sysNotesKbId: String(row?.sys_notes_kb_id ?? '').trim(),
+    sysSessionsKbId: String(row?.sys_sessions_kb_id ?? '').trim(),
+    sysWikiKbId: String(row?.sys_wiki_kb_id ?? '').trim(),
     weknoraEmbeddingModelId: String(row?.weknora_embedding_model_id ?? '').trim(),
     weknoraChatModelId: String(row?.weknora_chat_model_id ?? '').trim(),
     weknoraRerankModelId: String(row?.weknora_rerank_model_id ?? '').trim(),
@@ -118,9 +133,14 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
       patch.ollamaBaseUrl !== undefined
         ? (patch.ollamaBaseUrl.trim() || 'http://127.0.0.1:11434').replace(/\/+$/, '')
         : current.ollamaBaseUrl,
-    notesKbId: patch.notesKbId !== undefined ? patch.notesKbId.trim() : current.notesKbId,
-    notesAutoSync:
-      patch.notesAutoSync !== undefined ? Boolean(patch.notesAutoSync) : current.notesAutoSync,
+    sysMemoriesKbId:
+      patch.sysMemoriesKbId !== undefined ? patch.sysMemoriesKbId.trim() : current.sysMemoriesKbId,
+    sysNotesKbId:
+      patch.sysNotesKbId !== undefined ? patch.sysNotesKbId.trim() : current.sysNotesKbId,
+    sysSessionsKbId:
+      patch.sysSessionsKbId !== undefined ? patch.sysSessionsKbId.trim() : current.sysSessionsKbId,
+    sysWikiKbId:
+      patch.sysWikiKbId !== undefined ? patch.sysWikiKbId.trim() : current.sysWikiKbId,
     weknoraEmbeddingModelId:
       patch.weknoraEmbeddingModelId !== undefined
         ? patch.weknoraEmbeddingModelId.trim()
@@ -147,11 +167,11 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
       rerank_enabled, rerank_source, rerank_api_base, rerank_api_key, rerank_model,
       vlm_enabled, vlm_api_base, vlm_api_key, vlm_model,
       cloud_parser_provider, cloud_parser_api_key, ollama_base_url,
-      notes_kb_id, notes_auto_sync,
+      sys_memories_kb_id, sys_notes_kb_id, sys_sessions_kb_id, sys_wiki_kb_id,
       weknora_embedding_model_id, weknora_chat_model_id, weknora_rerank_model_id, weknora_vlm_model_id,
       updated_at
     ) VALUES (
-      1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now')
+      1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now')
     )
     ON CONFLICT(id) DO UPDATE SET
       engine_mode = excluded.engine_mode,
@@ -174,8 +194,10 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
       cloud_parser_provider = excluded.cloud_parser_provider,
       cloud_parser_api_key = excluded.cloud_parser_api_key,
       ollama_base_url = excluded.ollama_base_url,
-      notes_kb_id = excluded.notes_kb_id,
-      notes_auto_sync = excluded.notes_auto_sync,
+      sys_memories_kb_id = excluded.sys_memories_kb_id,
+      sys_notes_kb_id = excluded.sys_notes_kb_id,
+      sys_sessions_kb_id = excluded.sys_sessions_kb_id,
+      sys_wiki_kb_id = excluded.sys_wiki_kb_id,
       weknora_embedding_model_id = excluded.weknora_embedding_model_id,
       weknora_chat_model_id = excluded.weknora_chat_model_id,
       weknora_rerank_model_id = excluded.weknora_rerank_model_id,
@@ -202,8 +224,10 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
       next.cloudParserProvider,
       next.cloudParserApiKey,
       next.ollamaBaseUrl,
-      next.notesKbId,
-      next.notesAutoSync ? 1 : 0,
+      next.sysMemoriesKbId,
+      next.sysNotesKbId,
+      next.sysSessionsKbId,
+      next.sysWikiKbId,
       next.weknoraEmbeddingModelId,
       next.weknoraChatModelId,
       next.weknoraRerankModelId,
@@ -214,24 +238,31 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
   return next;
 }
 
-export async function getAllKbPermissions(): Promise<
-  Map<string, { mcpAccess: KbMcpAccess; isNotesKb: boolean; sortOrder: number }>
-> {
+export type KbPermissionInfo = {
+  mcpAccess: KbMcpAccess;
+  kbRole: KbRole;
+  isHiddenInUi: boolean;
+  sortOrder: number;
+};
+
+export async function getAllKbPermissions(): Promise<Map<string, KbPermissionInfo>> {
   const db = await getDb();
   const rows = (await db.all(
-    'SELECT kb_id, mcp_access, is_notes_kb, sort_order FROM kb_permissions'
+    'SELECT kb_id, mcp_access, kb_role, is_hidden_in_ui, sort_order FROM kb_permissions'
   )) as Array<{
     kb_id: string;
     mcp_access: string;
-    is_notes_kb: number | boolean;
+    kb_role?: string;
+    is_hidden_in_ui?: number | boolean;
     sort_order?: number;
   }>;
 
-  const map = new Map<string, { mcpAccess: KbMcpAccess; isNotesKb: boolean; sortOrder: number }>();
+  const map = new Map<string, KbPermissionInfo>();
   for (const r of rows) {
     map.set(r.kb_id, {
       mcpAccess: normalizeMcpAccess(r.mcp_access),
-      isNotesKb: Boolean(r.is_notes_kb),
+      kbRole: normalizeKbRole(r.kb_role),
+      isHiddenInUi: Boolean(r.is_hidden_in_ui),
       sortOrder: Number(r.sort_order ?? 0),
     });
   }
@@ -247,8 +278,8 @@ export async function reorderKnowledgeBasePermissions(orderedIds: string[]): Pro
     if (!kbId || seen.has(kbId)) continue;
     seen.add(kbId);
     await db.run(
-      `INSERT INTO kb_permissions (kb_id, mcp_access, is_notes_kb, sort_order, updated_at)
-       VALUES (?, 'readonly', 0, ?, datetime('now'))
+      `INSERT INTO kb_permissions (kb_id, mcp_access, kb_role, is_hidden_in_ui, sort_order, updated_at)
+       VALUES (?, 'readonly', 'user', 0, ?, datetime('now'))
        ON CONFLICT(kb_id) DO UPDATE SET
          sort_order = excluded.sort_order,
          updated_at = datetime('now')`,
@@ -258,35 +289,46 @@ export async function reorderKnowledgeBasePermissions(orderedIds: string[]): Pro
   }
 }
 
-export async function getKbPermission(
-  kbId: string
-): Promise<{ mcpAccess: KbMcpAccess; isNotesKb: boolean }> {
+export async function getKbPermission(kbId: string): Promise<KbPermissionInfo> {
   const db = await getDb();
-  const row = (await db.get('SELECT mcp_access, is_notes_kb FROM kb_permissions WHERE kb_id = ?', [
-    kbId,
-  ])) as { mcp_access: string; is_notes_kb: number | boolean } | undefined;
+  const row = (await db.get(
+    'SELECT mcp_access, kb_role, is_hidden_in_ui, sort_order FROM kb_permissions WHERE kb_id = ?',
+    [kbId]
+  )) as
+    | {
+        mcp_access: string;
+        kb_role?: string;
+        is_hidden_in_ui?: number | boolean;
+        sort_order?: number;
+      }
+    | undefined;
   return {
     mcpAccess: row ? normalizeMcpAccess(row.mcp_access) : 'readonly',
-    isNotesKb: Boolean(row?.is_notes_kb),
+    kbRole: normalizeKbRole(row?.kb_role),
+    isHiddenInUi: Boolean(row?.is_hidden_in_ui),
+    sortOrder: Number(row?.sort_order ?? 0),
   };
 }
 
 export async function setKbPermission(
   kbId: string,
   mcpAccess: KbMcpAccess,
-  isNotesKb?: boolean
+  options?: { kbRole?: KbRole; isHiddenInUi?: boolean }
 ): Promise<void> {
   const db = await getDb();
   const existing = await getKbPermission(kbId);
-  const nextIsNotes = isNotesKb !== undefined ? isNotesKb : existing.isNotesKb;
+  const nextRole = options?.kbRole !== undefined ? normalizeKbRole(options.kbRole) : existing.kbRole;
+  const nextHidden =
+    options?.isHiddenInUi !== undefined ? options.isHiddenInUi : existing.isHiddenInUi;
   await db.run(
-    `INSERT INTO kb_permissions (kb_id, mcp_access, is_notes_kb, updated_at)
-     VALUES (?, ?, ?, datetime('now'))
+    `INSERT INTO kb_permissions (kb_id, mcp_access, kb_role, is_hidden_in_ui, updated_at)
+     VALUES (?, ?, ?, ?, datetime('now'))
      ON CONFLICT(kb_id) DO UPDATE SET
        mcp_access = excluded.mcp_access,
-       is_notes_kb = excluded.is_notes_kb,
+       kb_role = excluded.kb_role,
+       is_hidden_in_ui = excluded.is_hidden_in_ui,
        updated_at = datetime('now')`,
-    [kbId, normalizeMcpAccess(mcpAccess), nextIsNotes ? 1 : 0]
+    [kbId, normalizeMcpAccess(mcpAccess), nextRole, nextHidden ? 1 : 0]
   );
 }
 
@@ -294,47 +336,62 @@ export async function deleteKbPermission(kbId: string): Promise<void> {
   const db = await getDb();
   await db.run('DELETE FROM kb_permissions WHERE kb_id = ?', [kbId]);
   await db.run('DELETE FROM kb_document_meta WHERE kb_id = ?', [kbId]);
-  await db.run('DELETE FROM kb_note_sync WHERE kb_id = ?', [kbId]);
 }
 
 export async function recordDocumentMeta(params: {
   knowledgeId: string;
   kbId: string;
   sourceOrigin: KbDocumentOrigin;
-  noteId?: string | null;
+  title?: string;
+  fileType?: string;
+  contentHash?: string;
 }): Promise<void> {
   const db = await getDb();
   await db.run(
-    `INSERT INTO kb_document_meta (knowledge_id, kb_id, source_origin, note_id)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO kb_document_meta (knowledge_id, kb_id, source_origin, title, file_type, content_hash, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
      ON CONFLICT(knowledge_id) DO UPDATE SET
        kb_id = excluded.kb_id,
        source_origin = excluded.source_origin,
-       note_id = COALESCE(excluded.note_id, kb_document_meta.note_id)`,
-    [params.knowledgeId, params.kbId, params.sourceOrigin, params.noteId ?? null]
+       title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE kb_document_meta.title END,
+       file_type = CASE WHEN excluded.file_type <> '' THEN excluded.file_type ELSE kb_document_meta.file_type END,
+       content_hash = CASE WHEN excluded.content_hash <> '' THEN excluded.content_hash ELSE kb_document_meta.content_hash END,
+       updated_at = datetime('now')`,
+    [
+      params.knowledgeId,
+      params.kbId,
+      params.sourceOrigin,
+      (params.title || '').trim(),
+      (params.fileType || '').trim(),
+      (params.contentHash || '').trim(),
+    ]
   );
 }
 
 export async function getDocumentMetaMap(
   kbId?: string
-): Promise<Map<string, { sourceOrigin: KbDocumentOrigin; noteId: string | null }>> {
+): Promise<Map<string, { sourceOrigin: KbDocumentOrigin; title: string; fileType: string }>> {
   const db = await getDb();
   const rows = (kbId
     ? await db.all(
-        'SELECT knowledge_id, source_origin, note_id FROM kb_document_meta WHERE kb_id = ?',
+        'SELECT knowledge_id, source_origin, title, file_type FROM kb_document_meta WHERE kb_id = ?',
         [kbId]
       )
-    : await db.all('SELECT knowledge_id, source_origin, note_id FROM kb_document_meta')) as Array<{
+    : await db.all('SELECT knowledge_id, source_origin, title, file_type FROM kb_document_meta')) as Array<{
     knowledge_id: string;
     source_origin: string;
-    note_id: string | null;
+    title?: string;
+    file_type?: string;
   }>;
 
-  const map = new Map<string, { sourceOrigin: KbDocumentOrigin; noteId: string | null }>();
+  const map = new Map<string, { sourceOrigin: KbDocumentOrigin; title: string; fileType: string }>();
   for (const r of rows) {
-    const origin: KbDocumentOrigin =
-      r.source_origin === 'mcp' || r.source_origin === 'note_sync' ? r.source_origin : 'ui';
-    map.set(r.knowledge_id, { sourceOrigin: origin, noteId: r.note_id ?? null });
+    const origin: KbDocumentOrigin = r.source_origin === 'mcp' ? 'mcp' : 'ui';
+    map.set(r.knowledge_id, {
+      sourceOrigin: origin,
+      title: String(r.title || ''),
+      fileType: String(r.file_type || ''),
+    });
   }
   return map;
 }
@@ -342,7 +399,6 @@ export async function getDocumentMetaMap(
 export async function deleteDocumentMeta(knowledgeId: string): Promise<void> {
   const db = await getDb();
   await db.run('DELETE FROM kb_document_meta WHERE knowledge_id = ?', [knowledgeId]);
-  await db.run('DELETE FROM kb_note_sync WHERE weknora_knowledge_id = ?', [knowledgeId]);
 }
 
 export async function updateDocumentMetaKb(
@@ -353,7 +409,7 @@ export async function updateDocumentMetaKb(
   const db = await getDb();
   const placeholders = knowledgeIds.map(() => '?').join(', ');
   await db.run(
-    `UPDATE kb_document_meta SET kb_id = ? WHERE knowledge_id IN (${placeholders})`,
+    `UPDATE kb_document_meta SET kb_id = ?, updated_at = datetime('now') WHERE knowledge_id IN (${placeholders})`,
     [targetKbId, ...knowledgeIds]
   );
 }

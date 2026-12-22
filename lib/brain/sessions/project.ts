@@ -1,12 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { getDb } from '@/lib/db';
 
-export interface ResolvedProjectSpace {
-  spaceKey: string;
-  name: string;
-  rootPath: string;
+export interface ResolvedProjectRef {
+  projectKey: string;
+  projectName: string;
+  projectRoot: string;
 }
 
 function normalizeGitRemoteUrl(rawUrl: string): string | null {
@@ -40,7 +38,6 @@ async function readGitRemoteKey(dirPath: string): Promise<string | null> {
       const stat = await fs.stat(gitEntry);
       let gitDir = gitEntry;
       if (stat.isFile()) {
-        // worktree / submodule: gitdir: ...
         const pointer = await fs.readFile(gitEntry, 'utf8');
         const m = pointer.match(/^gitdir:\s*(.+)$/im);
         if (m?.[1]) {
@@ -48,7 +45,6 @@ async function readGitRemoteKey(dirPath: string): Promise<string | null> {
         }
       }
 
-      // If worktree, commondir points to main .git
       let configPath = path.join(gitDir, 'config');
       try {
         await fs.access(configPath);
@@ -75,9 +71,12 @@ async function readGitRemoteKey(dirPath: string): Promise<string | null> {
   return null;
 }
 
-export async function resolveProjectSpaceFromCwd(
+/**
+ * 轻量推导来源项目标识（不写任何独立容器表，仅返回用于软加权和筛选的轻量元数据）。
+ */
+export async function resolveProjectFromCwd(
   cwd: string | null | undefined
-): Promise<ResolvedProjectSpace | null> {
+): Promise<ResolvedProjectRef | null> {
   const cleaned = (cwd || '').trim();
   if (!cleaned) return null;
 
@@ -91,77 +90,41 @@ export async function resolveProjectSpaceFromCwd(
       if (remoteKey) {
         const repoName = remoteKey.split('/').pop() || folderName;
         return {
-          spaceKey: `project:${remoteKey}`,
-          name: repoName,
-          rootPath: resolvedPath,
+          projectKey: remoteKey,
+          projectName: repoName,
+          projectRoot: resolvedPath,
         };
       }
     }
   } catch {
-    // Directory may not exist on this computer anymore; still derive a deterministic key
+    // Directory may not exist locally; still derive deterministic fallback key
   }
 
   return {
-    spaceKey: `project:dir:${folderName.toLowerCase()}`,
-    name: folderName,
-    rootPath: resolvedPath,
+    projectKey: `dir:${folderName.toLowerCase()}`,
+    projectName: folderName,
+    projectRoot: resolvedPath,
   };
 }
 
-export async function ensureProjectSpace(
-  resolved: ResolvedProjectSpace | null
-): Promise<string> {
-  if (!resolved) return 'global';
-  const db = await getDb();
-  const now = new Date().toISOString();
-
-  const existing = (await db.get(
-    `SELECT id, root_paths_json FROM brain_spaces WHERE space_key = ?`,
-    [resolved.spaceKey]
-  )) as { id: string; root_paths_json: string } | undefined;
-
-  if (existing) {
-    let paths: string[] = [];
-    try {
-      paths = JSON.parse(existing.root_paths_json || '[]');
-    } catch {}
-    if (resolved.rootPath && !paths.includes(resolved.rootPath)) {
-      paths.push(resolved.rootPath);
-      await db.run(
-        `UPDATE brain_spaces SET root_paths_json = ?, updated_at = ? WHERE id = ?`,
-        [JSON.stringify(paths.slice(-8)), now, existing.id]
-      );
-    }
-    return resolved.spaceKey;
-  }
-
-  await db.run(
-    `INSERT OR IGNORE INTO brain_spaces
-     (id, space_key, name, description, kind, root_paths_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'project', ?, ?, ?)`,
-    [
-      randomUUID(),
-      resolved.spaceKey,
-      resolved.name,
-      `项目空间（${resolved.spaceKey.replace(/^project:/, '')}）`,
-      JSON.stringify(resolved.rootPath ? [resolved.rootPath] : []),
-      now,
-      now,
-    ]
-  );
-
-  return resolved.spaceKey;
+export function deriveProjectDisplayName(projectKey: string, fallbackName?: string): string {
+  if (fallbackName && fallbackName.trim()) return fallbackName.trim();
+  const clean = (projectKey || '').trim();
+  if (!clean) return '通用';
+  const stripped = clean.replace(/^project:/i, '').replace(/^dir:/i, '');
+  const parts = stripped.split('/').filter(Boolean);
+  return parts[parts.length - 1] || stripped;
 }
 
-/** 校验某个项目空间在本机是否至少有一个已存在的目录根路径（用于 Digest 过滤） */
-export async function spaceExistsOnThisMachine(rootPaths: string[]): Promise<boolean> {
-  if (!rootPaths || rootPaths.length === 0) return true;
-  for (const p of rootPaths) {
+export async function projectRootExistsOnThisMachine(rootPaths: string[]): Promise<boolean> {
+  const valid = (rootPaths || []).filter(Boolean);
+  if (valid.length === 0) return true;
+  for (const p of valid) {
     try {
       const st = await fs.stat(p);
       if (st.isDirectory()) return true;
     } catch {
-      // continue checking other paths
+      // continue checking
     }
   }
   return false;
