@@ -79,10 +79,10 @@ const CONTEXT_LINKS: NavLink[] = [
 ];
 
 const SETTINGS_LINKS: NavLink[] = [
-  { href: '/settings?tab=models', label: '模型池与引擎', icon: Brain },
+  { href: '/settings?tab=models', label: 'AI 模型', icon: Brain },
   { href: '/settings?tab=license', label: '授权与试用', icon: KeyRound },
   { href: '/settings?tab=appearance', label: '外观与图标', icon: AppWindow },
-  { href: '/settings?tab=backup', label: '快照备份', icon: Server },
+  { href: '/settings?tab=backup', label: '数据备份', icon: Server },
   { href: '/settings?tab=automation', label: '机器人与指令', icon: Bot },
 ];
 

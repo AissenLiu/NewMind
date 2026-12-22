@@ -66,34 +66,36 @@ export const AI_SCENE_META: Record<
   { label: string; description: string; modelType: 'chat' | 'embedding' | 'rerank' | 'vlm'; optional?: boolean }
 > = {
   chat_main: {
-    label: '主力交互模型',
-    description: '用于待办 AI 拆解、笔记润色与日常对话问答',
+    label: '对话模型',
+    description: '用于待办拆解、笔记润色、记忆提炼与日常问答（未单独指定的场景默认复用此模型）',
     modelType: 'chat',
   },
   brain_distill: {
-    label: '后台蒸馏与整理模型',
-    description: '用于 L4 会话记忆提炼、四源入湖与 Dreaming 合并（推荐低价或本地 Ollama）',
+    label: '后台提炼模型',
+    description: '可选：专门用于后台自动提炼对话记忆与整理，可绑定低价模型或本机 Ollama 省成本',
     modelType: 'chat',
+    optional: true,
   },
   kb_wiki_chat: {
-    label: '知识库问答与个人百科编译',
-    description: '用于 L3 资料库引用问答与 L5 个人百科 Auto-Wiki 词条合成',
+    label: '知识库与百科模型',
+    description: '可选：专门用于资料库问答与个人百科生成',
     modelType: 'chat',
+    optional: true,
   },
   embedding: {
-    label: '语义向量模型（Embedding）',
-    description: '驱动 L3 资料库与 L5 系统托管库的语义混合检索',
+    label: '向量模型（Embedding）',
+    description: '用于知识库与个人上下文的语义搜索（未配置时自动使用本地关键词检索）',
     modelType: 'embedding',
   },
   rerank: {
-    label: '精排重排模型（Rerank）',
-    description: '可选：对向量与关键词召回结果做高精度交叉重排',
+    label: '重排模型（Rerank）',
+    description: '可选：进一步提升混合检索的相关度排序',
     modelType: 'rerank',
     optional: true,
   },
   vlm: {
-    label: '多模态视觉模型（VLM）',
-    description: '可选：用于扫描 PDF、截图 OCR 与笔记图片理解',
+    label: '视觉模型（VLM）',
+    description: '可选：用于扫描 PDF、截图识别与图片理解',
     modelType: 'vlm',
     optional: true,
   },
@@ -219,77 +221,107 @@ function hydrateBinding(row: Record<string, unknown>): AiSceneBindingRecord {
   };
 }
 
+let bootstrapInFlight: Promise<void> | null = null;
+
 /**
  * 若模型池尚为空但旧 `settings` 已有 API Key，自动平滑引导出默认供应商与主力绑定。
+ * 使用单飞锁 + 确定性 ID，避免并发首访产生重复「默认模型供应商」。
  */
 export async function bootstrapModelPoolIfEmpty(): Promise<void> {
-  const db = await getDb();
-  const countRow = (await db.get(`SELECT COUNT(*) AS c FROM ai_providers`)) as { c?: number } | undefined;
-  if ((countRow?.c ?? 0) > 0) return;
-
-  const core = (await db.get(`SELECT api_base, api_key, model FROM settings WHERE id = 1`)) as
-    | { api_base?: string; api_key?: string; model?: string }
-    | undefined;
-  const kb = await getKbSettings();
-
-  const apiBase = normalizeBaseUrl(String(core?.api_base || ''));
-  const apiKey = String(core?.api_key || '').trim();
-  const model = String(core?.model || '').trim();
-
-  if (apiKey) {
-    const kind: AiProviderKind = apiBase.includes('siliconflow')
-      ? 'siliconflow'
-      : apiBase.includes('deepseek')
-      ? 'deepseek'
-      : apiBase.includes('dashscope')
-      ? 'dashscope'
-      : 'openai_compat';
-    const providerId = `prov-${randomUUID().slice(0, 8)}`;
-    const models = Array.from(new Set([model, kb.embeddingModel, kb.rerankModel].filter(Boolean)));
-    const now = new Date().toISOString();
-
-    await db.run(
-      `INSERT INTO ai_providers (id, name, kind, api_base, api_key, models_json, is_local, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-      [
-        providerId,
-        kind === 'siliconflow'
-          ? '硅基流动'
-          : kind === 'deepseek'
-          ? 'DeepSeek'
-          : kind === 'dashscope'
-          ? '阿里云百炼'
-          : '默认模型供应商',
-        kind,
-        apiBase || 'https://api.openai.com/v1',
-        apiKey,
-        JSON.stringify(models),
-        now,
-        now,
-      ]
-    );
-
-    if (model) {
-      await db.run(
-        `INSERT OR REPLACE INTO ai_scene_bindings (scene, provider_id, model_name, extra_json, updated_at)
-         VALUES ('chat_main', ?, ?, '{}', ?)`,
-        [providerId, model, now]
-      );
+  if (bootstrapInFlight) return bootstrapInFlight;
+  bootstrapInFlight = (async () => {
+    const db = await getDb();
+    const countRow = (await db.get(`SELECT COUNT(*) AS c FROM ai_providers`)) as { c?: number } | undefined;
+    if ((countRow?.c ?? 0) > 0) {
+      // 顺带清理早期并发可能遗留的完全重复「默认模型供应商」未引用副本
+      const dupes = (await db.all(
+        `SELECT id, name, api_base, api_key FROM ai_providers ORDER BY created_at ASC`
+      )) as Array<{ id: string; name: string; api_base: string; api_key: string }>;
+      const seenKey = new Map<string, string>();
+      for (const row of dupes) {
+        const sig = `${row.name}|${normalizeBaseUrl(row.api_base)}|${row.api_key}`;
+        if (!seenKey.has(sig)) {
+          seenKey.set(sig, row.id);
+        } else {
+          const keepId = seenKey.get(sig)!;
+          await db.run(
+            `UPDATE ai_scene_bindings SET provider_id = ? WHERE provider_id = ?`,
+            [keepId, row.id]
+          );
+          await db.run(`DELETE FROM ai_providers WHERE id = ?`, [row.id]);
+        }
+      }
+      return;
     }
 
-    if (kb.embeddingModel && kb.embeddingSource !== 'local' && (!kb.embeddingApiKey || kb.embeddingApiKey === apiKey)) {
+    const core = (await db.get(`SELECT api_base, api_key, model FROM settings WHERE id = 1`)) as
+      | { api_base?: string; api_key?: string; model?: string }
+      | undefined;
+    const kb = await getKbSettings();
+
+    const apiBase = normalizeBaseUrl(String(core?.api_base || ''));
+    const apiKey = String(core?.api_key || '').trim();
+    const model = String(core?.model || '').trim();
+
+    if (apiKey) {
+      const kind: AiProviderKind = apiBase.includes('siliconflow')
+        ? 'siliconflow'
+        : apiBase.includes('deepseek')
+        ? 'deepseek'
+        : apiBase.includes('dashscope')
+        ? 'dashscope'
+        : 'openai_compat';
+      const providerId = 'prov-default';
+      const models = Array.from(new Set([model, kb.embeddingModel, kb.rerankModel].filter(Boolean)));
+      const now = new Date().toISOString();
+
       await db.run(
-        `INSERT OR REPLACE INTO ai_scene_bindings (scene, provider_id, model_name, extra_json, updated_at)
-         VALUES ('embedding', ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO ai_providers (id, name, kind, api_base, api_key, models_json, is_local, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         [
           providerId,
-          kb.embeddingModel,
-          JSON.stringify({ dimensions: kb.embeddingDimensions || 1536 }),
+          kind === 'siliconflow'
+            ? '硅基流动'
+            : kind === 'deepseek'
+            ? 'DeepSeek'
+            : kind === 'dashscope'
+            ? '阿里云百炼'
+            : '默认模型供应商',
+          kind,
+          apiBase || 'https://api.openai.com/v1',
+          apiKey,
+          JSON.stringify(models),
+          now,
           now,
         ]
       );
+
+      if (model) {
+        await db.run(
+          `INSERT OR IGNORE INTO ai_scene_bindings (scene, provider_id, model_name, extra_json, updated_at)
+           VALUES ('chat_main', ?, ?, '{}', ?)`,
+          [providerId, model, now]
+        );
+      }
+
+      if (kb.embeddingModel && kb.embeddingSource !== 'local' && (!kb.embeddingApiKey || kb.embeddingApiKey === apiKey)) {
+        await db.run(
+          `INSERT OR IGNORE INTO ai_scene_bindings (scene, provider_id, model_name, extra_json, updated_at)
+           VALUES ('embedding', ?, ?, ?, ?)`,
+          [
+            providerId,
+            kb.embeddingModel,
+            JSON.stringify({ dimensions: kb.embeddingDimensions || 1536 }),
+            now,
+          ]
+        );
+      }
     }
-  }
+  })().finally(() => {
+    bootstrapInFlight = null;
+  });
+
+  return bootstrapInFlight;
 }
 
 export async function listAiProviders(): Promise<AiProviderRecord[]> {

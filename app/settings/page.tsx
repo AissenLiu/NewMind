@@ -2,9 +2,7 @@
 
 import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import Link from 'next/link';
 import {
-  ArrowUpRight,
   Bot as BotIcon,
   Check,
   Cpu,
@@ -24,16 +22,15 @@ import type { LicenseStatus } from '@/lib/license';
 import CommandEditor from '@/components/CommandEditor';
 import BotEditor, { Bot } from '@/components/BotEditor';
 import ModelPoolSettingsCard from '@/components/settings/ModelPoolSettingsCard';
-import KnowledgeEngineSettingsCard from '@/components/settings/KnowledgeEngineSettingsCard';
 
 type SettingsTab = 'models' | 'license' | 'appearance' | 'backup' | 'automation';
 
 const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: typeof Cpu; hint: string }> = [
-  { id: 'models', label: '模型池与引擎', icon: Cpu, hint: '供应商池、场景绑定与语义引擎' },
-  { id: 'license', label: '授权与试用', icon: ShieldCheck, hint: 'NewMind Pro 离线激活码' },
-  { id: 'appearance', label: '外观与图标', icon: Palette, hint: '桌面与托盘图标风格' },
-  { id: 'backup', label: '快照备份', icon: HardDriveDownload, hint: '整库一致性备份与容灾' },
-  { id: 'automation', label: '机器人与指令', icon: BotIcon, hint: 'Webhook 提醒与 / 快捷指令' },
+  { id: 'models', label: 'AI 模型', icon: Cpu, hint: '配置模型供应商与默认对话 / 向量模型' },
+  { id: 'license', label: '授权与试用', icon: ShieldCheck, hint: 'NewMind Pro 本地试用与离线激活' },
+  { id: 'appearance', label: '外观与图标', icon: Palette, hint: '切换桌面与应用图标样式' },
+  { id: 'backup', label: '数据备份', icon: HardDriveDownload, hint: '导出本地完整数据快照' },
+  { id: 'automation', label: '机器人与指令', icon: BotIcon, hint: 'Webhook 提醒与 / 快捷待办模板' },
 ];
 
 function SettingsPageInner() {
@@ -224,91 +221,24 @@ function SettingsPageInner() {
   const currentTabMeta = SETTINGS_TABS.find((t) => t.id === activeTab) ?? SETTINGS_TABS[0];
 
   return (
-    <div className="flex h-full w-full min-w-0 bg-[var(--surface-canvas)] overflow-hidden">
-      {/* 左侧分区导航栏 */}
-      <aside className="hidden md:flex w-[220px] shrink-0 border-r border-[var(--border-hairline)] bg-[var(--surface-inspector)] flex-col overflow-hidden">
-        <div className="h-14 px-5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
-          <span className="text-[14px] font-semibold tracking-[-0.02em] text-gray-900">设置</span>
-          <span className="font-mono text-[10.5px] text-gray-400">v3.0</span>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto p-2.5 space-y-1">
-          {SETTINGS_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`w-full text-left flex items-center gap-2.5 rounded-xl px-3 py-2 text-[12.5px] transition-colors ${
-                  active
-                    ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
-                    : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
-                }`}
-              >
-                <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-gray-900' : 'text-gray-400'}`} />
-                <span className="truncate">{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* 指向 Context 接入页的极简快捷链接（消除设置页重复 MCP 入口） */}
-        <div className="p-3 border-t border-[var(--border-hairline)]">
-          <Link
-            href="/context/connect"
-            className="flex items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3 py-2 text-[11.5px] text-gray-600 hover:text-gray-900 transition-colors"
-          >
-            <span>外部 AI / MCP 接入</span>
-            <ArrowUpRight className="h-3.5 w-3.5 text-gray-400" />
-          </Link>
-        </div>
-      </aside>
-
-      {/* 右侧主设置内容区 */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="h-14 px-6 border-b border-[var(--border-hairline)] flex items-center justify-between gap-4 shrink-0">
-          <div className="min-w-0">
-            <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900">
-              {currentTabMeta.label}
-            </h1>
-          </div>
+    <div className="flex h-full w-full flex-col min-w-0 bg-[var(--surface-canvas)] overflow-hidden">
+      <header className="h-14 px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900">
+            {currentTabMeta.label}
+          </h1>
+          <span className="h-3.5 w-[1px] bg-[var(--border-hairline)] hidden sm:inline-block" />
           <span className="text-[12px] text-gray-400 hidden sm:inline truncate">
             {currentTabMeta.hint}
           </span>
-        </header>
-
-        {/* 窄屏顶部切换胶囊 */}
-        <div className="flex md:hidden items-center gap-1 overflow-x-auto px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60 shrink-0">
-          {SETTINGS_TABS.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`rounded-lg px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
-                    : 'text-gray-500 hover:text-gray-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
         </div>
+        <span className="font-mono text-[11px] text-gray-400 shrink-0">v3.0</span>
+      </header>
 
-        <div className="flex-1 overflow-y-auto px-6 py-6">
-          <div className="mx-auto max-w-3xl space-y-5 pb-10">
-            {/* Tab 1: 模型池与引擎 */}
-            {activeTab === 'models' && (
-              <>
-                <ModelPoolSettingsCard />
-                <KnowledgeEngineSettingsCard />
-              </>
-            )}
+      <div className="flex-1 overflow-y-auto px-7 py-6">
+        <div className="mx-auto max-w-3xl space-y-5 pb-10">
+          {/* Tab 1: AI 模型 */}
+          {activeTab === 'models' && <ModelPoolSettingsCard />}
 
             {/* Tab 2: 授权与试用 */}
             {activeTab === 'license' && (
@@ -319,7 +249,7 @@ function SettingsPageInner() {
                       NewMind Pro 离线授权
                     </h2>
                     <p className="text-[12px] text-gray-400 mt-0.5">
-                      离线 Ed25519 验签，一次买断永久解锁双链笔记、本地资料知识库与 L5 Context Lake 全套能力
+                      离线验签，一次买断永久解锁双链笔记、本地知识库与个人上下文中心（Context）全套功能
                     </p>
                   </div>
                   {licenseStatus?.licensed ? (
@@ -484,10 +414,10 @@ function SettingsPageInner() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-                      一致性整库快照备份与容灾
+                      本地数据备份
                     </h2>
                     <p className="text-[12px] text-gray-400 mt-1 leading-relaxed">
-                      基于 SQLite 原生 <code className="font-mono">VACUUM INTO</code> 生成事务一致性快照包（含全库数据与笔记附件）。严禁将运行中的活数据库直接放网盘，请导出静态 <code className="font-mono">.newmind-backup.zip</code> 至网盘归档。
+                      打包导出当前完整数据库与笔记附件（<code className="font-mono">.zip</code>）。请勿将运行中的数据库文件直接放入网盘同步，建议定期导出备份包归档。
                     </p>
                   </div>
                   <a
@@ -670,7 +600,6 @@ function SettingsPageInner() {
           </div>
         </div>
       </div>
-    </div>
   );
 }
 

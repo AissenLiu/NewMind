@@ -3,13 +3,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Edit3,
   Loader2,
+  Play,
   Plus,
   Radar,
   RefreshCw,
   Server,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,7 +23,7 @@ import type {
   AiSceneBindingRecord,
   ProviderPreset,
 } from '@/lib/models/registry';
-import type { TokenLedgerOverview } from '@/lib/brain/ledger';
+import type { EngineRuntimeStatus } from '@/lib/weknora/types';
 
 type ProviderDto = {
   id: string;
@@ -39,14 +43,8 @@ type SceneMeta = {
   optional?: boolean;
 };
 
-const SCENE_ORDER: AiScene[] = [
-  'chat_main',
-  'brain_distill',
-  'kb_wiki_chat',
-  'embedding',
-  'rerank',
-  'vlm',
-];
+const CORE_SCENES: AiScene[] = ['chat_main', 'embedding'];
+const ADVANCED_SCENES: AiScene[] = ['brain_distill', 'kb_wiki_chat', 'rerank', 'vlm'];
 
 export default function ModelPoolSettingsCard() {
   const [loading, setLoading] = useState(true);
@@ -61,9 +59,10 @@ export default function ModelPoolSettingsCard() {
   });
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [scenesMeta, setScenesMeta] = useState<Record<AiScene, SceneMeta> | null>(null);
-  const [ledger, setLedger] = useState<TokenLedgerOverview | null>(null);
+  const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null>(null);
+  const [engineBusy, setEngineBusy] = useState(false);
 
-  // Provider editor modal / drawer inline
+  // Add / Edit provider inline form
   const [editing, setEditing] = useState<{
     id?: string;
     name: string;
@@ -75,12 +74,11 @@ export default function ModelPoolSettingsCard() {
   } | null>(null);
   const [savingProvider, setSavingProvider] = useState(false);
 
-  // Binding drafts
   const [savingScene, setSavingScene] = useState<AiScene | null>(null);
   const [discoveringOllama, setDiscoveringOllama] = useState(false);
-  const [syncingWk, setSyncingWk] = useState(false);
 
-  // Budget drafts
+  // Collapsed advanced options
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [llmBudget, setLlmBudget] = useState(200000);
   const [embedBudget, setEmbedBudget] = useState(500000);
   const [savingBudget, setSavingBudget] = useState(false);
@@ -93,9 +91,10 @@ export default function ModelPoolSettingsCard() {
 
   const load = useCallback(async () => {
     try {
-      const [mRes, bRes] = await Promise.all([
+      const [mRes, bRes, kbRes] = await Promise.all([
         fetch('/api/models'),
         fetch('/api/brain/settings').catch(() => null),
+        fetch('/api/kb/settings').catch(() => null),
       ]);
       if (mRes.ok) {
         const data = await mRes.json();
@@ -103,12 +102,15 @@ export default function ModelPoolSettingsCard() {
         setBindings(data.bindings || {});
         setPresets(data.presets || []);
         setScenesMeta(data.scenes || null);
-        setLedger(data.ledger || null);
       }
       if (bRes && bRes.ok) {
         const bs = await bRes.json();
         if (typeof bs.daily_llm_token_budget === 'number') setLlmBudget(bs.daily_llm_token_budget);
         if (typeof bs.daily_embed_char_budget === 'number') setEmbedBudget(bs.daily_embed_char_budget);
+      }
+      if (kbRes && kbRes.ok) {
+        const kd = await kbRes.json();
+        if (kd?.status) setEngineStatus(kd.status as EngineRuntimeStatus);
       }
     } finally {
       setLoading(false);
@@ -125,30 +127,31 @@ export default function ModelPoolSettingsCard() {
     return map;
   }, [providers]);
 
-  const openPresetEditor = (preset?: ProviderPreset) => {
-    if (!preset) {
-      setEditing({
-        name: '',
-        kind: 'openai_compat',
-        api_base: 'https://api.openai.com/v1',
-        api_key: '',
-        modelsText: 'gpt-4o, gpt-4o-mini',
-        is_local: false,
-      });
-      return;
-    }
+  const applyPresetToEditor = (preset: ProviderPreset) => {
     const allSuggested = [
       ...preset.suggestedModels,
       ...(preset.suggestedEmbeddingModels ?? []),
       ...(preset.suggestedRerankModels ?? []),
     ];
-    setEditing({
+    setEditing((prev) => ({
+      id: prev?.id,
       name: preset.name,
       kind: preset.kind,
       api_base: preset.apiBase,
-      api_key: '',
+      api_key: prev?.api_key || '',
       modelsText: allSuggested.join(', '),
       is_local: preset.isLocal,
+    }));
+  };
+
+  const openNewEditor = () => {
+    setEditing({
+      name: '',
+      kind: 'openai_compat',
+      api_base: 'https://api.openai.com/v1',
+      api_key: '',
+      modelsText: 'gpt-4o, gpt-4o-mini',
+      is_local: false,
     });
   };
 
@@ -176,10 +179,10 @@ export default function ModelPoolSettingsCard() {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || '保存供应商失败');
+      if (!res.ok) throw new Error(json?.error || '保存失败');
       setEditing(null);
       await load();
-      notify('模型供应商已保存并同步');
+      notify('模型供应商已保存');
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存失败', true);
     } finally {
@@ -188,11 +191,11 @@ export default function ModelPoolSettingsCard() {
   };
 
   const handleDeleteProvider = async (id: string, name: string) => {
-    if (!window.confirm(`确定移除模型供应商「${name}」吗？相关场景绑定将一并清空。`)) return;
+    if (!window.confirm(`确定移除「${name}」吗？相关模型绑定会一并清空。`)) return;
     const res = await fetch(`/api/models?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (res.ok) {
       await load();
-      notify(`已移除供应商「${name}」`);
+      notify(`已移除「${name}」`);
     }
   };
 
@@ -206,7 +209,7 @@ export default function ModelPoolSettingsCard() {
       });
       const data = await res.json();
       if (!data.reachable) {
-        notify(`未检测到本机 Ollama (${data.baseUrl})：${data.error || '请确认已启动'}`, true);
+        notify(`未检测到本机 Ollama (${data.baseUrl})，请确认已启动`, true);
         return;
       }
       const names = (data.models as Array<{ name: string }>).map((m) => m.name);
@@ -225,7 +228,7 @@ export default function ModelPoolSettingsCard() {
         }),
       });
       await load();
-      notify(`已探测到本机 Ollama（${names.length} 个已拉取模型）并加入供应商池`);
+      notify(`已接入本机 Ollama（发现 ${names.length} 个模型）`);
     } catch (err) {
       notify(err instanceof Error ? err.message : '探测 Ollama 失败', true);
     } finally {
@@ -253,31 +256,13 @@ export default function ModelPoolSettingsCard() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || '绑定失败');
+      if (!res.ok) throw new Error(data?.error || '保存失败');
       await load();
-      notify(`已更新「${scenesMeta?.[scene]?.label || scene}」绑定`);
+      notify(`已更新「${scenesMeta?.[scene]?.label || scene}」`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : '绑定失败', true);
+      notify(err instanceof Error ? err.message : '保存失败', true);
     } finally {
       setSavingScene(null);
-    }
-  };
-
-  const handleSyncWeKnora = async () => {
-    try {
-      setSyncingWk(true);
-      const res = await fetch('/api/models', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'sync_weknora' }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || '同步失败');
-      notify('模型凭据已单向同步至本地知识库与语义引擎');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '同步引擎失败', true);
-    } finally {
-      setSyncingWk(false);
     }
   };
 
@@ -292,13 +277,31 @@ export default function ModelPoolSettingsCard() {
           daily_embed_char_budget: embedBudget,
         }),
       });
-      if (!res.ok) throw new Error('保存预算失败');
-      await load();
-      notify('每日后台预算上限已更新');
+      if (!res.ok) throw new Error('保存失败');
+      notify('每日用量上限已保存');
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存失败', true);
     } finally {
       setSavingBudget(false);
+    }
+  };
+
+  const handleEngineAction = async (action: 'start' | 'restart' | 'stop') => {
+    try {
+      setEngineBusy(true);
+      const res = await fetch('/api/kb/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || '操作失败');
+      if (data.status) setEngineStatus(data.status as EngineRuntimeStatus);
+      notify(action === 'stop' ? '本地语义引擎已暂停' : '本地语义引擎已就绪');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '操作失败', true);
+    } finally {
+      setEngineBusy(false);
     }
   };
 
@@ -312,15 +315,27 @@ export default function ModelPoolSettingsCard() {
 
   return (
     <div className="space-y-5">
-      {/* 1. 统一模型供应商池 */}
-      <section className="apple-card p-6 space-y-5">
+      {toast && (
+        <div
+          className={`rounded-xl px-4 py-2.5 text-[12px] border ${
+            toast.isError
+              ? 'bg-red-50/80 text-red-600 border-red-200/70 dark:bg-red-950/30 dark:text-red-400 dark:border-red-900/50'
+              : 'bg-emerald-50/80 text-emerald-700 border-emerald-200/70 dark:bg-emerald-950/30 dark:text-emerald-400 dark:border-emerald-900/50'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+
+      {/* 1. 模型供应商 */}
+      <section className="apple-card p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-              统一模型供应商池
+              模型供应商
             </h2>
             <p className="text-[12px] text-gray-400 mt-0.5">
-              一次录入 API 密钥，按场景分流给主力交互、后台低价蒸馏与本地向量引擎，所有密钥仅存本机
+              API Key 仅保存在本机，支持 OpenAI 兼容接口及免费离线的本机 Ollama
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -335,11 +350,11 @@ export default function ModelPoolSettingsCard() {
               ) : (
                 <Radar className="h-3.5 w-3.5" />
               )}
-              探测本机 Ollama
+              探测 Ollama
             </button>
             <button
               type="button"
-              onClick={() => openPresetEditor()}
+              onClick={openNewEditor}
               className="apple-btn-primary h-8 px-3 text-[12px]"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -348,38 +363,134 @@ export default function ModelPoolSettingsCard() {
           </div>
         </div>
 
-        {toast && (
-          <div
-            className={`rounded-xl px-3.5 py-2 text-[12px] border ${
-              toast.isError
-                ? 'bg-red-50/80 text-red-600 border-red-200/70 dark:bg-red-950/30 dark:text-red-400 dark:border-red-900/50'
-                : 'bg-emerald-50/80 text-emerald-700 border-emerald-200/70 dark:bg-emerald-950/30 dark:text-emerald-400 dark:border-emerald-900/50'
-            }`}
+        {/* 添加/编辑供应商表单（快捷模板收口在这里） */}
+        {editing && (
+          <form
+            onSubmit={handleSaveProvider}
+            className="rounded-xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-inspector)] p-4 space-y-3.5"
           >
-            {toast.text}
-          </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] font-semibold text-gray-900">
+                {editing.id ? '编辑供应商' : '新增模型供应商'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="text-gray-400 hover:text-gray-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {!editing.id && presets.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-gray-400 mr-0.5">快速填充：</span>
+                {presets.map((preset) => (
+                  <button
+                    key={preset.kind}
+                    type="button"
+                    onClick={() => applyPresetToEditor(preset)}
+                    className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] text-gray-600 hover:border-gray-900/30 hover:text-gray-900 transition-colors"
+                  >
+                    {preset.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11.5px] text-gray-500 mb-1">名称</label>
+                <input
+                  value={editing.name}
+                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                  placeholder="如：硅基流动 / DeepSeek"
+                  className="apple-input h-8.5 text-[12.5px]"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] text-gray-500 mb-1">Base URL</label>
+                <input
+                  value={editing.api_base}
+                  onChange={(e) => setEditing({ ...editing, api_base: e.target.value })}
+                  placeholder="https://api.siliconflow.cn/v1"
+                  className="apple-input h-8.5 text-[12.5px] font-mono"
+                  required
+                />
+              </div>
+            </div>
+
+            {!editing.is_local && (
+              <div>
+                <label className="block text-[11.5px] text-gray-500 mb-1">
+                  API Key {editing.id ? '（留空保持不变）' : ''}
+                </label>
+                <input
+                  type="password"
+                  value={editing.api_key}
+                  onChange={(e) => setEditing({ ...editing, api_key: e.target.value })}
+                  placeholder="sk-..."
+                  className="apple-input h-8.5 text-[12.5px] font-mono"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11.5px] text-gray-500 mb-1">
+                可用模型列表（逗号分隔）
+              </label>
+              <input
+                value={editing.modelsText}
+                onChange={(e) => setEditing({ ...editing, modelsText: e.target.value })}
+                placeholder="Qwen/Qwen2.5-7B-Instruct, BAAI/bge-m3"
+                className="apple-input h-8.5 text-[12px] font-mono"
+              />
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <label className="flex items-center gap-1.5 text-[12px] text-gray-500 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editing.is_local}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      is_local: e.target.checked,
+                      kind: e.target.checked
+                        ? 'ollama'
+                        : editing.kind === 'ollama'
+                        ? 'openai_compat'
+                        : editing.kind,
+                    })
+                  }
+                  className="rounded accent-gray-900"
+                />
+                本机离线模型（免 API Key）
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditing(null)}
+                  className="apple-btn-secondary h-8 px-3 text-[12px]"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProvider}
+                  className="apple-btn-primary h-8 px-4 text-[12px]"
+                >
+                  {savingProvider ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '保存'}
+                </button>
+              </div>
+            </div>
+          </form>
         )}
 
-        {/* 快速预设添加条 */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-gray-400 mr-1">快捷模板：</span>
-          {presets.map((preset) => (
-            <button
-              key={preset.kind}
-              type="button"
-              onClick={() => openPresetEditor(preset)}
-              title={preset.hint}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-gray-600 hover:border-gray-900/30 hover:text-gray-900 dark:hover:border-white/30 transition-colors"
-            >
-              + {preset.name}
-            </button>
-          ))}
-        </div>
-
-        {/* 已配置供应商清单 */}
         {providers.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--border-control)] py-7 text-center text-[12.5px] text-gray-400">
-            暂未添加模型供应商，可点击上方快捷模板或「探测本机 Ollama」快速接入（不配 Key 也可使用本地 FTS5 检索）
+            暂未添加模型供应商，点击右上角「添加供应商」或「探测 Ollama」即可配置
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
@@ -399,7 +510,7 @@ export default function ModelPoolSettingsCard() {
                           : 'bg-[var(--surface-subtle)] text-gray-500'
                       }`}
                     >
-                      {p.is_local ? '本机免费' : '云端 BYOK'}
+                      {p.is_local ? '本机免费' : '云端'}
                     </span>
                     {p.has_api_key && (
                       <code className="text-[10.5px] font-mono text-gray-400">{p.masked_api_key}</code>
@@ -408,7 +519,7 @@ export default function ModelPoolSettingsCard() {
                   <div className="text-[11px] font-mono text-gray-400 truncate">{p.api_base}</div>
                   {p.models.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
-                      {p.models.slice(0, 8).map((m) => (
+                      {p.models.slice(0, 6).map((m) => (
                         <span
                           key={m}
                           className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-gray-600"
@@ -416,8 +527,8 @@ export default function ModelPoolSettingsCard() {
                           {m}
                         </span>
                       ))}
-                      {p.models.length > 8 && (
-                        <span className="text-[10.5px] text-gray-400">+{p.models.length - 8}</span>
+                      {p.models.length > 6 && (
+                        <span className="text-[10.5px] text-gray-400">+{p.models.length - 6}</span>
                       )}
                     </div>
                   )}
@@ -454,149 +565,31 @@ export default function ModelPoolSettingsCard() {
             ))}
           </div>
         )}
-
-        {/* 内联编辑表单 */}
-        {editing && (
-          <form
-            onSubmit={handleSaveProvider}
-            className="rounded-xl border border-gray-900/20 dark:border-white/20 bg-[var(--surface-inspector)] p-4 space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[12.5px] font-semibold text-gray-900">
-                {editing.id ? '编辑供应商' : '新增模型供应商'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                className="text-gray-400 hover:text-gray-900"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11.5px] text-gray-500 mb-1">供应商名称</label>
-                <input
-                  value={editing.name}
-                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                  placeholder="如：硅基流动"
-                  className="apple-input h-8.5 text-[12.5px]"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-[11.5px] text-gray-500 mb-1">接口地址 (Base URL)</label>
-                <input
-                  value={editing.api_base}
-                  onChange={(e) => setEditing({ ...editing, api_base: e.target.value })}
-                  placeholder="https://api.siliconflow.cn/v1"
-                  className="apple-input h-8.5 text-[12.5px] font-mono"
-                  required
-                />
-              </div>
-            </div>
-            {!editing.is_local && (
-              <div>
-                <label className="block text-[11.5px] text-gray-500 mb-1">
-                  API Key {editing.id ? '（留空则保持原密钥不变）' : ''}
-                </label>
-                <input
-                  type="password"
-                  value={editing.api_key}
-                  onChange={(e) => setEditing({ ...editing, api_key: e.target.value })}
-                  placeholder="sk-..."
-                  className="apple-input h-8.5 text-[12.5px] font-mono"
-                />
-              </div>
-            )}
-            <div>
-              <label className="block text-[11.5px] text-gray-500 mb-1">
-                常用模型清单（逗号分隔，方便下方场景下拉选择）
-              </label>
-              <input
-                value={editing.modelsText}
-                onChange={(e) => setEditing({ ...editing, modelsText: e.target.value })}
-                placeholder="Qwen/Qwen2.5-7B-Instruct, BAAI/bge-m3"
-                className="apple-input h-8.5 text-[12px] font-mono"
-              />
-            </div>
-            <div className="flex items-center justify-between pt-1">
-              <label className="flex items-center gap-1.5 text-[12px] text-gray-500 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editing.is_local}
-                  onChange={(e) =>
-                    setEditing({
-                      ...editing,
-                      is_local: e.target.checked,
-                      kind: e.target.checked ? 'ollama' : editing.kind === 'ollama' ? 'openai_compat' : editing.kind,
-                    })
-                  }
-                  className="rounded accent-gray-900"
-                />
-                本机离线模型（免 Key，不计云端费用预算）
-              </label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditing(null)}
-                  className="apple-btn-secondary h-8 px-3 text-[12px]"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingProvider}
-                  className="apple-btn-primary h-8 px-4 text-[12px]"
-                >
-                  {savingProvider ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '保存供应商'}
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
       </section>
 
-      {/* 2. 按场景绑定模型 */}
+      {/* 2. 默认模型（只露出对话 + 向量 2 个核心项，保存自动同步引擎） */}
       <section className="apple-card p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-              按场景绑定模型
-            </h2>
-            <p className="text-[12px] text-gray-400 mt-0.5">
-              把重推理留给主力模型，把高频后台蒸馏绑定到低价或本地 Ollama 模型；变更自动单向同步至本地引擎
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleSyncWeKnora}
-            disabled={syncingWk}
-            className="apple-btn-secondary h-8 px-3 text-[12px] shrink-0"
-          >
-            {syncingWk ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
-            )}
-            同步凭据至引擎
-          </button>
+        <div>
+          <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
+            默认模型
+          </h2>
+          <p className="text-[12px] text-gray-400 mt-0.5">
+            配置好对话模型与向量模型即可使用全部 AI 功能，保存后自动生效
+          </p>
         </div>
 
         <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-          {SCENE_ORDER.map((scene) => {
+          {CORE_SCENES.map((scene) => {
             const meta = scenesMeta?.[scene];
-            const binding = bindings[scene];
             return (
               <SceneBindingRow
                 key={scene}
                 scene={scene}
                 label={meta?.label || scene}
                 description={meta?.description || ''}
-                optional={meta?.optional}
                 providers={providers}
                 providerMap={providerMap}
-                binding={binding}
+                binding={bindings[scene]}
                 saving={savingScene === scene}
                 onSave={handleSaveBinding}
               />
@@ -605,108 +598,146 @@ export default function ModelPoolSettingsCard() {
         </div>
       </section>
 
-      {/* 3. 后台 Token 账本与每日预算软上限 */}
-      <section className="apple-card p-6 space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-              后台成本护栏与今日账本
-            </h2>
-            <p className="text-[12px] text-gray-400 mt-0.5">
-              达到每日云端预算软上限后自动暂停后台蒸馏与向量同步（手动点击或本机 Ollama 永不受限）
-            </p>
+      {/* 3. 高级选项（默认折叠：分场景覆盖 + 每日用量上限 + 本地语义引擎开关） */}
+      <section className="apple-card overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((v) => !v)}
+          className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-[var(--surface-inspector)]/50 transition-colors"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Cpu className="h-4 w-4 text-gray-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-gray-900">高级模型与本地引擎</div>
+              <div className="text-[11.5px] text-gray-400 truncate">
+                按场景单独指定模型、每日用量保护，以及本地语义引擎启停
+              </div>
+            </div>
           </div>
-          <Cpu className="h-4 w-4 text-gray-400 shrink-0 mt-0.5" />
-        </div>
-
-        {ledger && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60 p-3.5 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-gray-400">
-                <span>今日云端 LLM Tokens</span>
-                <span className="font-mono">{ledger.today.llmPercent}%</span>
-              </div>
-              <div className="text-[17px] font-semibold text-gray-900 font-mono tabular-nums">
-                {ledger.today.cloudTokens.toLocaleString()}
-                <span className="text-[11px] font-normal text-gray-400">
-                  {' '}
-                  / {ledger.today.llmBudget.toLocaleString()}
-                </span>
-              </div>
-              <div className="h-1 w-full rounded-full bg-[var(--surface-subtle)] overflow-hidden">
-                <div
-                  style={{ width: `${ledger.today.llmPercent}%` }}
-                  className="h-full rounded-full bg-gray-900 dark:bg-white"
+          <div className="flex items-center gap-2.5 shrink-0">
+            {engineStatus && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] text-gray-500">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    engineStatus.healthy ? 'bg-emerald-500' : 'bg-gray-400'
+                  }`}
                 />
+                {engineStatus.healthy ? '语义引擎运行中' : '语义引擎休眠'}
+              </span>
+            )}
+            {showAdvanced ? (
+              <ChevronDown className="h-4 w-4 text-gray-400" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-gray-400" />
+            )}
+          </div>
+        </button>
+
+        {showAdvanced && (
+          <div className="px-6 pb-6 pt-2 border-t border-[var(--border-hairline)] space-y-6">
+            {/* A. 分场景可选模型 */}
+            <div className="space-y-2.5">
+              <div className="text-[12px] font-medium text-gray-500">分场景单独指定（可选）</div>
+              <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
+                {ADVANCED_SCENES.map((scene) => {
+                  const meta = scenesMeta?.[scene];
+                  return (
+                    <SceneBindingRow
+                      key={scene}
+                      scene={scene}
+                      label={meta?.label || scene}
+                      description={meta?.description || ''}
+                      optional={meta?.optional}
+                      providers={providers}
+                      providerMap={providerMap}
+                      binding={bindings[scene]}
+                      saving={savingScene === scene}
+                      onSave={handleSaveBinding}
+                    />
+                  );
+                })}
               </div>
             </div>
 
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60 p-3.5 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-gray-400">
-                <span>今日向量化字符</span>
-                <span className="font-mono">{ledger.today.embedPercent}%</span>
+            {/* B. 每日云端用量上限 */}
+            <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-5">
+              <div className="text-[12px] font-medium text-gray-500">
+                后台任务每日用量上限（超限自动暂停后台同步，本机 Ollama 不受限）
               </div>
-              <div className="text-[17px] font-semibold text-gray-900 font-mono tabular-nums">
-                {ledger.today.embedChars.toLocaleString()}
-                <span className="text-[11px] font-normal text-gray-400">
-                  {' '}
-                  / {ledger.today.embedBudget.toLocaleString()}
-                </span>
-              </div>
-              <div className="h-1 w-full rounded-full bg-[var(--surface-subtle)] overflow-hidden">
-                <div
-                  style={{ width: `${ledger.today.embedPercent}%` }}
-                  className="h-full rounded-full bg-gray-900 dark:bg-white"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="block text-[11.5px] text-gray-500 mb-1">每日云端 Token 上限</label>
+                  <input
+                    type="number"
+                    min={10000}
+                    step={10000}
+                    value={llmBudget}
+                    onChange={(e) => setLlmBudget(Number(e.target.value))}
+                    className="apple-input h-8.5 text-[12.5px] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-gray-500 mb-1">每日向量字符上限</label>
+                  <input
+                    type="number"
+                    min={20000}
+                    step={50000}
+                    value={embedBudget}
+                    onChange={(e) => setEmbedBudget(Number(e.target.value))}
+                    className="apple-input h-8.5 text-[12.5px] font-mono"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveBudget}
+                  disabled={savingBudget}
+                  className="apple-btn-secondary h-8.5 px-4 text-[12px] justify-center"
+                >
+                  {savingBudget ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                  保存上限
+                </button>
               </div>
             </div>
 
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60 p-3.5 space-y-1">
-              <div className="text-[11px] text-gray-400">本机免费 + Hash 省流</div>
-              <div className="text-[17px] font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                {ledger.today.localTokens.toLocaleString()}
-                <span className="text-[11px] font-normal text-gray-400"> 本地 tok</span>
+            {/* C. 本地语义引擎控制 */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-5">
+              <div>
+                <div className="text-[12.5px] font-medium text-gray-900">本地语义检索引擎</div>
+                <div className="text-[11px] text-gray-400 mt-0.5">
+                  默认按需自动启动，空闲 30 分钟自动休眠释放内存
+                </div>
               </div>
-              <div className="text-[11px] text-gray-400 font-mono">
-                幂等缓存跳过 {ledger.today.savedByCache} 次向量化
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={engineBusy}
+                  onClick={() => void handleEngineAction(engineStatus?.healthy ? 'restart' : 'start')}
+                  className="apple-btn-secondary h-8 px-3 text-[12px]"
+                >
+                  {engineBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : engineStatus?.healthy ? (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  {engineStatus?.healthy ? '重启' : '启动'}
+                </button>
+                {engineStatus?.healthy && (
+                  <button
+                    type="button"
+                    disabled={engineBusy}
+                    onClick={() => void handleEngineAction('stop')}
+                    className="apple-btn-secondary h-8 px-3 text-[12px]"
+                  >
+                    <Square className="h-3 w-3" />
+                    暂停
+                  </button>
+                )}
               </div>
             </div>
           </div>
         )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end pt-1">
-          <div>
-            <label className="block text-[11.5px] text-gray-500 mb-1">每日云端 LLM Token 上限</label>
-            <input
-              type="number"
-              min={10000}
-              step={10000}
-              value={llmBudget}
-              onChange={(e) => setLlmBudget(Number(e.target.value))}
-              className="apple-input h-8.5 text-[12.5px] font-mono"
-            />
-          </div>
-          <div>
-            <label className="block text-[11.5px] text-gray-500 mb-1">每日 Embedding 字符上限</label>
-            <input
-              type="number"
-              min={20000}
-              step={50000}
-              value={embedBudget}
-              onChange={(e) => setEmbedBudget(Number(e.target.value))}
-              className="apple-input h-8.5 text-[12.5px] font-mono"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={handleSaveBudget}
-            disabled={savingBudget}
-            className="apple-btn-secondary h-8.5 px-4 text-[12px] justify-center"
-          >
-            {savingBudget ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-            保存预算上限
-          </button>
-        </div>
       </section>
     </div>
   );
@@ -754,20 +785,20 @@ function SceneBindingRow({
   const listId = `models-list-${scene}`;
 
   return (
-    <div className="px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
-      <div className="min-w-0 flex-1">
+    <div className="px-4 py-3.5 space-y-2.5">
+      <div>
         <div className="flex items-center gap-2">
-          <span className="text-[12.5px] font-semibold text-gray-900">{label}</span>
+          <span className="text-[13px] font-semibold text-gray-900">{label}</span>
           {optional && (
             <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-gray-400">
               可选
             </span>
           )}
         </div>
-        <p className="text-[11px] text-gray-400 mt-0.5 leading-relaxed">{description}</p>
+        <p className="text-[11.5px] text-gray-400 mt-0.5 leading-relaxed">{description}</p>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0 flex-wrap">
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
         <select
           value={providerId}
           onChange={(e) => {
@@ -778,12 +809,12 @@ function SceneBindingRow({
               setModelName(prov.models[0]);
             }
           }}
-          className="apple-input h-8 w-36 text-[12px]"
+          className="apple-input h-8.5 sm:w-44 text-[12px] shrink-0"
         >
           <option value="">
             {scene === 'brain_distill' || scene === 'kb_wiki_chat'
-              ? '跟随主力模型'
-              : '未绑定'}
+              ? '跟随对话模型'
+              : '未配置'}
           </option>
           {providers.map((p) => (
             <option key={p.id} value={p.id}>
@@ -798,7 +829,7 @@ function SceneBindingRow({
           onChange={(e) => setModelName(e.target.value)}
           disabled={!providerId}
           placeholder={providerId ? '选择或输入模型名' : '—'}
-          className="apple-input h-8 w-44 text-[12px] font-mono disabled:opacity-50"
+          className="apple-input h-8.5 flex-1 min-w-0 text-[12px] font-mono disabled:opacity-50"
         />
         <datalist id={listId}>
           {(selectedProvider?.models ?? []).map((m) => (
@@ -808,15 +839,13 @@ function SceneBindingRow({
 
         <button
           type="button"
-          disabled={!dirty || saving}
+          disabled={saving || !dirty}
           onClick={() => void onSave(scene, providerId, modelName.trim())}
-          className={`h-8 px-2.5 rounded-lg text-[11.5px] font-medium transition-colors shrink-0 ${
-            dirty
-              ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
-              : 'border border-[var(--border-hairline)] text-gray-400 opacity-60 cursor-default'
+          className={`h-8.5 px-3.5 text-[12px] shrink-0 ${
+            dirty ? 'apple-btn-primary' : 'apple-btn-secondary opacity-50'
           }`}
         >
-          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '应用'}
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '保存'}
         </button>
       </div>
     </div>
