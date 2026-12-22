@@ -5,7 +5,6 @@ import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  Activity,
   AlertCircle,
   BookOpen,
   Bot,
@@ -55,7 +54,6 @@ import type {
   EngineRuntimeStatus,
   EnrichedKnowledge,
   EnrichedKnowledgeBase,
-  KbMcpAccess,
   WeKnoraChunk,
   WeKnoraSearchResult,
   WeKnoraTag,
@@ -75,43 +73,8 @@ type AskSource = WeKnoraSearchResult & {
   refIndex: number;
 };
 
-type McpAuditItem = {
-  id: string;
-  toolName: string;
-  args: Record<string, unknown> | null;
-  ok: boolean;
-  error: string | null;
-  durationMs: number | null;
-  clientOrigin: string | null;
-  createdAt: string;
-};
-
 const KB_SIDEBAR_COLLAPSED_KEY = 'focusflow-kb-sidebar-collapsed';
 const DOCS_PAGE_SIZE = 30;
-
-const MCP_ACCESS_META: Record<
-  KbMcpAccess,
-  { label: string; short: string; desc: string; dot: string }
-> = {
-  private: {
-    label: '仅自己可见',
-    short: '私密',
-    desc: '仅本地使用，外部工具不可访问',
-    dot: 'bg-gray-400',
-  },
-  readonly: {
-    label: '外部只读',
-    short: '只读',
-    desc: '允许外部工具搜索和阅读内容',
-    dot: 'bg-gray-500',
-  },
-  readwrite: {
-    label: '外部可写',
-    short: '可写',
-    desc: '允许搜索、阅读与写入，禁止删除',
-    dot: 'bg-emerald-500',
-  },
-};
 
 function formatParseStatus(status?: string): { label: string; tone: string } {
   const s = (status || '').toLowerCase();
@@ -173,18 +136,6 @@ function isModelConfigError(msg?: string): boolean {
   );
 }
 
-function summarizeMcpArgs(args: Record<string, unknown> | null): string {
-  if (!args) return '';
-  const entries = Object.entries(args)
-    .filter(([, v]) => v !== undefined && v !== null && v !== '')
-    .slice(0, 3)
-    .map(([k, v]) => {
-      const str = typeof v === 'string' ? v : JSON.stringify(v);
-      return `${k}=${str.length > 36 ? `${str.slice(0, 35)}…` : str}`;
-    });
-  return entries.join(' · ');
-}
-
 type DocPreviewKind = 'pdf' | 'image' | 'markdown' | 'text' | 'url' | 'office';
 
 function classifyPreviewKind(doc: EnrichedKnowledge): DocPreviewKind {
@@ -238,10 +189,8 @@ export default function KnowledgeWorkspace() {
   });
 
   // Header & footer popovers
-  const [showMcpMenu, setShowMcpMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showNoteSyncPopover, setShowNoteSyncPopover] = useState(false);
-  const mcpMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const noteSyncPopoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -249,14 +198,12 @@ export default function KnowledgeWorkspace() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newKbName, setNewKbName] = useState('');
   const [newKbDesc, setNewKbDesc] = useState('');
-  const [newKbAccess, setNewKbAccess] = useState<KbMcpAccess>('readonly');
   const [creatingKb, setCreatingKb] = useState(false);
 
   // Edit KB modal
   const [showEditKbModal, setShowEditKbModal] = useState(false);
   const [editKbName, setEditKbName] = useState('');
   const [editKbDesc, setEditKbDesc] = useState('');
-  const [editKbAccess, setEditKbAccess] = useState<KbMcpAccess>('readonly');
   const [editKbChunkSize, setEditKbChunkSize] = useState(512);
   const [editKbChunkOverlap, setEditKbChunkOverlap] = useState(100);
   const [savingKb, setSavingKb] = useState(false);
@@ -324,13 +271,6 @@ export default function KnowledgeWorkspace() {
   const [editingChunkContent, setEditingChunkContent] = useState('');
   const [savingChunk, setSavingChunk] = useState(false);
 
-  // MCP audit drawer
-  const [showMcpDrawer, setShowMcpDrawer] = useState(false);
-  const [mcpEndpoint, setMcpEndpoint] = useState('');
-  const [mcpToolsCount, setMcpToolsCount] = useState(12);
-  const [mcpLogs, setMcpLogs] = useState<McpAuditItem[]>([]);
-  const [loadingMcpLogs, setLoadingMcpLogs] = useState(false);
-
   // Note sync
   const [noteSyncStatus, setNoteSyncStatus] = useState<NoteSyncStatus | null>(null);
   const [syncingNotes, setSyncingNotes] = useState(false);
@@ -377,11 +317,8 @@ export default function KnowledgeWorkspace() {
 
   // 点击外部关闭头部下拉菜单与笔记同步浮层
   useEffect(() => {
-    if (!showMcpMenu && !showMoreMenu && !showNoteSyncPopover) return;
+    if (!showMoreMenu && !showNoteSyncPopover) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (showMcpMenu && mcpMenuRef.current && !mcpMenuRef.current.contains(e.target as Node)) {
-        setShowMcpMenu(false);
-      }
       if (showMoreMenu && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setShowMoreMenu(false);
       }
@@ -395,7 +332,7 @@ export default function KnowledgeWorkspace() {
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [showMcpMenu, showMoreMenu, showNoteSyncPopover]);
+  }, [showMoreMenu, showNoteSyncPopover]);
 
   // 文档搜索防抖 300ms
   useEffect(() => {
@@ -583,35 +520,9 @@ export default function KnowledgeWorkspace() {
     return () => clearInterval(timer);
   }, [activeKbId, hasProcessingDoc, loadDocumentsAndTags, loadBasesAndStatus]);
 
-  const loadMcpLogs = useCallback(async () => {
-    setLoadingMcpLogs(true);
-    try {
-      const res = await fetch('/api/kb/mcp-logs?limit=30');
-      if (res.ok) {
-        const data = (await res.json()) as {
-          endpoint?: string;
-          toolsCount?: number;
-          logs?: McpAuditItem[];
-        };
-        setMcpEndpoint(data.endpoint || '');
-        setMcpToolsCount(data.toolsCount ?? 12);
-        setMcpLogs(data.logs || []);
-      }
-    } catch {}
-    finally {
-      setLoadingMcpLogs(false);
-    }
-  }, []);
-
-  const openMcpDrawer = () => {
-    setShowMcpDrawer(true);
-    void loadMcpLogs();
-  };
-
   const openEditKbModal = (kb: EnrichedKnowledgeBase) => {
     setEditKbName(kb.name);
     setEditKbDesc(kb.description || '');
-    setEditKbAccess(kb.mcp_access);
     setEditKbChunkSize(kb.chunking_config?.chunk_size ?? 512);
     setEditKbChunkOverlap(kb.chunking_config?.chunk_overlap ?? 100);
     setShowMoreMenu(false);
@@ -630,7 +541,6 @@ export default function KnowledgeWorkspace() {
         body: JSON.stringify({
           name: editKbName.trim(),
           description: editKbDesc.trim(),
-          mcp_access: editKbAccess,
           chunk_size: Math.max(128, Math.min(4096, Number(editKbChunkSize) || 512)),
           chunk_overlap: Math.max(0, Math.min(1024, Number(editKbChunkOverlap) || 100)),
         }),
@@ -661,7 +571,7 @@ export default function KnowledgeWorkspace() {
         body: JSON.stringify({
           name: newKbName.trim(),
           description: newKbDesc.trim(),
-          mcp_access: newKbAccess,
+          mcp_access: 'readonly',
         }),
       });
       const data = (await res.json()) as { base?: EnrichedKnowledgeBase; error?: string };
@@ -674,31 +584,11 @@ export default function KnowledgeWorkspace() {
       setShowCreateModal(false);
       setNewKbName('');
       setNewKbDesc('');
-      setNewKbAccess('readonly');
       showToast('知识库已创建');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '创建失败');
     } finally {
       setCreatingKb(false);
-    }
-  };
-
-  const handleChangeMcpAccess = async (kbId: string, access: KbMcpAccess) => {
-    setShowMcpMenu(false);
-    setBases((prev) =>
-      prev.map((b) => (b.id === kbId ? { ...b, mcp_access: access } : b))
-    );
-    try {
-      const res = await fetch(`/api/kb/bases/${encodeURIComponent(kbId)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mcp_access: access }),
-      });
-      if (!res.ok) throw new Error('更新 MCP 权限失败');
-      showToast(`已切换为「${MCP_ACCESS_META[access].label}」`);
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '更新权限失败');
-      void loadBasesAndStatus(false, { silent: true });
     }
   };
 
@@ -1925,103 +1815,17 @@ export default function KnowledgeWorkspace() {
               )
             ) : (
               <>
-                {/* 仅保留归属于当前知识库的两个视图 Tab */}
-                <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-0.5 text-[12px]">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('docs')}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
-                      activeTab === 'docs'
-                        ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-xs'
-                        : 'text-gray-500 hover:text-gray-900'
-                    }`}
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    资料
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('wiki')}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
-                      activeTab === 'wiki'
-                        ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-xs'
-                        : 'text-gray-500 hover:text-gray-900'
-                    }`}
-                  >
-                    <Network className="h-3.5 w-3.5" />
-                    Wiki & 图谱
-                  </button>
-                </div>
+                {/* 知识库回归纯粹原始文档库，图谱与维基已统一升格至 Context Lake */}
+                <Link
+                  href="/context/memory?view=graph"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-2.5 text-[12px] font-medium text-gray-600 hover:text-gray-900 hover:border-gray-900/20 transition-colors"
+                  title="全局知识图谱与 Wiki 已统一收口至 Context Lake"
+                >
+                  <Network className="h-3.5 w-3.5 text-gray-400" />
+                  Context 图谱
+                </Link>
 
-                {/* 极简权限切换（中性灰幽灵按钮，内置 MCP 接入入口） */}
-                {activeKb && (
-                  <div className="relative" ref={mcpMenuRef}>
-                    <button
-                      type="button"
-                      onClick={() => setShowMcpMenu((v) => !v)}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors ${
-                        showMcpMenu
-                          ? 'bg-[var(--surface-subtle)] text-gray-900'
-                          : 'text-gray-600 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
-                      }`}
-                      title="设置外部工具（MCP）访问此知识库的权限"
-                    >
-                      {activeKb.mcp_access === 'private' ? (
-                        <Lock className="h-3.5 w-3.5 text-gray-400" />
-                      ) : (
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${MCP_ACCESS_META[activeKb.mcp_access].dot}`}
-                        />
-                      )}
-                      <span>{MCP_ACCESS_META[activeKb.mcp_access].label}</span>
-                      <ChevronDown className="h-3 w-3 text-gray-400" />
-                    </button>
-                    {showMcpMenu && (
-                      <div className="absolute right-0 top-9.5 z-30 w-56 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-1.5 shadow-lg">
-                        <div className="px-2.5 py-1 text-[10.5px] font-medium text-gray-400">
-                          外部工具访问权限（MCP）
-                        </div>
-                        {(['private', 'readonly', 'readwrite'] as KbMcpAccess[]).map((mode) => {
-                          const meta = MCP_ACCESS_META[mode];
-                          const active = activeKb.mcp_access === mode;
-                          return (
-                            <button
-                              key={mode}
-                              type="button"
-                              onClick={() => void handleChangeMcpAccess(activeKb.id, mode)}
-                              className={`flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                                active ? 'bg-[var(--surface-subtle)]' : 'hover:bg-[var(--surface-subtle)]/60'
-                              }`}
-                            >
-                              <div>
-                                <div className="flex items-center gap-1.5 text-[12px] font-medium text-gray-900">
-                                  <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                                  {meta.label}
-                                </div>
-                                <div className="text-[10.5px] text-gray-400 mt-0.5">{meta.desc}</div>
-                              </div>
-                              {active && <Check className="h-3.5 w-3.5 shrink-0 text-gray-900 mt-0.5" />}
-                            </button>
-                          );
-                        })}
-                        <div className="my-1 border-t border-[var(--border-hairline)]" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowMcpMenu(false);
-                            openMcpDrawer();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-gray-600 hover:bg-[var(--surface-subtle)] hover:text-gray-900"
-                        >
-                          <Activity className="h-3.5 w-3.5 text-gray-400" />
-                          接入地址与调用记录
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 更多菜单：编辑知识库设置 / MCP 接入 / 删除知识库 */}
+                {/* 更多菜单：编辑知识库设置 / 新建知识库 / 删除知识库 */}
                 {activeKb && (
                   <div className="relative" ref={moreMenuRef}>
                     <button
@@ -2041,17 +1845,6 @@ export default function KnowledgeWorkspace() {
                         >
                           <SlidersHorizontal className="h-3.5 w-3.5 text-gray-400" />
                           知识库设置
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowMoreMenu(false);
-                            openMcpDrawer();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                        >
-                          <Activity className="h-3.5 w-3.5 text-gray-400" />
-                          MCP 接入与动态
                         </button>
                         <button
                           type="button"
@@ -3308,132 +3101,6 @@ export default function KnowledgeWorkspace() {
         )}
       </main>
 
-      {/* MCP 调用动态与接入抽屉 */}
-      {showMcpDrawer && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/25 backdrop-blur-[1px]"
-          onClick={() => setShowMcpDrawer(false)}
-        >
-          <aside
-            onClick={(e) => e.stopPropagation()}
-            className="flex h-full w-full max-w-md flex-col border-l border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
-              <div className="flex items-center gap-2">
-                <Activity className="h-4 w-4 text-gray-800" />
-                <span className="text-[14px] font-semibold text-gray-900">
-                  MCP 外部 Agent 接入与动态
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void loadMcpLogs()}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800"
-                  title="刷新调用记录"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingMcpLogs ? 'animate-spin' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowMcpDrawer(false)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/70 px-5 py-3.5 space-y-2">
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="font-medium text-gray-700">统一 MCP 端点（含 {mcpToolsCount} 个知识库/Wiki 工具）</span>
-                <Link
-                  href="/settings#mcp-settings"
-                  className="text-indigo-600 hover:underline font-medium"
-                >
-                  完整配置
-                </Link>
-              </div>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-2.5 py-1.5 font-mono text-[11.5px] text-gray-700">
-                  {mcpEndpoint || '/api/mcp'}
-                </code>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void copyText(mcpEndpoint || `${window.location.origin}/api/mcp`, '已复制 MCP 接口地址')
-                  }
-                  className="apple-btn-secondary h-8 px-2.5 text-[11.5px] shrink-0"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  复制
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-2">
-              <div className="text-[11.5px] font-medium text-gray-500 px-1">
-                最近外部 Agent 调用记录（最多 30 条）
-              </div>
-              {loadingMcpLogs ? (
-                <div className="flex items-center justify-center py-12 text-[12px] text-gray-400 gap-2">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  加载审计日志...
-                </div>
-              ) : mcpLogs.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[var(--border-control)] p-6 text-center text-[12px] text-gray-400 space-y-1">
-                  <div>暂无知识库 MCP 调用记录</div>
-                  <div className="text-[11px]">
-                    Claude Code / Cursor 通过 /api/mcp 检索、阅读或沉淀资料后会实时记录在这里
-                  </div>
-                </div>
-              ) : (
-                mcpLogs.map((item) => {
-                  const argsText = summarizeMcpArgs(item.args);
-                  return (
-                    <div
-                      key={item.id}
-                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)]/60 p-3 space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[12px] font-semibold text-gray-900">
-                          {item.toolName}
-                        </span>
-                        <div className="flex items-center gap-1.5 text-[10.5px]">
-                          {item.durationMs !== null && (
-                            <span className="font-mono text-gray-400">{item.durationMs}ms</span>
-                          )}
-                          <span
-                            className={`rounded px-1.5 py-0.5 font-medium ${
-                              item.ok
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-red-50 text-red-600'
-                            }`}
-                          >
-                            {item.ok ? '成功' : '失败'}
-                          </span>
-                        </div>
-                      </div>
-                      {argsText && (
-                        <div className="text-[11px] font-mono text-gray-500 break-all">
-                          {argsText}
-                        </div>
-                      )}
-                      {item.error && (
-                        <div className="text-[11px] text-red-600 break-all">{item.error}</div>
-                      )}
-                      <div className="text-[10.5px] text-gray-400">
-                        {new Date(item.createdAt).toLocaleString()}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </aside>
-        </div>
-      )}
-
       {/* 新建知识库弹窗 */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4">
@@ -3465,7 +3132,7 @@ export default function KnowledgeWorkspace() {
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-gray-600 mb-1">
-                  简介（供自己与外部 Agent 理解该库用途）
+                  简介
                 </label>
                 <textarea
                   rows={2}
@@ -3474,30 +3141,6 @@ export default function KnowledgeWorkspace() {
                   placeholder="例如：存放 API 接口规范、设计方案与线上排查记录"
                   className="apple-input text-[12.5px] py-2"
                 />
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-gray-600 mb-1.5">
-                  外部 Agent MCP 访问权限
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['private', 'readonly', 'readwrite'] as KbMcpAccess[]).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setNewKbAccess(mode)}
-                      className={`rounded-xl border px-2.5 py-2 text-center text-[12px] font-medium transition-all ${
-                        newKbAccess === mode
-                          ? 'border-gray-900 bg-gray-900 text-white'
-                          : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
-                      }`}
-                    >
-                      {MCP_ACCESS_META[mode].label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-gray-400 mt-1.5">
-                  「MCP 可写」允许外部 Agent 向此库沉淀文本/网页/文件与打标签，但禁止删除。
-                </p>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -3590,27 +3233,6 @@ export default function KnowledgeWorkspace() {
               <p className="text-[11px] text-gray-400">
                 调整分块参数将作用于新上传或重新解析的文档。
               </p>
-              <div>
-                <label className="block text-[12px] font-medium text-gray-600 mb-1.5">
-                  MCP 访问权限
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['private', 'readonly', 'readwrite'] as KbMcpAccess[]).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setEditKbAccess(mode)}
-                      className={`rounded-xl border px-2.5 py-2 text-center text-[12px] font-medium transition-all ${
-                        editKbAccess === mode
-                          ? 'border-gray-900 bg-gray-900 text-white'
-                          : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
-                      }`}
-                    >
-                      {MCP_ACCESS_META[mode].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"

@@ -59,8 +59,8 @@ type ProLicenseGateProps = {
 
 export default function ProLicenseGate({
   existingNoteCount = 0,
-  title = '激活 Obsidian 风格笔记与本地知识库',
-  description = '一次买断、离线签名验证，无需登录云端账号。激活后同步解锁双链笔记与本地 AI 知识库（含 MCP 外部 Agent 读写）。',
+  title = '激活 NewMind Pro',
+  description = '一次买断、离线签名验证，无需登录云端账号。激活后一次性解锁笔记、本地知识库与完整 Context Lake（记忆、知识图谱与观测）。',
   highlights = PRO_HIGHLIGHTS,
   onActivated,
 }: ProLicenseGateProps) {

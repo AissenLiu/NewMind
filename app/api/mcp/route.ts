@@ -5,32 +5,56 @@ import {
   localhostAllowedOrigins,
   originValidationResponse,
 } from '@modelcontextprotocol/server';
-import { buildTodoMcpServer, MCP_INSTRUCTIONS, MCP_SERVER_INFO } from '@/lib/mcp/server';
+import {
+  buildNewMindMcpServer,
+  MCP_INSTRUCTIONS_BY_PROFILE,
+  MCP_SERVER_INFO,
+  type McpBuildProfile,
+} from '@/lib/mcp/server';
+import {
+  detectMcpClientFromRequest,
+  runWithMcpClientContext,
+} from '@/lib/mcp/client-context';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const mcpHandler = createMcpHandler(
-  (server) => {
-    buildTodoMcpServer(server);
-  },
-  {
-    serverInfo: MCP_SERVER_INFO,
-    instructions: MCP_INSTRUCTIONS,
-    verboseLogs: false,
-    onEvent: (event) => {
-      // 工具级审计在 buildTodoMcpServer 里统一处理，
-      // 这里只兜住 handler 自身的异常，避免静默失败。
-      if (event.type === 'ERROR') {
-        console.error('[mcp] handler error:', event.error);
-      }
+function makeHandler(profile: McpBuildProfile) {
+  return createMcpHandler(
+    (server) => {
+      buildNewMindMcpServer(server, profile);
     },
-  }
-);
+    {
+      serverInfo: MCP_SERVER_INFO,
+      instructions: MCP_INSTRUCTIONS_BY_PROFILE[profile],
+      verboseLogs: false,
+      onEvent: (event) => {
+        if (event.type === 'ERROR') {
+          console.error(`[mcp:${profile}] handler error:`, event.error);
+        }
+      },
+    }
+  );
+}
+
+const handlers: Record<McpBuildProfile, ReturnType<typeof createMcpHandler>> = {
+  brain: makeHandler('brain'),
+  readonly: makeHandler('readonly'),
+};
+
+function resolveProfile(request: Request): McpBuildProfile {
+  try {
+    const url = new URL(request.url);
+    if (url.searchParams.get('mode')?.toLowerCase() === 'readonly') {
+      return 'readonly';
+    }
+  } catch {}
+  return 'brain';
+}
 
 /**
- * MCP 规范要求服务端自行校验 Host 与 Origin，否则恶意网页可以借浏览器
- * 通过 DNS 重绑定访问本机服务。SDK 的入口刻意不做校验，这里补上。
+ * MCP 规范要求服务端自行校验 Host 与 Origin，防止恶意网页通过 DNS 重绑定访问本机服务。
+ * 统一采用精简 7 工具模式；附加 ?mode=readonly 可切换为仅 4 个只读工具的安全端点。
  */
 async function handle(request: Request): Promise<Response> {
   const rejected =
@@ -39,7 +63,9 @@ async function handle(request: Request): Promise<Response> {
 
   if (rejected) return rejected;
 
-  return mcpHandler(request);
+  const profile = resolveProfile(request);
+  const clientName = detectMcpClientFromRequest(request);
+  return runWithMcpClientContext({ clientName }, () => handlers[profile](request));
 }
 
 export const GET = handle;

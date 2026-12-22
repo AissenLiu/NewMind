@@ -139,6 +139,7 @@ async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statem
       id TEXT PRIMARY KEY,
       tool_name TEXT NOT NULL,
       args_json TEXT,
+      result_summary_json TEXT,
       ok BOOLEAN NOT NULL DEFAULT 1,
       error TEXT,
       duration_ms INTEGER,
@@ -247,12 +248,161 @@ async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statem
       note_title TEXT NOT NULL DEFAULT '',
       synced_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    -- L5 中枢大脑：全局自我 + 项目/领域空间
+    CREATE TABLE IF NOT EXISTS brain_spaces (
+      id TEXT PRIMARY KEY,
+      space_key TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'project',
+      root_paths_json TEXT NOT NULL DEFAULT '[]',
+      linked_kb_ids_json TEXT NOT NULL DEFAULT '[]',
+      linked_folder_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- L5 中枢大脑：结构化原子记忆（支持分级治理、30 天半衰期强化与跨层晋升）
+    CREATE TABLE IF NOT EXISTS brain_memories (
+      id TEXT PRIMARY KEY,
+      space_key TEXT NOT NULL DEFAULT 'global',
+      kind TEXT NOT NULL DEFAULT 'fact',
+      scope TEXT NOT NULL DEFAULT 'project',
+      agent_id TEXT,
+      text TEXT NOT NULL,
+      why TEXT NOT NULL DEFAULT '',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      origin TEXT NOT NULL DEFAULT 'user',
+      status TEXT NOT NULL DEFAULT 'active',
+      is_pinned BOOLEAN NOT NULL DEFAULT 0,
+      is_user_edited BOOLEAN NOT NULL DEFAULT 0,
+      source_layer TEXT NOT NULL DEFAULT 'manual',
+      source_ref_id TEXT,
+      source_title TEXT NOT NULL DEFAULT '',
+      source_session_id TEXT,
+      source_excerpt TEXT NOT NULL DEFAULT '',
+      superseded_by TEXT,
+      promoted_note_id TEXT,
+      use_count INTEGER NOT NULL DEFAULT 0,
+      last_used_at TEXT,
+      reinforced_days_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- L5 拒绝黑名单（被用户丢弃的蒸馏建议，防止重复提议）
+    CREATE TABLE IF NOT EXISTS brain_dismissed (
+      id TEXT PRIMARY KEY,
+      space_key TEXT NOT NULL DEFAULT 'global',
+      text TEXT NOT NULL,
+      norm_text TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- L4 Agent 会话注册与增量游标表
+    CREATE TABLE IF NOT EXISTS agent_sessions (
+      id TEXT PRIMARY KEY,
+      agent_type TEXT NOT NULL,
+      external_id TEXT NOT NULL,
+      file_path TEXT NOT NULL DEFAULT '',
+      project_cwd TEXT NOT NULL DEFAULT '',
+      space_key TEXT NOT NULL DEFAULT 'global',
+      title TEXT NOT NULL DEFAULT '',
+      message_count INTEGER NOT NULL DEFAULT 0,
+      cursor_offset INTEGER NOT NULL DEFAULT 0,
+      cursor_hash TEXT NOT NULL DEFAULT '',
+      last_distilled_at TEXT,
+      session_updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      status TEXT NOT NULL DEFAULT 'discovered',
+      last_error TEXT,
+      raw_transcript TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(agent_type, external_id)
+    );
+
+    -- L5 中枢大脑配置（单例 id = 1）
+    CREATE TABLE IF NOT EXISTS brain_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled_agents_json TEXT NOT NULL DEFAULT '{"antigravity":true,"claude_code":true,"workbuddy":true,"codebuddy":true,"codex":true,"cursor":true,"opencode":true,"cline":true,"web_import":true}',
+      auto_distill_enabled BOOLEAN NOT NULL DEFAULT 0,
+      distill_interval_minutes INTEGER NOT NULL DEFAULT 30,
+      distill_lookback_days INTEGER NOT NULL DEFAULT -1,
+      distill_model_override TEXT NOT NULL DEFAULT '',
+      dream_enabled BOOLEAN NOT NULL DEFAULT 0,
+      dream_last_run_at TEXT,
+      digest_enabled BOOLEAN NOT NULL DEFAULT 0,
+      digest_budget_chars INTEGER NOT NULL DEFAULT 6000,
+      digest_include_why BOOLEAN NOT NULL DEFAULT 1,
+      digest_targets_json TEXT NOT NULL DEFAULT '[]',
+      digest_last_published_at TEXT,
+      mcp_mode TEXT NOT NULL DEFAULT 'brain',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- L5 夜间整理（Dreaming）审计与一键撤销日志
+    CREATE TABLE IF NOT EXISTS brain_dream_logs (
+      id TEXT PRIMARY KEY,
+      summary TEXT NOT NULL DEFAULT '',
+      changes_json TEXT NOT NULL DEFAULT '[]',
+      undone BOOLEAN NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- Context Lake 四源统一入库状态表（待办 / 笔记 / 知识库 / AI 会话）
+    CREATE TABLE IF NOT EXISTS brain_ingest_items (
+      id TEXT PRIMARY KEY,
+      source_layer TEXT NOT NULL,
+      source_ref_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      space_key TEXT NOT NULL DEFAULT 'global',
+      content_hash TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'synced',
+      memories_created INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      last_ingested_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(source_layer, source_ref_id)
+    );
+
+    -- Context Lake 四源统一入库运行流水日志
+    CREATE TABLE IF NOT EXISTS brain_ingest_logs (
+      id TEXT PRIMARY KEY,
+      source_layer TEXT NOT NULL,
+      items_scanned INTEGER NOT NULL DEFAULT 0,
+      items_ingested INTEGER NOT NULL DEFAULT 0,
+      memories_created INTEGER NOT NULL DEFAULT 0,
+      candidates_created INTEGER NOT NULL DEFAULT 0,
+      ok BOOLEAN NOT NULL DEFAULT 1,
+      summary TEXT NOT NULL DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
   await currentDb.run(`INSERT OR IGNORE INTO kb_settings (id) VALUES (1)`);
+  await currentDb.run(`INSERT OR IGNORE INTO brain_settings (id) VALUES (1)`);
+  await currentDb.run(
+    `INSERT OR IGNORE INTO brain_spaces (id, space_key, name, description, kind)
+     VALUES ('space-global', 'global', '全局自我', '跨项目通用的个人画像、硬性规则、沟通偏好与方法论', 'global')`
+  );
 
   try {
     await currentDb.run(`ALTER TABLE kb_permissions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`);
+  } catch {}
+  try {
+    await currentDb.run(`ALTER TABLE mcp_audit_logs ADD COLUMN result_summary_json TEXT`);
+  } catch {}
+  try {
+    await currentDb.run(`ALTER TABLE brain_memories ADD COLUMN source_layer TEXT NOT NULL DEFAULT 'manual'`);
+  } catch {}
+  try {
+    await currentDb.run(`ALTER TABLE brain_memories ADD COLUMN source_ref_id TEXT`);
+  } catch {}
+  try {
+    await currentDb.run(`ALTER TABLE brain_memories ADD COLUMN source_title TEXT NOT NULL DEFAULT ''`);
   } catch {}
 
   await currentDb.run(`
@@ -427,6 +577,13 @@ async function ensureSchema(currentDb: Database<sqlite3.Database, sqlite3.Statem
     CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_id);
     CREATE INDEX IF NOT EXISTS idx_note_links_target_title ON note_links(target_title COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);
+    CREATE INDEX IF NOT EXISTS idx_brain_spaces_key ON brain_spaces(space_key);
+    CREATE INDEX IF NOT EXISTS idx_brain_memories_space_status ON brain_memories(space_key, status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_brain_memories_status_kind ON brain_memories(status, kind);
+    CREATE INDEX IF NOT EXISTS idx_brain_dismissed_space ON brain_dismissed(space_key, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_agent_sessions_agent_updated ON agent_sessions(agent_type, session_updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_agent_sessions_space ON agent_sessions(space_key, session_updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_brain_dream_logs_created ON brain_dream_logs(created_at DESC);
   `);
 
   // One-time lossless migration: memos -> notes (preserving categories as folders)

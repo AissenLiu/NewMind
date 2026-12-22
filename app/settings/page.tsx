@@ -2,11 +2,13 @@
 
 import { useState, useEffect } from 'react';
 import { ChevronDown, Plus, Check, Save, KeyRound, ShieldCheck, Loader2, LogOut } from 'lucide-react';
+import Link from 'next/link';
 import PageShell from '@/components/PageShell';
 import AppIconMark from '@/components/AppIconMark';
 import { useCommands } from '@/hooks/useCommands';
 import { useAppIcon } from '@/hooks/useAppIcon';
 import { APP_ICONS, type AppIconId } from '@/lib/appIcons';
+import { MCP_CORE_TOOLS_CATALOG } from '@/lib/mcp/catalog';
 import type { LicenseStatus } from '@/lib/license';
 import CommandEditor from '@/components/CommandEditor';
 import BotEditor, { Bot } from '@/components/BotEditor';
@@ -107,6 +109,7 @@ export default function SettingsPage() {
   }, []);
 
   const mcpUrl = mcpOrigin ? `${mcpOrigin}/api/mcp` : '';
+  const mcpReadonlyUrl = mcpOrigin ? `${mcpOrigin}/api/mcp?mode=readonly` : '';
 
   const mcpHttpSnippet = `{
   "mcpServers": {
@@ -599,31 +602,87 @@ export default function SettingsPage() {
 
           {/* MCP Settings Section */}
           <section id="mcp-settings" className="apple-card p-6 space-y-5">
-            <div>
-              <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-                MCP 接入
-              </h2>
-              <p className="text-[12px] text-gray-400 mt-0.5 leading-relaxed">
-                内置统一 MCP 服务，覆盖待办、笔记、本地知识库（混合检索、分段读原文及可写库沉淀/打标签，支持按库控制私密/只读/可写）、倒计时、番茄钟、统计、快捷指令与剪切板历史。粘贴配置至 Claude Code、Cursor 等客户端即可接入。
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
+                  外部 AI 接入（MCP）
+                </h2>
+                <p className="text-[12px] text-gray-400 mt-0.5 leading-relaxed">
+                  把下面配置复制到 Claude Code、Antigravity、Cursor、Codex 等 AI 工具里，它们就能按需获取你的待办、笔记、知识库和长期记忆。
+                </p>
+              </div>
+              <Link
+                href="/context/connect"
+                className="text-[12px] font-medium text-gray-600 hover:text-gray-900 shrink-0"
+              >
+                前往 Context 接入页 →
+              </Link>
             </div>
 
             <div className="space-y-5">
+              {/* 开放的 7 个精简核心工具说明 */}
               <div>
-                <label className="block text-[12px] font-medium text-gray-500 mb-1.5">服务地址</label>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 text-[12.5px] font-mono bg-[var(--surface-subtle)] border border-[var(--border-hairline)] px-3 py-2 rounded-xl text-gray-900 break-all">
-                    {mcpUrl || '读取中…'}
-                  </code>
-                  <button
-                    onClick={() => copyText('url', mcpUrl)}
-                    className="apple-btn-secondary shrink-0 px-3 py-2 text-[12px]"
-                  >
-                    {copiedKey === 'url' ? '已复制' : '复制'}
-                  </button>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-[12px] font-medium text-gray-500">
+                    精简核心工具（默认开放全部 {MCP_CORE_TOOLS_CATALOG.length} 个 · 只读端点仅开放前 4 个）
+                  </label>
+                </div>
+                <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)]/60">
+                  {MCP_CORE_TOOLS_CATALOG.map((tool) => (
+                    <div key={tool.name} className="px-3.5 py-2.5 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <code className="font-mono text-[12px] font-semibold text-gray-900">
+                            {tool.name}
+                          </code>
+                          <span className="text-[12px] text-gray-500">{tool.label}</span>
+                        </div>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
+                            tool.readOnly
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                              : 'bg-[var(--surface-elevated)] border border-[var(--border-hairline)] text-gray-500'
+                          }`}
+                        >
+                          {tool.readOnly ? '只读' : '写入'}
+                        </span>
+                      </div>
+                      <p className="text-[11.5px] text-gray-500 leading-relaxed">
+                        {tool.description}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-medium text-gray-500 mb-1.5">服务地址（默认端点 / 只读安全端点）</label>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 text-[12.5px] font-mono bg-[var(--surface-subtle)] border border-[var(--border-hairline)] px-3 py-2 rounded-xl text-gray-900 break-all">
+                      {mcpUrl || '读取中…'}
+                    </code>
+                    <button
+                      onClick={() => copyText('url', mcpUrl)}
+                      className="apple-btn-secondary shrink-0 px-3 py-2 text-[12px]"
+                    >
+                      {copiedKey === 'url' ? '已复制' : '复制'}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 text-[12px] font-mono bg-[var(--surface-subtle)] border border-[var(--border-hairline)] px-3 py-1.5 rounded-xl text-gray-600 break-all">
+                      {mcpReadonlyUrl || '读取中…'}
+                    </code>
+                    <button
+                      onClick={() => copyText('readonly', mcpReadonlyUrl)}
+                      className="apple-btn-secondary shrink-0 px-3 py-1.5 text-[11.5px]"
+                    >
+                      {copiedKey === 'readonly' ? '已复制' : '复制只读地址'}
+                    </button>
+                  </div>
                 </div>
                 <p className="text-[11px] text-gray-400 mt-1.5">
-                  仅监听本机回环地址，不对局域网或公网开放，并已校验 Host 与 Origin。
+                  仅监听本机回环地址，不对局域网或公网开放，并已校验 Host 与 Origin；附加 <code className="font-mono">?mode=readonly</code> 可切换为只读安全端点，附加 <code className="font-mono">?client=claude_code</code> 可在观测台标记来源客户端。
                 </p>
               </div>
 

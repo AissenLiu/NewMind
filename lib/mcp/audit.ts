@@ -1,9 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
 
+export type McpTraceLayer = 'tasks' | 'notes' | 'kb' | 'sessions' | 'brain';
+
+export interface McpTraceHit {
+  layer: McpTraceLayer;
+  id: string;
+  title: string;
+  score?: number;
+}
+
+export interface McpTraceSummary {
+  action_label: string;
+  query?: string;
+  route_mode?: 'auto' | 'explicit';
+  matched_space?: string;
+  layers_searched?: McpTraceLayer[];
+  layers_hit: McpTraceLayer[];
+  layer_counts?: Partial<Record<McpTraceLayer, number>>;
+  hit_count: number;
+  items: McpTraceHit[];
+}
+
 export type AuditEntry = {
   tool_name: string;
   args?: unknown;
+  result_summary?: McpTraceSummary | null;
   ok: boolean;
   error?: string | null;
   duration_ms?: number | null;
@@ -11,16 +33,399 @@ export type AuditEntry = {
 };
 
 const MAX_ARG_CHARS = 2000;
+const MAX_SUMMARY_CHARS = 4000;
+const VALID_LAYERS = new Set<string>(['tasks', 'notes', 'kb', 'sessions', 'brain']);
 
-function safeStringify(value: unknown): string | null {
-  if (value === undefined) return null;
+function safeStringify(value: unknown, limit: number): string | null {
+  if (value === undefined || value === null) return null;
   try {
     const text = JSON.stringify(value);
     if (typeof text !== 'string') return null;
-    return text.length > MAX_ARG_CHARS ? `${text.slice(0, MAX_ARG_CHARS)}…(truncated)` : text;
+    return text.length > limit ? `${text.slice(0, limit)}…(truncated)` : text;
   } catch {
     return null;
   }
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function str(v: unknown, max = 120): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > max ? `${trimmed.slice(0, max)}…` : trimmed;
+}
+
+function toLayer(v: unknown): McpTraceLayer | null {
+  return typeof v === 'string' && VALID_LAYERS.has(v) ? (v as McpTraceLayer) : null;
+}
+
+function parseToolResultPayload(result: unknown): Record<string, unknown> | null {
+  const rec = asRecord(result);
+  if (!rec || !Array.isArray(rec.content)) return null;
+  for (const part of rec.content) {
+    const p = asRecord(part);
+    if (p?.type === 'text' && typeof p.text === 'string') {
+      try {
+        const parsed = JSON.parse(p.text);
+        const obj = asRecord(parsed);
+        if (obj) return obj;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 从 MCP 工具入参与返回值中提炼结构化的知识路由追踪摘要，
+ * 用于 Context Lake 概览页展示「获取了什么知识、命中了哪一层、调用了什么工具」。
+ */
+export function extractToolTraceSummary(
+  toolName: string,
+  args: unknown,
+  result: unknown,
+  isError: boolean
+): McpTraceSummary {
+  const argObj = asRecord(args) ?? {};
+  const payload = !isError ? parseToolResultPayload(result) : null;
+
+  // 1. recall_context（核心跨层知识路由）
+  if (toolName === 'recall_context') {
+    const rawItems = Array.isArray(payload?.items) ? payload.items : [];
+    const layerCounts: Partial<Record<McpTraceLayer, number>> = {};
+    const hitItems: McpTraceHit[] = [];
+
+    for (const raw of rawItems) {
+      const item = asRecord(raw);
+      const layer = toLayer(item?.layer);
+      if (!layer) continue;
+      layerCounts[layer] = (layerCounts[layer] ?? 0) + 1;
+      if (hitItems.length < 6) {
+        hitItems.push({
+          layer,
+          id: str(item?.id, 80) ?? '',
+          title: str(item?.title, 90) ?? '未命名条目',
+          score: typeof item?.score === 'number' ? item.score : undefined,
+        });
+      }
+    }
+
+    const searchedRaw = Array.isArray(payload?.searched_layers)
+      ? payload.searched_layers
+      : Array.isArray(argObj.layers)
+      ? argObj.layers
+      : [];
+    const layersSearched = searchedRaw
+      .map(toLayer)
+      .filter((x): x is McpTraceLayer => Boolean(x));
+
+    const matchedSpaceObj = asRecord(payload?.matched_space);
+    const routeMode =
+      payload?.routed_mode === 'explicit' || Array.isArray(argObj.layers)
+        ? 'explicit'
+        : 'auto';
+
+    return {
+      action_label: routeMode === 'explicit' ? '定向检索上下文' : '自动路由检索',
+      query: str(argObj.query) ?? str(payload?.query),
+      route_mode: routeMode,
+      matched_space: str(matchedSpaceObj?.name, 60) ?? str(argObj.project, 60),
+      layers_searched: layersSearched,
+      layers_hit: Object.keys(layerCounts) as McpTraceLayer[],
+      layer_counts: layerCounts,
+      hit_count: rawItems.length,
+      items: hitItems,
+    };
+  }
+
+  // 2. read_item（穿透读取原文）
+  if (toolName === 'read_item') {
+    const layer = toLayer(argObj.layer) ?? toLayer(payload?.layer);
+    const itemObj = asRecord(payload?.item) ?? asRecord(payload?.session);
+    const title =
+      str(itemObj?.title, 90) ??
+      str(itemObj?.text, 90) ??
+      str(itemObj?.knowledge_title, 90) ??
+      str(argObj.id, 60);
+
+    return {
+      action_label: '读取知识原文',
+      query: title,
+      layers_searched: layer ? [layer] : [],
+      layers_hit: layer && !isError ? [layer] : [],
+      layer_counts: layer && !isError ? { [layer]: 1 } : {},
+      hit_count: !isError ? 1 : 0,
+      items:
+        layer && title && !isError
+          ? [{ layer, id: str(argObj.id, 80) ?? '', title }]
+          : [],
+    };
+  }
+
+  // 3. get_working_state（读取当前待办与剪切板）
+  if (toolName === 'get_working_state') {
+    const tasks = Array.isArray(payload?.active_tasks) ? payload.active_tasks : [];
+    const hitItems: McpTraceHit[] = tasks.slice(0, 5).map((t) => {
+      const rec = asRecord(t);
+      return {
+        layer: 'tasks',
+        id: str(rec?.id, 80) ?? '',
+        title: str(rec?.text, 90) ?? '待办',
+      };
+    });
+    return {
+      action_label: '获取当前工作态',
+      layers_searched: ['tasks'],
+      layers_hit: tasks.length > 0 ? ['tasks'] : [],
+      layer_counts: tasks.length > 0 ? { tasks: tasks.length } : {},
+      hit_count: tasks.length,
+      items: hitItems,
+    };
+  }
+
+  // 4. brain_context（读取空间概览）
+  if (toolName === 'brain_context') {
+    const spaces = Array.isArray(payload?.spaces) ? payload.spaces : [];
+    const hitItems: McpTraceHit[] = spaces.slice(0, 5).map((s) => {
+      const rec = asRecord(s);
+      return {
+        layer: 'brain',
+        id: str(rec?.space_key, 80) ?? '',
+        title: str(rec?.name, 60) ?? '空间',
+      };
+    });
+    return {
+      action_label: '读取上下文空间',
+      layers_searched: ['brain'],
+      layers_hit: spaces.length > 0 ? ['brain'] : [],
+      layer_counts: spaces.length > 0 ? { brain: spaces.length } : {},
+      hit_count: spaces.length,
+      items: hitItems,
+    };
+  }
+
+  // 5. save_memory（显式沉淀记忆）
+  if (toolName === 'save_memory') {
+    const mem = asRecord(payload?.memory);
+    const title = str(mem?.text, 90) ?? str(argObj.text, 90);
+    return {
+      action_label: '写入长期记忆',
+      query: title,
+      layers_hit: !isError ? ['brain'] : [],
+      layer_counts: !isError ? { brain: 1 } : {},
+      hit_count: !isError ? 1 : 0,
+      items:
+        title && !isError
+          ? [{ layer: 'brain', id: str(mem?.id, 80) ?? '', title }]
+          : [],
+    };
+  }
+
+  // 6. capture_note（沉淀笔记）
+  if (toolName === 'capture_note') {
+    const title = str(payload?.title, 90) ?? str(argObj.title, 90);
+    return {
+      action_label: '沉淀至笔记',
+      query: title,
+      layers_hit: !isError ? ['notes'] : [],
+      layer_counts: !isError ? { notes: 1 } : {},
+      hit_count: !isError ? 1 : 0,
+      items:
+        title && !isError
+          ? [{ layer: 'notes', id: str(payload?.id, 80) ?? '', title }]
+          : [],
+    };
+  }
+
+  // 7. manage_tasks（管理待办）
+  if (toolName === 'manage_tasks') {
+    const action = str(argObj.action, 20);
+    const tasks = Array.isArray(payload?.tasks) ? payload.tasks : [];
+    const created = asRecord(payload?.created);
+    const updated = asRecord(payload?.updated);
+    const hitItems: McpTraceHit[] =
+      tasks.length > 0
+        ? tasks.slice(0, 5).map((t) => {
+            const r = asRecord(t);
+            return {
+              layer: 'tasks' as const,
+              id: str(r?.id, 80) ?? '',
+              title: str(r?.text, 90) ?? '待办',
+            };
+          })
+        : created || updated
+        ? [
+            {
+              layer: 'tasks',
+              id: str((created ?? updated)?.id, 80) ?? '',
+              title: str((created ?? updated)?.text, 90) ?? str(argObj.text, 90) ?? '待办',
+            },
+          ]
+        : [];
+    return {
+      action_label:
+        action === 'create' ? '创建待办' : action === 'complete' ? '更新待办状态' : '查询待办',
+      query: str(argObj.text) ?? str(argObj.date),
+      layers_searched: ['tasks'],
+      layers_hit: !isError && hitItems.length > 0 ? ['tasks'] : [],
+      layer_counts: !isError && hitItems.length > 0 ? { tasks: tasks.length || 1 } : {},
+      hit_count: tasks.length || hitItems.length,
+      items: hitItems,
+    };
+  }
+
+  // 8. 其他全量模式工具（按工具名前缀自动归类）
+  return inferSummaryFromToolNameAndArgs(toolName, argObj, payload, isError);
+}
+
+function inferSummaryFromToolNameAndArgs(
+  toolName: string,
+  argObj: Record<string, unknown>,
+  payload: Record<string, unknown> | null,
+  isError: boolean
+): McpTraceSummary {
+  const lower = toolName.toLowerCase();
+  const query =
+    str(argObj.query) ??
+    str(argObj.q) ??
+    str(argObj.keyword) ??
+    str(argObj.title) ??
+    str(argObj.text);
+
+  if (lower.includes('note')) {
+    const list = Array.isArray(payload?.notes) ? payload.notes : Array.isArray(payload?.items) ? payload.items : [];
+    const singleTitle = str(payload?.title, 90) ?? str(asRecord(payload?.note)?.title, 90);
+    const items: McpTraceHit[] =
+      list.length > 0
+        ? list.slice(0, 5).map((n) => {
+            const r = asRecord(n);
+            return {
+              layer: 'notes' as const,
+              id: str(r?.id, 80) ?? '',
+              title: str(r?.title, 90) ?? '笔记',
+            };
+          })
+        : singleTitle
+        ? [{ layer: 'notes', id: str(payload?.id, 80) ?? '', title: singleTitle }]
+        : [];
+    return {
+      action_label: lower.includes('search') || lower.includes('list') || lower.includes('get') ? '检索笔记' : '编辑笔记',
+      query,
+      layers_searched: ['notes'],
+      layers_hit: !isError ? ['notes'] : [],
+      layer_counts: !isError ? { notes: list.length || items.length || 1 } : {},
+      hit_count: list.length || items.length,
+      items,
+    };
+  }
+
+  if (lower.includes('knowledge') || lower.includes('kb') || lower.includes('wiki') || lower.includes('document')) {
+    const list = Array.isArray(payload?.results)
+      ? payload.results
+      : Array.isArray(payload?.documents)
+      ? payload.documents
+      : Array.isArray(payload?.items)
+      ? payload.items
+      : [];
+    const items: McpTraceHit[] = list.slice(0, 5).map((d) => {
+      const r = asRecord(d);
+      return {
+        layer: 'kb',
+        id: str(r?.id, 80) ?? str(r?.knowledge_id, 80) ?? '',
+        title: str(r?.title, 90) ?? str(r?.knowledge_title, 90) ?? str(r?.name, 90) ?? '知识库文档',
+        score: typeof r?.score === 'number' ? r.score : undefined,
+      };
+    });
+    return {
+      action_label: '检索知识库',
+      query,
+      layers_searched: ['kb'],
+      layers_hit: !isError ? ['kb'] : [],
+      layer_counts: !isError ? { kb: list.length || 1 } : {},
+      hit_count: list.length || items.length,
+      items,
+    };
+  }
+
+  if (lower.includes('task') || lower.includes('clipboard') || lower.includes('memo')) {
+    const list = Array.isArray(payload?.tasks)
+      ? payload.tasks
+      : Array.isArray(payload?.items)
+      ? payload.items
+      : [];
+    const items: McpTraceHit[] = list.slice(0, 5).map((t) => {
+      const r = asRecord(t);
+      return {
+        layer: 'tasks',
+        id: str(r?.id, 80) ?? '',
+        title: str(r?.text, 90) ?? str(r?.title, 90) ?? str(r?.content, 90) ?? '条目',
+      };
+    });
+    return {
+      action_label: lower.includes('clipboard') ? '读取剪切板' : '访问待办',
+      query,
+      layers_searched: ['tasks'],
+      layers_hit: !isError ? ['tasks'] : [],
+      layer_counts: !isError ? { tasks: list.length || 1 } : {},
+      hit_count: list.length || items.length,
+      items,
+    };
+  }
+
+  if (lower.includes('setting')) {
+    return {
+      action_label: '读取应用配置',
+      query,
+      layers_hit: [],
+      hit_count: 0,
+      items: [],
+    };
+  }
+
+  return {
+    action_label: '调用工具',
+    query,
+    layers_hit: [],
+    hit_count: 0,
+    items: [],
+  };
+}
+
+/** 兼容旧版尚未记录 result_summary_json 的审计行，从 tool_name + args_json 推断可读追踪摘要 */
+export function parseOrInferTraceSummary(
+  toolName: string,
+  argsJson: string | null,
+  summaryJson: string | null,
+  ok: boolean
+): McpTraceSummary {
+  if (summaryJson) {
+    try {
+      const parsed = JSON.parse(summaryJson) as McpTraceSummary;
+      if (parsed && typeof parsed.action_label === 'string' && Array.isArray(parsed.layers_hit)) {
+        return parsed;
+      }
+    } catch {
+      // fall through to inference
+    }
+  }
+
+  let parsedArgs: Record<string, unknown> = {};
+  if (argsJson) {
+    try {
+      const obj = JSON.parse(argsJson);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsedArgs = obj as Record<string, unknown>;
+      }
+    } catch {}
+  }
+
+  return extractToolTraceSummary(toolName, parsedArgs, null, !ok);
 }
 
 /**
@@ -32,12 +437,13 @@ export async function recordToolCall(entry: AuditEntry): Promise<void> {
     const db = await getDb();
     await db.run(
       `INSERT INTO mcp_audit_logs
-        (id, tool_name, args_json, ok, error, duration_ms, client_origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        (id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         randomUUID(),
         entry.tool_name,
-        safeStringify(entry.args),
+        safeStringify(entry.args, MAX_ARG_CHARS),
+        safeStringify(entry.result_summary, MAX_SUMMARY_CHARS),
         entry.ok ? 1 : 0,
         entry.error ?? null,
         entry.duration_ms ?? null,

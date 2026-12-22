@@ -1,11 +1,14 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
+  Activity,
   AppWindow,
   ArrowLeft,
+  ChevronDown,
+  ChevronRight,
   LayoutGrid,
   LayoutList,
   PieChart,
@@ -19,7 +22,10 @@ import {
   Brain,
   Database,
   Library,
+  Plug,
+  Radar,
   Server,
+  Sparkles,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -36,25 +42,39 @@ import { isMacDesktop } from '@/lib/notifications';
 
 const SIDEBAR_STORAGE_KEY = 'focusflow-sidebar-collapsed';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'focusflow-sidebar-width';
+const LAST_WORKSPACE_ROUTE_KEY = 'newmind-last-workspace-route';
+const LAST_CONTEXT_ROUTE_KEY = 'newmind-last-context-route';
 const COLLAPSED_SIDEBAR_WIDTH = 60;
 
 type NavLink = {
   href: string;
   label: string;
   icon: LucideIcon;
+  count?: number;
+  accentDot?: boolean;
 };
 
-const FOCUS_LINKS: NavLink[] = [
-  { href: '/', label: '我的任务', icon: LayoutList },
+const WORKSPACE_CORE_LINKS: NavLink[] = [
+  { href: '/', label: '今日待办', icon: LayoutList },
+  { href: '/notes', label: '笔记', icon: NotebookText },
+  { href: '/knowledge', label: '知识库', icon: Library },
+];
+
+const WORKSPACE_RECORD_LINKS: NavLink[] = [
+  { href: '/clipboard', label: '剪切板', icon: ClipboardList },
+  { href: '/stats', label: '统计', icon: PieChart },
+];
+
+const WORKSPACE_EXTENSION_LINKS: NavLink[] = [
   { href: '/pomodoro', label: '番茄钟', icon: TimerReset },
   { href: '/widgets', label: '小组件', icon: LayoutGrid },
 ];
 
-const WORKSPACE_LINKS: NavLink[] = [
-  { href: '/notes', label: '笔记', icon: NotebookText },
-  { href: '/knowledge', label: '知识库', icon: Library },
-  { href: '/clipboard', label: '剪切板', icon: ClipboardList },
-  { href: '/stats', label: '统计看板', icon: PieChart },
+const CONTEXT_LINKS: NavLink[] = [
+  { href: '/context', label: '概览', icon: Activity },
+  { href: '/context/memory', label: '记忆', icon: Sparkles },
+  { href: '/context/observe', label: '观测', icon: Radar },
+  { href: '/context/connect', label: '接入', icon: Plug },
 ];
 
 const SETTINGS_LINKS: NavLink[] = [
@@ -69,17 +89,26 @@ const SETTINGS_LINKS: NavLink[] = [
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const isSettings = pathname.startsWith('/settings');
+  const isContextMode = pathname.startsWith('/context');
+
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMac, setIsMac] = useState(false);
   const [hash, setHash] = useState('');
+  const [extensionsOpen, setExtensionsOpen] = useState(false);
+  const [pendingInboxCount, setPendingInboxCount] = useState(0);
+  const [hasLiveMcp, setHasLiveMcp] = useState(false);
+
+  const isExtensionRoute = pathname.startsWith('/pomodoro') || pathname.startsWith('/widgets');
+  const showExtensions = extensionsOpen || isExtensionRoute;
 
   const { currentType, timerStatus, remainingSeconds, startOrResume, pause } = usePomodoro();
   const { appIcon } = useAppIcon();
   const { width, isResizing, handlePointerDown, resetWidth } = useResizablePane({
     storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
-    defaultWidth: 220,
-    minWidth: 180,
+    defaultWidth: 224,
+    minWidth: 184,
     maxWidth: 340,
     direction: 'right',
   });
@@ -94,6 +123,47 @@ export default function Sidebar() {
     });
     return () => window.cancelAnimationFrame(raf);
   }, []);
+
+  // Remember last visited route in each mode for effortless switching
+  useEffect(() => {
+    if (isSettings) return;
+    try {
+      if (isContextMode) {
+        localStorage.setItem(LAST_CONTEXT_ROUTE_KEY, pathname);
+      } else {
+        localStorage.setItem(LAST_WORKSPACE_ROUTE_KEY, pathname);
+      }
+    } catch {}
+  }, [pathname, isContextMode, isSettings]);
+
+  const switchMode = useCallback(
+    (target: 'workspace' | 'context') => {
+      try {
+        if (target === 'context') {
+          const last = localStorage.getItem(LAST_CONTEXT_ROUTE_KEY);
+          router.push(last && last.startsWith('/context') ? last : '/context');
+        } else {
+          const last = localStorage.getItem(LAST_WORKSPACE_ROUTE_KEY);
+          router.push(last && !last.startsWith('/context') && !last.startsWith('/settings') ? last : '/');
+        }
+      } catch {
+        router.push(target === 'context' ? '/context' : '/');
+      }
+    },
+    [router]
+  );
+
+  // Keyboard shortcut: Cmd+Shift+K / Ctrl+Shift+K toggles Workspace <-> Context
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        switchMode(isContextMode ? 'workspace' : 'context');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isContextMode, switchMode]);
 
   const toggleCollapse = () => {
     setIsCollapsed((prev) => {
@@ -116,7 +186,28 @@ export default function Sidebar() {
     };
   }, [pathname]);
 
-  const backLink: NavLink = { href: '/', label: '返回我的任务', icon: ArrowLeft };
+  useEffect(() => {
+    let active = true;
+    fetch('/api/brain/overview')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setPendingInboxCount(data?.proActive ? Number(data?.counts?.candidateMemories || 0) : 0);
+        setHasLiveMcp(
+          Boolean(
+            data?.proActive &&
+              Array.isArray(data?.mcpClients) &&
+              data.mcpClients.some((c: { isLive?: boolean }) => c.isLive)
+          )
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [pathname]);
+
+  const backLink: NavLink = { href: '/', label: '返回工作台', icon: ArrowLeft };
 
   const renderLink = (link: NavLink, isSection: boolean) => {
     const Icon = link.icon;
@@ -155,7 +246,19 @@ export default function Sidebar() {
           className={`w-[16px] h-[16px] shrink-0 ${isActive ? 'text-gray-900' : 'text-gray-400'}`}
           strokeWidth={isActive ? 2.2 : 1.9}
         />
-        {!isCollapsed && <span className="ml-2.5 truncate">{link.label}</span>}
+        {!isCollapsed && (
+          <span className="ml-2.5 flex-1 truncate flex items-center justify-between gap-1.5">
+            <span className="truncate">{link.label}</span>
+            {typeof link.count === 'number' && link.count > 0 ? (
+              <span className="flex items-center gap-1 font-mono text-[11px] text-gray-400 tabular-nums shrink-0">
+                {link.accentDot && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+                {link.count}
+              </span>
+            ) : link.accentDot ? (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            ) : null}
+          </span>
+        )}
       </Link>
     );
   };
@@ -189,7 +292,7 @@ export default function Sidebar() {
       {/* macOS 原生透明标题栏红绿灯安全拖拽区 */}
       {isMac && <div data-tauri-drag-region className="h-8 shrink-0 w-full" />}
 
-      {/* 顶部精简品牌 + 折叠开关同行 */}
+      {/* 顶部品牌 + 折叠开关 */}
       <div
         data-tauri-drag-region
         className={`h-12 flex items-center ${
@@ -197,7 +300,7 @@ export default function Sidebar() {
         } shrink-0`}
       >
         {!isCollapsed && (
-          <Link href="/" className="flex items-center gap-2.5 min-w-0 group">
+          <Link href={isContextMode ? '/context' : '/'} className="flex items-center gap-2.5 min-w-0 group">
             <AppIconMark
               iconId={appIcon}
               size={25}
@@ -222,7 +325,58 @@ export default function Sidebar() {
         </button>
       </div>
 
-      {/* 分组圆角胶囊导航 */}
+      {/* 双形态切换器：工作台 | Context（⌘⇧K 瞬切） */}
+      {!isSettings && (
+        <div className={`px-2.5 pb-2 pt-0.5 shrink-0`}>
+          {isCollapsed ? (
+            <button
+              type="button"
+              onClick={() => switchMode(isContextMode ? 'workspace' : 'context')}
+              title={isContextMode ? '切换至工作台 (⌘⇧K)' : '切换至 Context 模式 (⌘⇧K)'}
+              className={`mx-auto flex h-8 w-8 items-center justify-center rounded-[9px] border transition-all ${
+                isContextMode
+                  ? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900'
+                  : 'border-[var(--border-hairline)] bg-[var(--surface-elevated)] text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <div
+              title="快捷键 ⌘⇧K 切换形态"
+              className="grid grid-cols-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-[3px]"
+            >
+              <button
+                type="button"
+                onClick={() => switchMode('workspace')}
+                className={`rounded-[7px] py-1 text-[12px] font-medium transition-all ${
+                  !isContextMode
+                    ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-[0_1px_2px_rgba(15,23,42,0.06)] font-semibold'
+                    : 'text-gray-500 hover:text-gray-800'
+                }`}
+              >
+                工作台
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('context')}
+                className={`flex items-center justify-center gap-1.5 rounded-[7px] py-1 text-[12px] font-medium tracking-[-0.01em] transition-all ${
+                  isContextMode
+                    ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900 shadow-[0_1px_2px_rgba(15,23,42,0.12)] font-semibold'
+                    : 'text-gray-500 hover:text-gray-800'
+                }`}
+              >
+                <span>Context</span>
+                {pendingInboxCount > 0 && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 导航区 */}
       <nav className="flex-1 overflow-y-auto px-2.5 py-2 space-y-5">
         {isSettings ? (
           <div className="space-y-1">
@@ -236,31 +390,85 @@ export default function Sidebar() {
               {SETTINGS_LINKS.map((link) => renderLink(link, true))}
             </div>
           </div>
+        ) : isContextMode ? (
+          /* ===== 形态二：Context Lake 极简中台导航 ===== */
+          <div className="space-y-0.5">
+            {!isCollapsed && (
+              <div className="px-2.5 pb-1.5 text-[10.5px] font-mono uppercase tracking-[0.06em] text-gray-400">
+                Context Lake
+              </div>
+            )}
+            {CONTEXT_LINKS.map((link) => {
+              if (link.href === '/context/memory') {
+                return renderLink(
+                  { ...link, count: pendingInboxCount, accentDot: pendingInboxCount > 0 },
+                  false
+                );
+              }
+              if (link.href === '/context/observe') {
+                return renderLink({ ...link, accentDot: hasLiveMcp }, false);
+              }
+              return renderLink(link, false);
+            })}
+          </div>
         ) : (
+          /* ===== 形态一：纯净个人效率工作台 ===== */
           <>
             <div className="space-y-0.5">
               {!isCollapsed && (
                 <div className="px-2.5 pb-1.5 text-[11px] font-medium text-gray-400">
-                  日常专注
+                  日常
                 </div>
               )}
-              {FOCUS_LINKS.map((link) => renderLink(link, false))}
+              {WORKSPACE_CORE_LINKS.map((link) => renderLink(link, false))}
             </div>
 
             <div className="space-y-0.5">
               {!isCollapsed && (
                 <div className="px-2.5 pb-1.5 text-[11px] font-medium text-gray-400">
-                  记录与复盘
+                  记录
                 </div>
               )}
-              {WORKSPACE_LINKS.map((link) => renderLink(link, false))}
+              {WORKSPACE_RECORD_LINKS.map((link) => renderLink(link, false))}
+            </div>
+
+            <div className="space-y-0.5">
+              {!isCollapsed ? (
+                <button
+                  type="button"
+                  onClick={() => setExtensionsOpen((v) => !v)}
+                  className="w-full flex items-center justify-between px-2.5 pb-1.5 text-[11px] font-medium text-gray-400 hover:text-gray-600 transition-colors"
+                >
+                  <span>效率扩展</span>
+                  {showExtensions ? (
+                    <ChevronDown className="h-3 w-3" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" />
+                  )}
+                </button>
+              ) : null}
+              {(isCollapsed || showExtensions) &&
+                WORKSPACE_EXTENSION_LINKS.map((link) => renderLink(link, false))}
             </div>
           </>
         )}
       </nav>
 
-      {/* 底部：迷你番茄钟保活胶囊 + 外观 + 设置 */}
+      {/* 底部：Context 模式下显示极简 MCP 状态条 + 番茄钟保活 + 主题 + 设置 */}
       <div className="px-2.5 pb-3 pt-2 shrink-0 space-y-1">
+        {isContextMode && !isCollapsed && (
+          <Link
+            href="/context/connect"
+            className="mb-2 flex items-center justify-between rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-2.5 py-2 text-[11px] font-mono text-gray-500 hover:text-gray-900 transition-colors"
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              MCP
+            </span>
+            <span>7 tools</span>
+          </Link>
+        )}
+
         {timerStatus !== 'idle' && (
           <div
             className={`mb-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${

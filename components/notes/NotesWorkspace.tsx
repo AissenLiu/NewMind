@@ -462,7 +462,7 @@ export default function NotesWorkspace() {
         await openNoteTab(existing.id);
       } else {
         await handleCreateNote(activeDetail?.folder_id ?? null, cleaned);
-        showToast(`已创建并打开双链笔记「${cleaned}」`);
+        showToast(`已创建并打开笔记「${cleaned}」`);
       }
     },
     [activeDetail?.folder_id, handleCreateNote, notes, openNoteTab, showToast]

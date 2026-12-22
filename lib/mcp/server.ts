@@ -1,37 +1,33 @@
 import type { McpServer } from '@modelcontextprotocol/server';
-import { recordToolCall } from '@/lib/mcp/audit';
-import { registerClipboardTools } from '@/lib/mcp/tools/clipboard';
-import { registerCommandTools } from '@/lib/mcp/tools/commands';
-import { registerCountdownTools } from '@/lib/mcp/tools/countdowns';
-import { registerKnowledgeTools } from '@/lib/mcp/tools/knowledge';
-import { registerMemoTools } from '@/lib/mcp/tools/memos';
-import { registerNoteTools } from '@/lib/mcp/tools/notes';
-import { registerPomodoroTools } from '@/lib/mcp/tools/pomodoro';
-import { registerStatsTools } from '@/lib/mcp/tools/stats';
-import { registerSettingsTools } from '@/lib/mcp/tools/settings';
-import { registerTaskTools } from '@/lib/mcp/tools/tasks';
+import { extractToolTraceSummary, recordToolCall } from '@/lib/mcp/audit';
+import { getCurrentMcpClient } from '@/lib/mcp/client-context';
+import { registerBrainCoreTools } from '@/lib/mcp/tools/brain';
+
+export type McpBuildProfile = 'brain' | 'readonly';
 
 export const MCP_SERVER_INFO = {
   name: 'newmind',
-  version: '2.0.0',
+  version: '3.0.0',
 };
 
-export const MCP_INSTRUCTIONS = [
-  'NewMind（你的本地 AI 第二大脑与个人上下文湖）的 MCP 服务。',
-  '可以读写待办、双链笔记（含文件夹/标签/双链/日记，兼容旧备忘录接口）、本地 AI 知识库（支持混合检索、自动 Wiki 图谱、分段读原文及对可写库沉淀文本/网页/文件与打标签）、倒计时、番茄钟设置与统计、快捷指令和剪切板历史。',
-  '知识库受每库独立权限控制（private/readonly/readwrite），且不提供删除类工具。',
-  '日期字段支持「今天 / 明天 / 昨天」或 2026-09-12 这类写法。',
-  '删除类操作不可撤销，执行前请与用户确认。',
-].join('\n');
+export const MCP_INSTRUCTIONS_BY_PROFILE: Record<McpBuildProfile, string> = {
+  brain: [
+    'NewMind v3.0（本地个人 Context Lake）统一精简 MCP 窗口（7 个核心工具）。',
+    '内部整合待办工作态、个人笔记、本地知识库、AI 会话记录与 Context Lake 长期记忆/技能（全局 + 项目空间）。',
+    '遇到个人偏好、项目经验、外部规章或历史决策时，直接调用 recall_context（留空 layers 自动跨源路由，传入 layers 可精准定向指定来源）；需要原文详情时调 read_item；了解此刻手头任务时调 get_working_state。',
+    '平时无需主动调用 save_memory（NewMind 后台会自动四源增量入库），仅在用户明确要求「记住」时再调用。',
+  ].join('\n'),
+  readonly: [
+    'NewMind v3.0（只读上下文模式）：仅开放 recall_context、read_item、get_working_state 与 brain_context 四个只读工具，绝不修改任何用户数据。',
+  ].join('\n'),
+};
+
+export const MCP_INSTRUCTIONS = MCP_INSTRUCTIONS_BY_PROFILE.brain;
 
 type ToolHandler = (args: never, extra: never) => Promise<unknown>;
 
 /**
- * 给 registerTool 统一套一层审计。
- *
- * 不用 handler 的 onEvent 是因为它的 REQUEST_COMPLETED 事件只带
- * method / duration / status，拿不到具体是哪个工具、传了什么参数，
- * 无法满足「谁在什么时候删了什么」的追溯诉求。
+ * 给 registerTool 统一套一层审计与知识路由追踪。
  */
 function instrumentToolAudit(server: McpServer) {
   const originalRegisterTool = server.registerTool.bind(server) as (
@@ -52,39 +48,43 @@ function instrumentToolAudit(server: McpServer) {
         const isError = Boolean(
           result && typeof result === 'object' && (result as { isError?: boolean }).isError
         );
+        const summary = extractToolTraceSummary(name, args, result, isError);
         void recordToolCall({
           tool_name: name,
           args,
+          result_summary: summary,
           ok: !isError,
           error: isError ? 'tool returned isError' : null,
           duration_ms: Date.now() - started,
+          client_origin: getCurrentMcpClient(),
         });
         return result;
       } catch (error) {
+        const summary = extractToolTraceSummary(name, args, null, true);
         void recordToolCall({
           tool_name: name,
           args,
+          result_summary: summary,
           ok: false,
           error: error instanceof Error ? error.message : String(error),
           duration_ms: Date.now() - started,
+          client_origin: getCurrentMcpClient(),
         });
         throw error;
       }
     });
 }
 
-/** 把所有领域的工具注册到一个 MCP Server 实例上。 */
-export function buildTodoMcpServer(server: McpServer) {
+/** 构建精简版 NewMind MCP Server 实例（7 核心工具，或 readonly 4 只读工具） */
+export function buildNewMindMcpServer(
+  server: McpServer,
+  profile: McpBuildProfile = 'brain'
+) {
   instrumentToolAudit(server);
+  registerBrainCoreTools(server, { readOnly: profile === 'readonly' });
+}
 
-  registerTaskTools(server);
-  registerNoteTools(server);
-  registerKnowledgeTools(server);
-  registerMemoTools(server);
-  registerCountdownTools(server);
-  registerPomodoroTools(server);
-  registerStatsTools(server);
-  registerCommandTools(server);
-  registerClipboardTools(server);
-  registerSettingsTools(server);
+/** 兼容旧函数名 */
+export function buildTodoMcpServer(server: McpServer) {
+  buildNewMindMcpServer(server, 'brain');
 }

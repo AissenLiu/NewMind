@@ -1,19 +1,20 @@
 # NewMind
 
-**你的本地第二大脑，也是 AI 的个人上下文湖（v2.0.0）。**
+**你的本地 AI 第二大脑，五层个人上下文中枢（v3.0.0）。**
 
-一个基于 `Next.js 15 + React 19 + Tauri 2 + SQLite` 的本地优先个人效率、双链笔记与 AI 知识库桌面工作台。所有核心数据默认保存在本机，零云端依赖，并通过内置 MCP 服务（10 大领域共 47 个标准工具）将你的个人上下文按权限安全提供给 Claude Code、Cursor 等外部 AI Agent。
+一个基于 `Next.js 15 + React 19 + Tauri 2 + SQLite` 的本地优先 AI 上下文治理工作台：**人管上下文，AI 用上下文**。所有核心数据默认保存在本机，零云端依赖，围绕**五层认知架构（L1~L4 四源输入 + L5 中枢大脑）**沉淀并融合你的个人上下文，通过 **Digest 主动注入** 与 **精简统一 MCP 窗口（`recall_context`）** 安全喂给 Claude Code、Cursor、Codex、Antigravity 等所有外部 AI Agent。
 
-核心模块与特性：
+### 五层认知架构
 
-- **本地 AI 知识库（Pro）**：零 Docker 与外部数据库依赖，内置 SQLite FTS5 + 向量混合检索 + Rerank 重排，支持硅基流动 / OpenAI / 阿里云百炼与本机 Ollama 全离线运行；支持 PDF / Word / Excel / PPT / Markdown / 网页离线解析、自动 Wiki 词条图谱与「我的笔记」增量同步
-- **Obsidian 风格双链笔记（Pro）**：全幅三栏工作台、多标签页、CodeMirror 6 实时预览、`[[双向链接]]`、全局与局部知识图谱、今日日记与待办联动、AI 笔记助手与整库 `.zip` 导入导出
-- **日常待办与 AI 提取（免费）**：按日期分组、行内子任务、往期未完成顺延、AI 文本/多图截图提取待办、置顶与多标签管理
-- **小组件工作台（免费）**：今日已赚、倒计时（含一键添加下一个中国法定节假日）、每日喝水打卡、时间进度，支持固定至首页右侧栏并拖拽排序
-- **快捷指令与全局提醒（免费）**：自定义 `/命令` 模板一键展开流程化待办；跨页面常驻提醒中心，支持桌面原生通知与企业微信 / 飞书 / 钉钉 Webhook 机器人推送
-- **全局番茄钟、剪切板历史 & 数据统计（免费）**：跨页面常驻计时，桌面端自动监听系统剪切板文本历史，按日/周/月维度查看待办趋势与复盘
-- **桌面原生体验**：系统托盘常驻、左右侧栏拖拽调宽、6 套 NewMind 神经星芒图标一键切换、深浅色双主题
-- **内置 MCP 服务端（`/api/mcp`）**：支持 Claude Code、Cursor 等 AI Agent 通过 Streamable HTTP 读写待办、双链笔记与本地知识库，支持每库独立权限隔离（私密 / 只读 / 可写）
+- **L1 用户高频输入层（待办 / 剪切板 · 免费）**：高频碎片输入与当下实时工作态，保留为默认首页承接每日打开率；支持行内子任务、往期顺延、AI 文本/多图提取待办、快捷指令与提醒推送
+- **L2 用户低频经验层（Obsidian 风格双链笔记 · Pro）**：三栏工作台、多标签页、CodeMirror 6 实时预览、`[[双向链接]]`、知识图谱、日记联动与整库 `.zip` 导入导出
+- **L3 外部体系知识层（本地 AI 知识库 & 自动 Wiki · Pro）**：零 Docker 依赖，内置 SQLite FTS5 + 向量混合检索 + Rerank 重排，支持 PDF / Office / Markdown / 网页离线解析、自动 Wiki 词条图谱与笔记增量同步
+- **L4 Agent 会话采集层（本地只读适配器 + 网页导入 · Pro）**：读写分离设计——不指望外部 Agent 自觉写记忆，由 NewMind 后台只读、按增量游标采集 Claude Code / Cursor / Codex / Antigravity / OpenCode / Cline 本机日志（支持 `Stop` Hook 近实时触发），并支持 ChatGPT / Claude 网页导出包、Magpie Memory 与 `claude-mem` 一键导入
+- **L5 中枢大脑归属层（全局自我 + 项目/领域空间 · Pro）**：
+  - **分级治理**：后台蒸馏出的高权记忆（`profile` / `rule` / `preference`）先入「待审核收件箱」由人拍板，丢弃项自动入防重复黑名单；客观事实与决策（`fact` / `episode` / `reference` / `procedure`）自动生效且可溯源，用户手写与置顶永不覆写
+  - **自演化与跨层晋升**：30 天半衰期强化衰减、夜间整理（Dreaming）自动合并去重并支持一键撤销、高频流程/跨项目重复规则支持一键晋升为全局规则或 L2 双链笔记
+  - **主动推 + 按需拉**：按字符预算编译 Digest 通过安全围栏块自动同步至 `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`；内置 MCP 默认以 7 个核心工具提供统一召回窗口 `recall_context`（留空由中枢自动路由，传入 `layers` 可精准直达 L1~L5 任意层级）
+- **效率扩展与桌面原生体验（免费）**：番茄钟、小组件（今日已赚、倒计时、喝水打卡、时间进度）收纳至侧栏「效率扩展」区；系统托盘常驻、6 套神经星芒图标、深浅色双主题
 
 ---
 
@@ -81,7 +82,7 @@
 
 ## Free / Pro 授权机制
 
-NewMind 采用**全平台单一完整安装包**（应用标识 `com.newmind.app`），安装即可永久免费使用待办、AI 提取、小组件、番茄钟、快捷指令、提醒、剪切板、统计与基础 MCP 服务；输入 `NMPRO-` 开头的离线激活码即可原地解锁 **双链笔记** 与 **本地 AI 知识库（含自动 Wiki 与知识库 MCP）**，无需重装。
+NewMind 采用**全平台单一完整安装包**（应用标识 `com.newmind.app`），安装即可永久免费使用 L1 日常工作台（待办、AI 提取、剪切板、快捷指令、提醒、统计、效率扩展与基础待办 MCP）；输入 `NMPRO-` 开头的离线激活码即可原地一次性解锁完整 **「AI 第二大脑」三件套**：**L2 双链笔记 + L3 本地 AI 知识库（含自动 Wiki）+ L4~L5 中枢大脑（多端 Agent 会话自动蒸馏、Digest 注入与五层统一召回 MCP）**，无需重装。
 
 - **离线验签**：内置 Ed25519 非对称加密离线验签（公钥位于 `lib/license.ts`），激活全程无需联网或账号，支持本机解绑换机
 - **开发者签发 CLI（`scripts/license-keygen.mjs`）**：
@@ -103,10 +104,13 @@ NewMind 采用**全平台单一完整安装包**（应用标识 `com.newmind.app
 
 ## MCP 接入（AI Agent）
 
-应用内置 MCP（Model Context Protocol）服务端，外部 AI Agent 可按权限安全查询与操作本地个人上下文湖：
+应用内置 MCP（Model Context Protocol）服务端，外部 AI Agent 可按模式安全查询与操作本地五层个人上下文湖：
 
 - **传输协议**：Streamable HTTP，端点 `/api/mcp`
-- **工具覆盖**：10 个领域共 **47 个标准工具**
+- **三种工具集模式**（可在设置页切换默认模式，或通过 URL 参数 `?mode=brain|readonly|full` 按客户端覆盖）：
+  - **中枢精简模式（默认，`?mode=brain` · 7 工具）**：`recall_context`（五层统一召回，支持自动路由或显式指定 `layers`）、`read_item`（穿透直达任意层读原文）、`get_working_state`（一键读取 L1 待办与剪切板）、`brain_context`（查看空间与层级状态）、`save_memory`（兜底显式记住）、`capture_note`（沉淀至 L2 双链笔记）、`manage_tasks`（轻量 L1 待办操作）
+  - **只读安全模式（`?mode=readonly` · 4 工具）**：仅暴露 `recall_context`、`read_item`、`get_working_state`、`brain_context`，绝不修改任何用户数据
+  - **完整工作台模式（`?mode=full` · 54 工具）**：包含上述 7 个中枢工具 + 原有 10 个领域共 47 个底层 CRUD 工具
 
 | 领域 | 工具数 | 工具列表 |
 |---|---|---|

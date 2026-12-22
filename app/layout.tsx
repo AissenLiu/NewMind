@@ -5,6 +5,7 @@ import ClipboardWatcher from '@/components/ClipboardWatcher';
 import ReminderCenter from '@/components/ReminderCenter';
 import AppIconSync from '@/components/AppIconSync';
 import ScrollbarAutoHide from '@/components/ScrollbarAutoHide';
+import BrainPulseRunner from '@/components/BrainPulseRunner';
 import { PomodoroProvider } from '@/components/PomodoroProvider';
 
 const themeInitScript = `
@@ -23,8 +24,8 @@ const themeInitScript = `
 `;
 
 export const metadata: Metadata = {
-  title: 'NewMind — 本地 AI 第二大脑与个人上下文工作台',
-  description: '你的本地第二大脑，也是 AI 的个人上下文湖：集待办执行、番茄钟、小组件、双链笔记、本地 AI 知识库与 MCP 协议于一体。',
+  title: 'NewMind — 本地 AI 第二大脑与个人工作台',
+  description: '你的本地 AI 第二大脑与个人工作台：集今日待办、笔记、本地 AI 知识库、AI 会话整理与中枢记忆于一体。',
   icons: {
     icon: '/icons/app-icon-graphite.svg',
   },
@@ -46,6 +47,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <ScrollbarAutoHide />
           <ClipboardWatcher />
           <ReminderCenter />
+          <BrainPulseRunner />
           <Sidebar />
           <main className="flex-1 flex min-w-0 min-h-0 p-2 pl-0 overflow-hidden">
             <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden rounded-2xl bg-[var(--surface-canvas)] border border-[var(--border-canvas)] shadow-[var(--shadow-canvas)]">

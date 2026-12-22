@@ -58,14 +58,17 @@ export async function callLlmJson<T>({
   images,
   temperature = 0.3,
   timeoutMs,
+  modelOverride,
 }: {
   systemPrompt: string;
   userPrompt: string;
   images?: string[];
   temperature?: number;
   timeoutMs?: number;
+  modelOverride?: string;
 }): Promise<T> {
-  const { apiBase, apiKey, model } = await loadLlmSettings();
+  const { apiBase, apiKey, model: defaultModel } = await loadLlmSettings();
+  const model = (modelOverride || '').trim() || defaultModel;
   const validImages = Array.isArray(images)
     ? images.filter((url) => typeof url === 'string' && url.startsWith('data:image/'))
     : [];

@@ -1,0 +1,311 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { getDb } from '@/lib/db';
+import type { AgentSessionRecord, AgentSourceType } from '@/lib/brain/types';
+import {
+  LOCAL_SESSION_ADAPTERS,
+  type DiscoveredSession,
+  type TranscriptTurn,
+} from '@/lib/brain/sessions/adapters';
+import { ensureProjectSpace, resolveProjectSpaceFromCwd } from '@/lib/brain/sessions/project';
+import { parseWebConversationPayload } from '@/lib/brain/sessions/web-import';
+
+export interface LocalScanPreview {
+  totalFound: number;
+  byAgent: Record<string, number>;
+  recentTitles: Array<{ agentType: AgentSourceType; title: string; updatedAt: string }>;
+}
+
+/**
+ * 免费版/未激活也可安全执行的本机对话只读预览（只统计数量与标题，不入库、不调用 LLM）。
+ */
+export async function previewLocalAgentSessions(
+  lookbackDays = -1
+): Promise<LocalScanPreview> {
+  const sinceMs =
+    lookbackDays <= 0 ? 0 : Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
+  const byAgent: Record<string, number> = {};
+  const all: DiscoveredSession[] = [];
+
+  await Promise.all(
+    Object.values(LOCAL_SESSION_ADAPTERS).map(async (adapter) => {
+      try {
+        const list = await adapter.discover({ sinceMs, maxSessions: 300 });
+        byAgent[adapter.agentType] = list.length;
+        all.push(...list);
+      } catch {
+        byAgent[adapter.agentType] = 0;
+      }
+    })
+  );
+
+  all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return {
+    totalFound: all.length,
+    byAgent,
+    recentTitles: all.slice(0, 8).map((s) => ({
+      agentType: s.agentType,
+      title: s.title,
+      updatedAt: s.updatedAt,
+    })),
+  };
+}
+
+export async function scanLocalAgentSessions(options: {
+  enabledAgents: Record<AgentSourceType, boolean>;
+  lookbackDays?: number;
+  maxPerAgent?: number;
+}): Promise<{
+  scannedAgents: AgentSourceType[];
+  discovered: number;
+  created: number;
+  updated: number;
+}> {
+  const db = await getDb();
+  const lookbackDays = options.lookbackDays ?? -1;
+  const sinceMs =
+    lookbackDays <= 0 ? 0 : Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
+  const maxPerAgent = options.maxPerAgent ?? 300;
+
+  const scannedAgents: AgentSourceType[] = [];
+  let discovered = 0;
+  let created = 0;
+  let updated = 0;
+
+  for (const [agentKey, adapter] of Object.entries(LOCAL_SESSION_ADAPTERS)) {
+    const agentType = agentKey as Exclude<AgentSourceType, 'web_import'>;
+    if (!options.enabledAgents[agentType]) continue;
+    scannedAgents.push(agentType);
+
+    let list: DiscoveredSession[] = [];
+    try {
+      list = await adapter.discover({ sinceMs, maxSessions: maxPerAgent });
+    } catch (err) {
+      console.warn(`[brain/scanner] 扫描 ${agentType} 失败:`, err);
+      continue;
+    }
+
+    for (const item of list) {
+      discovered++;
+      const resolved = await resolveProjectSpaceFromCwd(item.projectCwd);
+      const spaceKey = await ensureProjectSpace(resolved);
+      const now = new Date().toISOString();
+
+      const existing = (await db.get(
+        `SELECT id, message_count, session_updated_at, status FROM agent_sessions
+         WHERE agent_type = ? AND external_id = ?`,
+        [item.agentType, item.externalId]
+      )) as
+        | { id: string; message_count: number; session_updated_at: string; status: string }
+        | undefined;
+
+      if (!existing) {
+        await db.run(
+          `INSERT INTO agent_sessions
+           (id, agent_type, external_id, file_path, project_cwd, space_key, title, message_count, cursor_offset, session_updated_at, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'discovered', ?, ?)`,
+          [
+            randomUUID(),
+            item.agentType,
+            item.externalId,
+            item.filePath,
+            item.projectCwd,
+            spaceKey,
+            item.title,
+            item.messageCount,
+            item.updatedAt,
+            now,
+            now,
+          ]
+        );
+        created++;
+      } else {
+        const hasNewContent =
+          item.messageCount > existing.message_count ||
+          item.updatedAt > existing.session_updated_at;
+        await db.run(
+          `UPDATE agent_sessions
+           SET file_path = ?, project_cwd = COALESCE(NULLIF(?, ''), project_cwd),
+               space_key = ?, title = ?, message_count = ?, session_updated_at = ?,
+               status = CASE WHEN ? = 1 AND status = 'distilled' THEN 'discovered' ELSE status END,
+               updated_at = ?
+           WHERE id = ?`,
+          [
+            item.filePath,
+            item.projectCwd,
+            spaceKey,
+            item.title,
+            item.messageCount,
+            item.updatedAt,
+            hasNewContent ? 1 : 0,
+            now,
+            existing.id,
+          ]
+        );
+        if (hasNewContent) updated++;
+      }
+    }
+  }
+
+  return { scannedAgents, discovered, created, updated };
+}
+
+export async function importWebConversations(params: {
+  rawText: string;
+  title?: string;
+  spaceKey?: string;
+}): Promise<{ imported: number; sessionIds: string[] }> {
+  const parsed = parseWebConversationPayload(params.rawText, params.title);
+  if (parsed.length === 0) {
+    throw new Error('未能解析出有效对话内容，请检查格式或粘贴包含对话内容的文本 / ChatGPT / Claude JSON');
+  }
+
+  const db = await getDb();
+  const spaceKey = (params.spaceKey || 'global').trim() || 'global';
+  const now = new Date().toISOString();
+  const sessionIds: string[] = [];
+
+  for (const conv of parsed.slice(0, 50)) {
+    const id = randomUUID();
+    await db.run(
+      `INSERT OR IGNORE INTO agent_sessions
+       (id, agent_type, external_id, file_path, project_cwd, space_key, title, message_count, cursor_offset, session_updated_at, status, raw_transcript, created_at, updated_at)
+       VALUES (?, 'web_import', ?, '', '', ?, ?, ?, 0, ?, 'discovered', ?, ?, ?)`,
+      [
+        id,
+        conv.externalId,
+        spaceKey,
+        conv.title,
+        conv.turns.length,
+        conv.updatedAt,
+        JSON.stringify(conv.turns),
+        now,
+        now,
+      ]
+    );
+    sessionIds.push(id);
+  }
+
+  return { imported: sessionIds.length, sessionIds };
+}
+
+export async function listAgentSessions(options: {
+  agentType?: AgentSourceType;
+  spaceKey?: string;
+  status?: string;
+  limit?: number;
+} = {}): Promise<AgentSessionRecord[]> {
+  const db = await getDb();
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (options.agentType) {
+    where.push('agent_type = ?');
+    params.push(options.agentType);
+  }
+  if (options.spaceKey && options.spaceKey !== 'all') {
+    where.push('space_key = ?');
+    params.push(options.spaceKey);
+  }
+  if (options.status && options.status !== 'all') {
+    where.push('status = ?');
+    params.push(options.status);
+  }
+
+  const limit = Math.min(500, Math.max(1, options.limit ?? 200));
+  const sql = `
+    SELECT id, agent_type, external_id, file_path, project_cwd, space_key, title,
+           message_count, cursor_offset, cursor_hash, last_distilled_at, session_updated_at,
+           status, last_error, created_at, updated_at
+    FROM agent_sessions
+    ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+    ORDER BY session_updated_at DESC
+    LIMIT ?
+  `;
+
+  return (await db.all(sql, [...params, limit])) as AgentSessionRecord[];
+}
+
+export async function readSessionTranscriptSlice(
+  sessionId: string,
+  budgetBytes = 24_000
+): Promise<{
+  session: AgentSessionRecord;
+  contextTurns: TranscriptTurn[];
+  newTurns: TranscriptTurn[];
+  nextCursorOffset: number;
+  nextCursorHash: string;
+  totalTurns: number;
+  hasMore: boolean;
+}> {
+  const db = await getDb();
+  const row = (await db.get(
+    `SELECT * FROM agent_sessions WHERE id = ?`,
+    [sessionId]
+  )) as (AgentSessionRecord & { raw_transcript?: string }) | undefined;
+
+  if (!row) {
+    throw new Error('会话记录不存在');
+  }
+
+  let turns: TranscriptTurn[] = [];
+  if (row.agent_type === 'web_import') {
+    try {
+      turns = JSON.parse(row.raw_transcript || '[]') as TranscriptTurn[];
+    } catch {
+      turns = [];
+    }
+  } else {
+    const adapter = LOCAL_SESSION_ADAPTERS[row.agent_type];
+    if (adapter && row.file_path) {
+      turns = await adapter.readTurns(row.file_path, row.external_id);
+    }
+  }
+
+  // Verify cursor continuity (similar to Magpie's hash check; if file shrank/rewritten, restart from 0)
+  let startOffset = Math.max(0, row.cursor_offset || 0);
+  if (startOffset > turns.length) {
+    startOffset = 0;
+  } else if (startOffset > 0 && row.cursor_hash) {
+    const checkSlice = turns.slice(Math.max(0, startOffset - 4), startOffset);
+    const checkHash = hashTurns(checkSlice);
+    if (checkHash !== row.cursor_hash) {
+      startOffset = 0;
+    }
+  }
+
+  const contextTurns = startOffset > 0 ? turns.slice(Math.max(0, startOffset - 2), startOffset) : [];
+  const newTurns: TranscriptTurn[] = [];
+  let bytes = 0;
+  let endOffset = startOffset;
+
+  for (let i = startOffset; i < turns.length; i++) {
+    const turn = turns[i];
+    const turnBytes = Buffer.byteLength(turn.text, 'utf8') + 32;
+    if (newTurns.length > 0 && bytes + turnBytes > budgetBytes) {
+      break;
+    }
+    newTurns.push(turn);
+    bytes += turnBytes;
+    endOffset = i + 1;
+  }
+
+  const nextHash = hashTurns(turns.slice(Math.max(0, endOffset - 4), endOffset));
+
+  return {
+    session: row,
+    contextTurns,
+    newTurns,
+    nextCursorOffset: endOffset,
+    nextCursorHash: nextHash,
+    totalTurns: turns.length,
+    hasMore: endOffset < turns.length,
+  };
+}
+
+function hashTurns(turns: TranscriptTurn[]): string {
+  const hash = createHash('sha256');
+  for (const t of turns) {
+    hash.update(`${t.role}:${t.text.slice(0, 200)}\n`);
+  }
+  return hash.digest('hex').slice(0, 16);
+}
