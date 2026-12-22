@@ -8,7 +8,7 @@ import {
   readDocumentWindow,
   searchKnowledgeBases,
 } from '@/lib/weknora/service';
-import { wkGetWikiPage, wkHybridSearch, wkSearchWikiPages } from '@/lib/weknora/client';
+import { wkGetWikiPage, wkHybridSearch, wkListKnowledge, wkSearchWikiPages } from '@/lib/weknora/client';
 import { getKbSettings } from '@/lib/weknora/settings';
 import { isEngineWarm, resolveWeKnoraRuntimeDir, warmEngineInBackground } from '@/lib/weknora/runtime';
 import { resolveModelForScene } from '@/lib/models/registry';
@@ -43,8 +43,16 @@ function buildOpenUrl(pathWithQuery: string, origin?: string): string {
 
 function normalizeDatePrefix(raw?: string | null): string {
   if (!raw) return '';
-  const m = String(raw).trim().match(/^\d{4}-\d{2}-\d{2}/);
-  return m ? m[0] : '';
+  const s = String(raw).trim();
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) {
+    return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  }
+  const zh = s.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
+  if (zh) {
+    return `${zh[1]}-${zh[2].padStart(2, '0')}-${zh[3].padStart(2, '0')}`;
+  }
+  return '';
 }
 
 function inDateRange(
@@ -644,106 +652,72 @@ export async function recallContext(params: {
             }
           }
 
-          // 无向量模型或引擎未返回时，兜底查本地 SQLite kb_document_meta（按文档标题/文件名定位文档与直达链接）
+          // 无向量模型或语义搜索未命中时，兜底按文档标题查知识库文档清单（不依赖向量模型，直接返回可打开的文档与直达链接）
           if (kbAdded === 0) {
-            const db = await getDb();
             const qTokens = query
+              .toLowerCase()
               .split(/\s+/)
               .map((t) => t.trim())
-              .filter((t) => t.length >= 1)
+              .filter(Boolean)
               .slice(0, 4);
-            const whereParts: string[] = [
-              `COALESCE(p.mcp_access, 'read') <> 'private'`,
-              `COALESCE(p.is_hidden_in_ui, 0) = 0`,
-              `m.title <> ''`,
-            ];
-            const sqlParams: unknown[] = [];
-            if (qTokens.length > 0) {
-              const orParts = qTokens.map(() => `(m.title LIKE ? OR m.file_type LIKE ?)`);
-              whereParts.push(`(${orParts.join(' OR ')})`);
-              for (const tok of qTokens) {
-                sqlParams.push(`%${tok}%`, `%${tok}%`);
-              }
-            }
-            if (dateFrom) {
-              whereParts.push(`substr(m.updated_at, 1, 10) >= ?`);
-              sqlParams.push(dateFrom);
-            }
-            if (dateTo) {
-              whereParts.push(`substr(m.updated_at, 1, 10) <= ?`);
-              sqlParams.push(dateTo);
-            }
-            const metaRows = (await db.all(
-              `SELECT m.knowledge_id, m.kb_id, m.title, m.file_type, m.updated_at
-               FROM kb_document_meta m
-               LEFT JOIN kb_permissions p ON p.kb_id = m.kb_id
-               WHERE ${whereParts.join(' AND ')}
-               ORDER BY m.updated_at DESC
-               LIMIT ?`,
-              [...sqlParams, Math.min(limit, 8)]
-            )) as Array<{
-              knowledge_id: string;
-              kb_id: string;
-              title: string;
-              file_type: string;
-              updated_at: string;
-            }>;
 
-            for (const doc of metaRows) {
-              usedFts5 = true;
-              items.push({
-                layer: 'kb',
-                layer_label: LAYER_LABELS.kb,
-                id: `${doc.knowledge_id}:0`,
-                title: doc.title,
-                snippet: `知识库文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(doc.updated_at)}（调用 read_item 可读取文档正文）`,
-                score: query ? 0.68 : 0.45,
-                authority: 0.88,
-                open_url: buildOpenUrl(
-                  `/knowledge?kbId=${encodeURIComponent(doc.kb_id)}&docId=${encodeURIComponent(doc.knowledge_id)}`,
-                  origin
-                ),
-                citation: {
-                  cite_key: `[L3-${items.length + 1}]`,
-                  source_layer: 'kb',
-                  origin_title: doc.title,
-                  kb_id: doc.kb_id,
-                  chunk_index: 0,
-                  engine: 'hot_sqlite',
-                },
-                meta: {
-                  knowledge_id: doc.knowledge_id,
-                  kb_id: doc.kb_id,
-                  file_type: doc.file_type,
-                },
-                updated_at: doc.updated_at,
-              });
+            // 优先从运行中/可用的 WeKnora 读取真实文档标题清单（纯元数据查询，零 Embedding 费用）
+            const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
+            const visibleKbs = allKbs.filter((kb) => kb.mcp_access !== 'private');
+            for (const kb of visibleKbs.slice(0, 6)) {
+              if (kbAdded >= Math.min(limit, 8)) break;
+              const pageRes = await wkListKnowledge(kb.id, { page: 1, pageSize: 30 }).catch(() => null);
+              for (const doc of pageRes?.data ?? []) {
+                const docTitle = doc.title || doc.file_name || '知识库文档';
+                const docDate = doc.updated_at || doc.created_at || '';
+                if (!inDateRange(docDate, dateFrom, dateTo)) continue;
+                if (qTokens.length > 0) {
+                  const hay = `${docTitle} ${kb.name} ${doc.file_type || ''}`.toLowerCase();
+                  if (!qTokens.some((tok) => hay.includes(tok))) continue;
+                }
+                usedFts5 = true;
+                items.push({
+                  layer: 'kb',
+                  layer_label: LAYER_LABELS.kb,
+                  id: `${doc.id}:0`,
+                  title: `${docTitle} · ${kb.name}`,
+                  snippet: `知识库「${kb.name}」文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(docDate)}（调用 read_item 可读取文档正文）`,
+                  score: query ? 0.68 : 0.48,
+                  authority: 0.88,
+                  open_url: buildOpenUrl(
+                    `/knowledge?kbId=${encodeURIComponent(kb.id)}&docId=${encodeURIComponent(doc.id)}`,
+                    origin
+                  ),
+                  citation: {
+                    cite_key: `[L3-${items.length + 1}]`,
+                    source_layer: 'kb',
+                    origin_title: docTitle,
+                    kb_id: kb.id,
+                    kb_name: kb.name,
+                    chunk_index: 0,
+                    engine: 'hot_sqlite',
+                  },
+                  meta: {
+                    knowledge_id: doc.id,
+                    kb_id: kb.id,
+                    kb_name: kb.name,
+                    file_type: doc.file_type,
+                  },
+                  updated_at: docDate,
+                });
+                kbAdded++;
+                if (kbAdded >= Math.min(limit, 8)) break;
+              }
             }
           }
         } else if (layer === 'tasks') {
           if (dateFrom || dateTo) {
-            // 精准按日期范围查询全部历史待办（含已完成 + 未完成）
-            const db = await getDb();
-            const where: string[] = [];
-            const sqlParams: unknown[] = [];
-            if (dateFrom) {
-              where.push('date >= ?');
-              sqlParams.push(dateFrom);
-            }
-            if (dateTo) {
-              where.push('date <= ?');
-              sqlParams.push(dateTo);
-            }
-            const rows = (await db.all(
-              `SELECT id FROM tasks WHERE ${where.join(' AND ')} ORDER BY date DESC, is_pinned DESC, completed ASC LIMIT 60`,
-              sqlParams
-            )) as Array<{ id: string }>;
-
+            // 精准按日期范围查询全部历史待办（兼容 YYYY-MM-DD 与「2026 年 12 月 19 日」中文日期格式，含已完成 + 未完成）
+            const allTasks = await listTasks({ limit: 300 });
             const qLower = query.toLowerCase();
             let added = 0;
-            for (const r of rows) {
-              const t = await getTask(r.id);
-              if (!t) continue;
+            for (const t of allTasks) {
+              if (!inDateRange(t.date, dateFrom, dateTo)) continue;
               const subtasksText =
                 t.subtasks.length > 0
                   ? `子任务：${t.subtasks.map((s) => `${s.completed ? '[x]' : '[ ]'} ${s.text}`).join('；')}`
@@ -751,13 +725,14 @@ export async function recallContext(params: {
               const hay = `${t.text} ${t.tag_text || ''} ${subtasksText}`.toLowerCase();
               if (qLower && !hay.includes(qLower)) continue;
               usedFts5 = true;
+              const normDate = normalizeDatePrefix(t.date) || t.date;
               items.push({
                 layer: 'tasks',
                 layer_label: LAYER_LABELS.tasks,
                 id: t.id,
                 title: `${t.completed ? '[已完成] ' : ''}${t.text}`,
                 snippet: [
-                  `日期：${t.date}`,
+                  `日期：${normDate}`,
                   t.tag_text ? `标签：#${t.tag_text}` : '',
                   subtasksText,
                 ]
@@ -766,14 +741,14 @@ export async function recallContext(params: {
                   .slice(0, maxSnippetLen),
                 score: t.completed ? 0.78 : 0.88,
                 authority: t.is_pinned ? 0.85 : 0.76,
-                open_url: buildOpenUrl(`/?date=${encodeURIComponent(t.date)}`, origin),
+                open_url: buildOpenUrl(`/?date=${encodeURIComponent(normDate)}`, origin),
                 citation: {
                   cite_key: `[L1-${items.length + 1}]`,
                   source_layer: 'tasks',
                   engine: 'hot_sqlite',
                 },
                 meta: {
-                  date: t.date,
+                  date: normDate,
                   completed: t.completed,
                   is_pinned: t.is_pinned,
                   tag: t.tag_text,
