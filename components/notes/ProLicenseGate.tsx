@@ -20,28 +20,28 @@ import type { LicenseStatus } from '@/lib/license';
 const PRO_HIGHLIGHTS = [
   {
     icon: FolderTree,
-    title: 'Obsidian 风格双链笔记',
-    desc: '多级文件夹树、CodeMirror 6 实时预览、[[双向链接]] 与关系图谱，本地实时可搜',
+    title: '沉浸式白纸笔记',
+    desc: '多级目录树、Notion 风格所见即所得块编辑、打字渐隐顶栏与悬浮大纲，专注写作零干扰',
   },
   {
     icon: Sparkles,
-    title: '本地知识库 · 百科与图谱',
-    desc: '支持 PDF / Office / Markdown / 网页解析、向量混合检索，并内置自动百科与实体关系图谱',
+    title: '本地知识库与智能问答',
+    desc: '支持 PDF / Office / Markdown / 网页离线解析、资料搜索与带引用问答，并支持自动 Wiki 与图谱',
   },
   {
     icon: Network,
-    title: '四源统一 Context MCP 出口',
-    desc: '聚合待办、笔记、知识库与 14 端本机 AI 对话原文，纯本地 SQLite FTS5 0 Token 毫秒检索',
+    title: 'AI 连接 · 统一本地记忆',
+    desc: '把待办、笔记、知识库与本机历史 AI 对话安全汇聚，随时供你常用的外部 AI 检索参考',
   },
   {
     icon: Link2,
-    title: '一句话接入全部外部 AI',
-    desc: '复制提示词即可接入 Claude Code / Cursor / Antigravity / Codex，免改配置文件',
+    title: '一句话接入外部 AI',
+    desc: '复制一段话即可连接 Claude Code、Cursor、Antigravity、Codex 等 AI 助手，无需手改配置',
   },
   {
     icon: CalendarDays,
-    title: '100% 本地优先 + 权限与脱敏防线',
-    desc: '全局只读 / 熔断 / 项目隔离 + 密钥硬拦截与隐私标签屏蔽，数据始终留在你的电脑',
+    title: '100% 本地优先与隐私保护',
+    desc: '一键暂停连接、按内容开关权限、密钥永久拦截与隐私标签屏蔽，数据始终留在你的电脑里',
   },
 ];
 

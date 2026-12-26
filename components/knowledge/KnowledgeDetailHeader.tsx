@@ -101,12 +101,9 @@ export default function KnowledgeDetailHeader({
 
   const mcpInfo = useMemo(() => {
     if (kb.mcp_access === 'private') {
-      return { label: '私密（仅自己）', tone: 'bg-gray-100 text-gray-600' };
+      return { label: '仅自己可见', tone: 'bg-gray-100 text-gray-600' };
     }
-    if (kb.mcp_access === 'readwrite') {
-      return { label: 'MCP 可读写', tone: 'bg-emerald-50 text-emerald-700' };
-    }
-    return { label: 'MCP 只读', tone: 'bg-blue-50 text-blue-700' };
+    return { label: '允许 AI 检索', tone: 'bg-blue-50 text-blue-700' };
   }, [kb.mcp_access]);
 
   const tabs: Array<{ key: KbDetailTab; label: string; icon: typeof FileText }> = [
@@ -315,7 +312,7 @@ export default function KnowledgeDetailHeader({
                       能力与权限
                     </h4>
                     <div className="flex items-center gap-2">
-                      <span className="w-16 shrink-0 text-gray-400">MCP 访问</span>
+                      <span className="w-16 shrink-0 text-gray-400">AI 检索</span>
                       <span className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${mcpInfo.tone}`}>
                         {mcpInfo.label}
                       </span>

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import { Search, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Solar, Lunar, HolidayUtil } from 'lunar-typescript';
 import { useNow } from '@/hooks/useNow';
 import { useResizablePane } from '@/hooks/useResizablePane';
@@ -10,15 +10,11 @@ import RightSidebarWidgets from '@/components/RightSidebarWidgets';
 const RIGHT_SIDEBAR_WIDTH_KEY = 'focusflow-right-sidebar-width';
 
 export default function RightSidebar({
-  searchQuery = '',
-  onSearch,
   selectedDate,
   onSelectDate,
   highlightedDates,
   modeLabel,
 }: {
-  searchQuery?: string;
-  onSearch?: (q: string) => void;
   selectedDate?: Date | null;
   onSelectDate?: (d: Date | null) => void;
   /** 实时同步有任务的日期集合（Date.prototype.toDateString()） */
@@ -97,28 +93,6 @@ export default function RightSidebar({
       </div>
 
       <aside className="flex-1 min-w-0 border-l border-[var(--border-hairline)] bg-[var(--surface-inspector)] flex flex-col h-full p-4 overflow-y-auto">
-      {/* 苹果风内嵌柔和搜索框 */}
-      <div className="relative mb-5">
-        <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-        <input
-          type="text"
-          placeholder="搜索任务或标签..."
-          value={searchQuery}
-          onChange={(e) => onSearch?.(e.target.value)}
-          className="apple-input h-8.5 pl-8.5 pr-7 text-[12.5px]"
-        />
-        {searchQuery && (
-          <button
-            type="button"
-            onClick={() => onSearch?.('')}
-            className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-md text-gray-400 hover:text-gray-700"
-            aria-label="清除搜索"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        )}
-      </div>
-
       {/* 月历 Header */}
       <div className="flex items-center justify-between mb-3 px-0.5">
         <div>

@@ -427,7 +427,7 @@ export default function NoteExplorerPane({
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-gray-400" />
           <span className="min-w-0 flex-1 truncate">搜索笔记...</span>
-          <kbd className="rounded px-1 text-[10.5px] font-mono text-gray-400">⌘O</kbd>
+          <kbd className="rounded px-1 text-[10.5px] font-mono text-gray-400">⌘K</kbd>
         </button>
       </div>
 

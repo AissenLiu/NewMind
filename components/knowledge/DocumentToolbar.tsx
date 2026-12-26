@@ -85,7 +85,7 @@ const SOURCE_OPTIONS = [
   { value: 'file', label: '本地上传' },
   { value: 'url', label: '网页导入' },
   { value: 'manual', label: '手动文本' },
-  { value: 'mcp', label: '来自 MCP' },
+  { value: 'mcp', label: 'AI 写入' },
 ];
 
 const SORT_OPTIONS: Array<{ value: DocSortKey; label: string; group: string }> = [

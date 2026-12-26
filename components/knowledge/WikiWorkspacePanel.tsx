@@ -672,7 +672,7 @@ export default function WikiWorkspacePanel({
               为「{kb.name}」开启自动 Wiki 与知识图谱
             </h2>
             <p className="text-[12.5px] leading-6 text-gray-500">
-              NewMind 会用大模型将知识库中的零散文档自动归纳为带双向链接的结构化 Markdown Wiki 词条（概念、实体、综述、对比），生成交互式知识图谱，支持手工编辑与任意版本回滚，并同步暴露给外部 MCP Agent 查询。
+              NewMind 会用大模型将知识库中的零散文档自动归纳为带双向链接的结构化 Markdown Wiki 词条（概念、实体、综述、对比），生成交互式知识图谱，支持手工编辑与任意版本回滚，并可被已连接的外部 AI 检索。
             </p>
           </div>
 

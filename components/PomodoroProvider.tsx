@@ -23,6 +23,7 @@ import {
   type PomodoroTimerStatus,
 } from '@/lib/pomodoro';
 import { playChime, sendDesktopNotification } from '@/lib/notifications';
+import FocusOverlay, { type FocusedTaskInfo } from '@/components/FocusOverlay';
 
 type PomodoroContextValue = {
   settings: PomodoroSettings;
@@ -34,11 +35,19 @@ type PomodoroContextValue = {
   completedWorkCount: number;
   recentSessions: PomodoroSessionRecord[];
   error: string;
+  focusedTask: FocusedTaskInfo | null;
+  isFocusOverlayOpen: boolean;
+  activeDurationMinutes: number;
   startOrResume: () => void;
   pause: () => void;
   resetCurrentStage: () => void;
   switchStage: (type: PomodoroSessionType) => void;
   saveSettings: (next: Omit<PomodoroSettings, 'id'>) => Promise<boolean>;
+  startFocusForTask: (task: FocusedTaskInfo, minutes?: number) => void;
+  openFocusOverlay: () => void;
+  closeFocusOverlay: () => void;
+  setFocusDuration: (minutes: number) => void;
+  stopFocus: () => void;
 };
 
 const PomodoroContext = createContext<PomodoroContextValue | null>(null);
@@ -50,6 +59,9 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
 
   const [currentType, setCurrentType] = useState<PomodoroSessionType>('work');
   const [timerStatus, setTimerStatus] = useState<PomodoroTimerStatus>('idle');
+  const [activeDurationMinutes, setActiveDurationMinutes] = useState(
+    DEFAULT_POMODORO_SETTINGS.work_minutes
+  );
   const [remainingSeconds, setRemainingSeconds] = useState(
     DEFAULT_POMODORO_SETTINGS.work_minutes * 60
   );
@@ -58,10 +70,15 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState('');
   const [completionBanner, setCompletionBanner] = useState<string | null>(null);
 
+  const [focusedTask, setFocusedTask] = useState<FocusedTaskInfo | null>(null);
+  const [isFocusOverlayOpen, setIsFocusOverlayOpen] = useState(false);
+
   const timerStatusRef = useRef<PomodoroTimerStatus>('idle');
   const currentTypeRef = useRef<PomodoroSessionType>('work');
   const settingsRef = useRef<PomodoroSettings>(DEFAULT_POMODORO_SETTINGS);
+  const activeDurationRef = useRef<number>(DEFAULT_POMODORO_SETTINGS.work_minutes);
   const completedWorkCountRef = useRef(0);
+  const focusedTaskRef = useRef<FocusedTaskInfo | null>(null);
   const targetEndAtRef = useRef<number | null>(null);
   const sessionStartedAtRef = useRef<string | null>(null);
   const plannedMinutesRef = useRef<number | null>(null);
@@ -80,8 +97,16 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
   }, [settings]);
 
   useEffect(() => {
+    activeDurationRef.current = activeDurationMinutes;
+  }, [activeDurationMinutes]);
+
+  useEffect(() => {
     completedWorkCountRef.current = completedWorkCount;
   }, [completedWorkCount]);
+
+  useEffect(() => {
+    focusedTaskRef.current = focusedTask;
+  }, [focusedTask]);
 
   useEffect(() => {
     let active = true;
@@ -107,28 +132,23 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         completedWorkCountRef.current = workCompleted;
 
         if (timerStatusRef.current === 'idle') {
+          setActiveDurationMinutes(settingsData.work_minutes);
+          activeDurationRef.current = settingsData.work_minutes;
           setRemainingSeconds(settingsData.work_minutes * 60);
         }
       } catch (e) {
         console.error(e);
-        if (active) setError('加载番茄钟数据失败，请稍后重试。');
+        if (active) setError('加载专注计时数据失败，请稍后重试。');
       } finally {
         if (active) setIsLoading(false);
       }
     };
-    const isPomodoroPage =
-      typeof window !== 'undefined' && window.location.pathname.startsWith('/pomodoro');
-    let timerId: number | null = null;
-    if (isPomodoroPage) {
+    const timerId = window.setTimeout(() => {
       void load();
-    } else {
-      timerId = window.setTimeout(() => {
-        void load();
-      }, 350);
-    }
+    }, 350);
     return () => {
       active = false;
-      if (timerId !== null) window.clearTimeout(timerId);
+      window.clearTimeout(timerId);
     };
   }, []);
 
@@ -138,7 +158,11 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     plannedMinutesRef.current = null;
     completeLockRef.current = false;
     setTimerStatus('idle');
-    setRemainingSeconds(getSessionMinutes(currentTypeRef.current, settingsRef.current) * 60);
+    const mins =
+      currentTypeRef.current === 'work'
+        ? activeDurationRef.current
+        : getSessionMinutes(currentTypeRef.current, settingsRef.current);
+    setRemainingSeconds(mins * 60);
   }, []);
 
   const switchStage = useCallback((type: PomodoroSessionType) => {
@@ -149,7 +173,9 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     plannedMinutesRef.current = null;
     completeLockRef.current = false;
     setTimerStatus('idle');
-    setRemainingSeconds(getSessionMinutes(type, settingsRef.current) * 60);
+    const mins =
+      type === 'work' ? activeDurationRef.current : getSessionMinutes(type, settingsRef.current);
+    setRemainingSeconds(mins * 60);
   }, []);
 
   const completeCurrentStage = useCallback(async () => {
@@ -159,7 +185,8 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     const endedAt = new Date().toISOString();
     const type = currentTypeRef.current;
     const plannedMinutes =
-      plannedMinutesRef.current ?? getSessionMinutes(type, settingsRef.current);
+      plannedMinutesRef.current ??
+      (type === 'work' ? activeDurationRef.current : getSessionMinutes(type, settingsRef.current));
     const startedAt =
       sessionStartedAtRef.current ??
       new Date(Date.now() - plannedMinutes * 60 * 1000).toISOString();
@@ -199,18 +226,24 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       settingsRef.current.long_break_interval
     );
 
-    const finishedLabel = getSessionLabel(type);
-    const nextLabel = getSessionLabel(nextType);
-    const message = `${finishedLabel}已完成，下一阶段：${nextLabel}`;
+    const taskSuffix = focusedTaskRef.current ? ` · 「${focusedTaskRef.current.text}」` : '';
+    const message =
+      type === 'work'
+        ? `专注时段已完成${taskSuffix}，休息一下吧`
+        : `${getSessionLabel(type)}已结束，准备开始下一轮专注`;
 
     playChime('pomodoro');
     setCompletionBanner(message);
-    void sendDesktopNotification('番茄钟阶段完成', message);
+    void sendDesktopNotification('专注完成', message);
 
     currentTypeRef.current = nextType;
     setCurrentType(nextType);
     setTimerStatus('idle');
-    setRemainingSeconds(getSessionMinutes(nextType, settingsRef.current) * 60);
+    setRemainingSeconds(
+      (nextType === 'work'
+        ? activeDurationRef.current
+        : getSessionMinutes(nextType, settingsRef.current)) * 60
+    );
     targetEndAtRef.current = null;
     sessionStartedAtRef.current = null;
     plannedMinutesRef.current = null;
@@ -252,7 +285,11 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     let seconds = remainingSeconds;
     if (timerStatusRef.current === 'idle') {
       if (seconds <= 0) {
-        seconds = getSessionMinutes(currentTypeRef.current, settingsRef.current) * 60;
+        const mins =
+          currentTypeRef.current === 'work'
+            ? activeDurationRef.current
+            : getSessionMinutes(currentTypeRef.current, settingsRef.current);
+        seconds = mins * 60;
         setRemainingSeconds(seconds);
       }
       sessionStartedAtRef.current = new Date().toISOString();
@@ -273,6 +310,72 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     setTimerStatus('paused');
   }, []);
 
+  const startFocusForTask = useCallback((task: FocusedTaskInfo, minutes?: number) => {
+    const isSameTaskRunning =
+      focusedTaskRef.current?.id === task.id && timerStatusRef.current !== 'idle';
+
+    setFocusedTask(task);
+    focusedTaskRef.current = task;
+    setIsFocusOverlayOpen(true);
+
+    if (isSameTaskRunning && !minutes) {
+      return;
+    }
+
+    const duration = minutes ?? activeDurationRef.current;
+    setActiveDurationMinutes(duration);
+    activeDurationRef.current = duration;
+    currentTypeRef.current = 'work';
+    setCurrentType('work');
+
+    const seconds = duration * 60;
+    setRemainingSeconds(seconds);
+    sessionStartedAtRef.current = new Date().toISOString();
+    plannedMinutesRef.current = duration;
+    completeLockRef.current = false;
+    targetEndAtRef.current = Date.now() + seconds * 1000;
+    setTimerStatus('running');
+  }, []);
+
+  const openFocusOverlay = useCallback(() => {
+    setIsFocusOverlayOpen(true);
+  }, []);
+
+  const closeFocusOverlay = useCallback(() => {
+    setIsFocusOverlayOpen(false);
+  }, []);
+
+  const setFocusDuration = useCallback((minutes: number) => {
+    const safe = Math.max(1, Math.min(180, Math.trunc(minutes)));
+    setActiveDurationMinutes(safe);
+    activeDurationRef.current = safe;
+    currentTypeRef.current = 'work';
+    setCurrentType('work');
+    const seconds = safe * 60;
+    setRemainingSeconds(seconds);
+    if (timerStatusRef.current === 'running') {
+      sessionStartedAtRef.current = new Date().toISOString();
+      plannedMinutesRef.current = safe;
+      targetEndAtRef.current = Date.now() + seconds * 1000;
+    } else {
+      targetEndAtRef.current = null;
+    }
+  }, []);
+
+  const stopFocus = useCallback(() => {
+    targetEndAtRef.current = null;
+    sessionStartedAtRef.current = null;
+    plannedMinutesRef.current = null;
+    completeLockRef.current = false;
+    setTimerStatus('idle');
+    currentTypeRef.current = 'work';
+    setCurrentType('work');
+    setRemainingSeconds(activeDurationRef.current * 60);
+    setFocusedTask(null);
+    focusedTaskRef.current = null;
+    setIsFocusOverlayOpen(false);
+  }, []);
+
   const saveSettings = useCallback(async (next: Omit<PomodoroSettings, 'id'>) => {
     setIsSavingSettings(true);
     setError('');
@@ -291,6 +394,8 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       setSettings(data);
       settingsRef.current = data;
       if (timerStatusRef.current === 'idle') {
+        setActiveDurationMinutes(data.work_minutes);
+        activeDurationRef.current = data.work_minutes;
         setRemainingSeconds(getSessionMinutes(currentTypeRef.current, data) * 60);
       }
       return true;
@@ -314,11 +419,19 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       completedWorkCount,
       recentSessions,
       error,
+      focusedTask,
+      isFocusOverlayOpen,
+      activeDurationMinutes,
       startOrResume,
       pause,
       resetCurrentStage,
       switchStage,
       saveSettings,
+      startFocusForTask,
+      openFocusOverlay,
+      closeFocusOverlay,
+      setFocusDuration,
+      stopFocus,
     }),
     [
       settings,
@@ -330,11 +443,19 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       completedWorkCount,
       recentSessions,
       error,
+      focusedTask,
+      isFocusOverlayOpen,
+      activeDurationMinutes,
       startOrResume,
       pause,
       resetCurrentStage,
       switchStage,
       saveSettings,
+      startFocusForTask,
+      openFocusOverlay,
+      closeFocusOverlay,
+      setFocusDuration,
+      stopFocus,
     ]
   );
 
@@ -342,15 +463,31 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     <PomodoroContext.Provider value={contextValue}>
       {children}
 
+      <FocusOverlay
+        open={isFocusOverlayOpen}
+        task={focusedTask}
+        currentType={currentType}
+        timerStatus={timerStatus}
+        remainingSeconds={remainingSeconds}
+        activeDurationMinutes={activeDurationMinutes}
+        settings={settings}
+        onStartOrResume={startOrResume}
+        onPause={pause}
+        onReset={resetCurrentStage}
+        onSelectDuration={setFocusDuration}
+        onMinimize={closeFocusOverlay}
+        onStop={stopFocus}
+      />
+
       {completionBanner && (
-        <div className="fixed bottom-5 right-5 z-[60] flex items-center gap-3 rounded-xl border border-gray-200/90 bg-white/95 backdrop-blur-md px-4 py-3 shadow-lg">
+        <div className="fixed bottom-5 right-5 z-[80] flex items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/95 backdrop-blur-md px-4 py-3 shadow-lg">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
             <TimerReset className="h-4 w-4" />
           </div>
           <div className="text-[13px] font-medium text-gray-800">{completionBanner}</div>
           <button
             onClick={() => setCompletionBanner(null)}
-            className="p-1 rounded-md text-gray-400 hover:text-gray-900 hover:bg-gray-100"
+            className="p-1 rounded-md text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)]"
             aria-label="关闭提示"
           >
             <X className="h-3.5 w-3.5" />

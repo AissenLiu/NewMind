@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, Bot, Check, Clock, X } from 'lucide-react';
+import { Bell, Check, Clock, X } from 'lucide-react';
 import {
   notifyTasksChanged,
   playChime,
@@ -15,7 +15,6 @@ type TaskLike = {
   completed: boolean;
   reminder_time?: string | null;
   reminder_type?: 'popup' | 'robot' | 'none' | null;
-  bot_id?: string | null;
   is_reminded?: boolean;
 };
 
@@ -24,8 +23,6 @@ type ActiveAlert = {
   taskId: string;
   text: string;
   reminderTime: string;
-  kind: 'popup' | 'robot_ok' | 'robot_error';
-  detail?: string;
 };
 
 export default function ReminderCenter() {
@@ -79,71 +76,27 @@ export default function ReminderCenter() {
           hour12: false,
         });
 
-        if (task.reminder_type === 'robot' && task.bot_id) {
-          try {
-            const dispatchRes = await fetch('/api/reminders/dispatch', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ taskId: task.id }),
-            });
-            const data = await dispatchRes.json().catch(() => ({}));
-            if (dispatchRes.ok && !data.skipped) {
-              playChime('reminder');
-              setAlerts((prev) => [
-                {
-                  id: `${task.id}-${Date.now()}`,
-                  taskId: task.id,
-                  text: task.text,
-                  reminderTime: formattedTime,
-                  kind: 'robot_ok',
-                  detail: data.botName ? `已通过「${data.botName}」推送` : '已推送机器人消息',
-                },
-                ...prev.slice(0, 4),
-              ]);
-              notifyTasksChanged();
-            } else if (!dispatchRes.ok) {
-              playChime('reminder');
-              setAlerts((prev) => [
-                {
-                  id: `${task.id}-${Date.now()}`,
-                  taskId: task.id,
-                  text: task.text,
-                  reminderTime: formattedTime,
-                  kind: 'robot_error',
-                  detail: data?.error || '机器人推送失败，请检查配置',
-                },
-                ...prev.slice(0, 4),
-              ]);
-              await sendDesktopNotification('待办提醒（机器人推送失败）', task.text);
-            }
-          } catch (err) {
-            console.error('Robot reminder dispatch failed:', err);
-          }
-        } else {
-          await fetch(`/api/tasks/${task.id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ is_reminded: true }),
-          }).catch(console.error);
+        await fetch(`/api/tasks/${task.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ is_reminded: true }),
+        }).catch(console.error);
 
-          playChime('reminder');
-          setAlerts((prev) => [
-            {
-              id: `${task.id}-${Date.now()}`,
-              taskId: task.id,
-              text: task.text,
-              reminderTime: formattedTime,
-              kind: 'popup',
-            },
-            ...prev.slice(0, 4),
-          ]);
-          void sendDesktopNotification('待办到期提醒', `${task.text}（计划 ${formattedTime}）`);
-          notifyTasksChanged();
-        }
+        playChime('reminder');
+        setAlerts((prev) => [
+          {
+            id: `${task.id}-${Date.now()}`,
+            taskId: task.id,
+            text: task.text,
+            reminderTime: formattedTime,
+          },
+          ...prev.slice(0, 4),
+        ]);
+        void sendDesktopNotification('待办到期提醒', `${task.text}（计划 ${formattedTime}）`);
+        notifyTasksChanged();
       }
       return nextFutureMs;
     } catch {
-      // 网络瞬时抖动静默忽略
       return null;
     }
   }, []);
@@ -160,7 +113,6 @@ export default function ReminderCenter() {
       }
       const nextFutureMs = await checkDueReminders();
       if (disposed) return;
-      // 精准定时触发：无待提醒任务时零后台轮询；有待提醒任务时在到期点唤醒（最多 60s 校时一次）
       if (nextFutureMs !== null) {
         const delay = Math.max(1000, Math.min(60_000, nextFutureMs - Date.now() + 200));
         nextTimer = window.setTimeout(() => {
@@ -234,45 +186,18 @@ export default function ReminderCenter() {
         >
           <div className="flex items-start justify-between gap-2.5">
             <div className="flex items-start gap-2.5 min-w-0">
-              <div
-                className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                  alert.kind === 'robot_error'
-                    ? 'bg-red-50 text-red-500'
-                    : alert.kind === 'robot_ok'
-                    ? 'bg-emerald-50 text-emerald-600'
-                    : 'bg-blue-50 text-blue-600'
-                }`}
-              >
-                {alert.kind === 'popup' ? (
-                  <Bell className="h-3.5 w-3.5" />
-                ) : (
-                  <Bot className="h-3.5 w-3.5" />
-                )}
+              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                <Bell className="h-3.5 w-3.5" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400">
-                  <span>
-                    {alert.kind === 'robot_error'
-                      ? '机器人提醒失败'
-                      : alert.kind === 'robot_ok'
-                      ? '机器人已推送'
-                      : '待办提醒'}
-                  </span>
+                  <span>待办提醒</span>
                   <span>·</span>
                   <span>{alert.reminderTime}</span>
                 </div>
                 <p className="mt-0.5 text-[13px] font-semibold text-gray-900 break-words leading-snug">
                   {alert.text}
                 </p>
-                {alert.detail && (
-                  <p
-                    className={`mt-1 text-[11px] ${
-                      alert.kind === 'robot_error' ? 'text-red-500' : 'text-gray-500'
-                    }`}
-                  >
-                    {alert.detail}
-                  </p>
-                )}
               </div>
             </div>
             <button

@@ -4,36 +4,26 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  AppWindow,
-  ArrowDownToLine,
-  ArrowLeft,
-  ChevronDown,
-  ChevronRight,
-  LayoutGrid,
   LayoutList,
-  PieChart,
-  Settings,
-  TimerReset,
-  ClipboardList,
-  NotebookText,
-  Bot,
-  KeyRound,
-  Brain,
   Library,
-  Radar,
-  Server,
+  NotebookText,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
   Play,
+  Radar,
+  Search,
+  Settings,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 import AppIconMark from '@/components/AppIconMark';
 import { usePomodoro } from '@/components/PomodoroProvider';
-import { useAppIcon } from '@/hooks/useAppIcon';
+import { openCommandPalette } from '@/components/CommandPalette';
+import { openSettingsModal } from '@/components/settings/SettingsModal';
 import { useResizablePane } from '@/hooks/useResizablePane';
-import { formatTimerSeconds, getSessionLabel } from '@/lib/pomodoro';
+import { DEFAULT_APP_ICON } from '@/lib/appIcons';
+import { formatTimerSeconds } from '@/lib/pomodoro';
 import { isMacDesktop } from '@/lib/notifications';
 import { UPDATE_STATUS_EVENT, type UpdateStatusDetail } from '@/lib/updater';
 import { fetchJsonCached } from '@/lib/client-cache';
@@ -46,44 +36,21 @@ type NavLink = {
   href: string;
   label: string;
   icon: LucideIcon;
-  count?: number;
   accentDot?: boolean;
 };
 
-const WORKSPACE_CORE_LINKS: NavLink[] = [
+const CORE_LINKS: NavLink[] = [
   { href: '/', label: '今日待办', icon: LayoutList },
   { href: '/notes', label: '笔记', icon: NotebookText },
   { href: '/knowledge', label: '知识库', icon: Library },
-  { href: '/context', label: '上下文网关', icon: Radar },
-];
-
-const WORKSPACE_RECORD_LINKS: NavLink[] = [
-  { href: '/clipboard', label: '剪切板', icon: ClipboardList },
-  { href: '/stats', label: '统计', icon: PieChart },
-];
-
-const WORKSPACE_EXTENSION_LINKS: NavLink[] = [
-  { href: '/pomodoro', label: '番茄钟', icon: TimerReset },
-  { href: '/widgets', label: '小组件', icon: LayoutGrid },
-];
-
-const SETTINGS_LINKS: NavLink[] = [
-  { href: '/settings?tab=models', label: 'AI 模型', icon: Brain },
-  { href: '/settings?tab=license', label: '授权与试用', icon: KeyRound },
-  { href: '/settings?tab=appearance', label: '外观与图标', icon: AppWindow },
-  { href: '/settings?tab=backup', label: '数据备份', icon: Server },
-  { href: '/settings?tab=automation', label: '机器人与指令', icon: Bot },
-  { href: '/settings?tab=updates', label: '软件更新', icon: ArrowDownToLine },
+  { href: '/context', label: 'AI 连接', icon: Radar },
 ];
 
 export default function Sidebar() {
   const pathname = usePathname();
-  const isSettings = pathname.startsWith('/settings');
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMac, setIsMac] = useState(false);
-  const [hash, setHash] = useState('');
-  const [extensionsOpen, setExtensionsOpen] = useState(false);
   const [hasLiveMcp, setHasLiveMcp] = useState(false);
   const [hasAppUpdate, setHasAppUpdate] = useState(false);
 
@@ -96,16 +63,20 @@ export default function Sidebar() {
     return () => window.removeEventListener(UPDATE_STATUS_EVENT, onUpdateStatus);
   }, []);
 
-  const isExtensionRoute = pathname.startsWith('/pomodoro') || pathname.startsWith('/widgets');
-  const showExtensions = extensionsOpen || isExtensionRoute;
+  const {
+    focusedTask,
+    timerStatus,
+    remainingSeconds,
+    startOrResume,
+    pause,
+    openFocusOverlay,
+  } = usePomodoro();
 
-  const { currentType, timerStatus, remainingSeconds, startOrResume, pause } = usePomodoro();
-  const { appIcon } = useAppIcon();
   const { width, isResizing, handlePointerDown, resetWidth } = useResizablePane({
     storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
-    defaultWidth: 224,
+    defaultWidth: 220,
     minWidth: 184,
-    maxWidth: 340,
+    maxWidth: 320,
     direction: 'right',
   });
 
@@ -131,18 +102,6 @@ export default function Sidebar() {
   };
 
   useEffect(() => {
-    const sync = () => {
-      const sp = new URLSearchParams(window.location.search);
-      setHash(sp.get('tab') || 'models');
-    };
-    sync();
-    window.addEventListener('popstate', sync);
-    return () => {
-      window.removeEventListener('popstate', sync);
-    };
-  }, [pathname]);
-
-  useEffect(() => {
     let active = true;
     fetchJsonCached<{
       proActive?: boolean;
@@ -157,57 +116,6 @@ export default function Sidebar() {
       active = false;
     };
   }, [pathname]);
-
-  const backLink: NavLink = { href: '/', label: '返回工作台', icon: ArrowLeft };
-
-  const renderLink = (link: NavLink, isSection: boolean) => {
-    const Icon = link.icon;
-    const isActive = isSection
-      ? link.href.includes('?tab=')
-        ? hash === link.href.split('?tab=')[1]
-        : false
-      : link.href === '/context'
-      ? pathname === '/context' || pathname.startsWith('/context/')
-      : pathname === link.href;
-
-    return (
-      <Link
-        key={link.href}
-        href={link.href}
-        onClick={() => {
-          if (isSection && link.href.includes('?tab=')) {
-            setHash(link.href.split('?tab=')[1]);
-          }
-        }}
-        title={isCollapsed ? link.label : undefined}
-        className={`flex items-center ${
-          isCollapsed ? 'justify-center px-0' : 'px-2.5'
-        } py-[7px] rounded-[9px] text-[13px] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-400/50 ${
-          isActive
-            ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
-            : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
-        }`}
-      >
-        <Icon
-          className={`w-[16px] h-[16px] shrink-0 ${isActive ? 'text-gray-900' : 'text-gray-400'}`}
-          strokeWidth={isActive ? 2.2 : 1.9}
-        />
-        {!isCollapsed && (
-          <span className="ml-2.5 flex-1 truncate flex items-center justify-between gap-1.5">
-            <span className="truncate">{link.label}</span>
-            {typeof link.count === 'number' && link.count > 0 ? (
-              <span className="flex items-center gap-1 font-mono text-[11px] text-gray-400 tabular-nums shrink-0">
-                {link.accentDot && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
-                {link.count}
-              </span>
-            ) : link.accentDot ? (
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            ) : null}
-          </span>
-        )}
-      </Link>
-    );
-  };
 
   return (
     <aside
@@ -235,6 +143,7 @@ export default function Sidebar() {
           />
         </div>
       )}
+
       {/* macOS 原生透明标题栏红绿灯安全拖拽区 */}
       {isMac && <div data-tauri-drag-region className="h-8 shrink-0 w-full" />}
 
@@ -248,7 +157,7 @@ export default function Sidebar() {
         {!isCollapsed && (
           <Link href="/" className="flex items-center gap-2.5 min-w-0 group">
             <AppIconMark
-              iconId={appIcon}
+              iconId={DEFAULT_APP_ICON}
               size={25}
               className="group-hover:scale-[1.04] transition-transform"
             />
@@ -271,76 +180,71 @@ export default function Sidebar() {
         </button>
       </div>
 
-      {/* 导航区 */}
-      <nav className="flex-1 overflow-y-auto px-2.5 py-2 space-y-5">
-        {isSettings ? (
-          <div className="space-y-1">
-            {renderLink(backLink, false)}
-            <div className="pt-3 mt-3 border-t border-gray-200/70 space-y-0.5">
-              {!isCollapsed && (
-                <div className="px-2.5 pb-1.5 text-[11px] font-medium text-gray-400">
-                  设置分区
-                </div>
-              )}
-              {SETTINGS_LINKS.map((link) =>
-                renderLink(
-                  link.href === '/settings?tab=updates'
-                    ? { ...link, accentDot: hasAppUpdate }
-                    : link,
-                  true
-                )
-              )}
-            </div>
-          </div>
-        ) : (
-          /* ===== 统一工作台导航 ===== */
-          <>
-            <div className="space-y-0.5">
-              {!isCollapsed && (
-                <div className="px-2.5 pb-1.5 text-[11px] font-medium text-gray-400">
-                  日常
-                </div>
-              )}
-              {WORKSPACE_CORE_LINKS.map((link) =>
-                renderLink(
-                  link.href === '/context' ? { ...link, accentDot: hasLiveMcp } : link,
-                  false
-                )
-              )}
-            </div>
+      {/* 全局搜索入口 (⌘K) */}
+      <div className="px-2.5 pb-2 shrink-0">
+        <button
+          type="button"
+          onClick={openCommandPalette}
+          title="全局搜索与快捷操作 (⌘K)"
+          className={`w-full flex items-center ${
+            isCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+          } h-8 rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/70 text-[12.5px] text-gray-400 hover:text-gray-700 hover:border-[var(--border-control)] transition-all cursor-pointer`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            {!isCollapsed && <span className="truncate">搜索...</span>}
+          </span>
+          {!isCollapsed && (
+            <kbd className="font-mono text-[10px] text-gray-400/90 shrink-0">⌘K</kbd>
+          )}
+        </button>
+      </div>
 
-            <div className="space-y-0.5">
-              {!isCollapsed && (
-                <div className="px-2.5 pb-1.5 text-[11px] font-medium text-gray-400">
-                  记录
-                </div>
-              )}
-              {WORKSPACE_RECORD_LINKS.map((link) => renderLink(link, false))}
-            </div>
+      {/* 极简 4 入口主导航 */}
+      <nav className="flex-1 overflow-y-auto px-2.5 py-1 space-y-0.5">
+        {CORE_LINKS.map((link) => {
+          const Icon = link.icon;
+          const isActive =
+            link.href === '/'
+              ? pathname === '/' || pathname.startsWith('/widgets')
+              : link.href === '/context'
+              ? pathname === '/context' || pathname.startsWith('/context/')
+              : pathname === link.href || pathname.startsWith(`${link.href}/`);
+          const accentDot = link.href === '/context' && hasLiveMcp;
 
-            <div className="space-y-0.5">
-              {!isCollapsed ? (
-                <button
-                  type="button"
-                  onClick={() => setExtensionsOpen((v) => !v)}
-                  className="w-full flex items-center justify-between px-2.5 pb-1.5 text-[11px] font-medium text-gray-400 hover:text-gray-600 transition-colors"
-                >
-                  <span>效率扩展</span>
-                  {showExtensions ? (
-                    <ChevronDown className="h-3 w-3" />
-                  ) : (
-                    <ChevronRight className="h-3 w-3" />
+          return (
+            <Link
+              key={link.href}
+              href={link.href}
+              title={isCollapsed ? link.label : undefined}
+              className={`flex items-center ${
+                isCollapsed ? 'justify-center px-0' : 'px-2.5'
+              } py-[7.5px] rounded-[9px] text-[13px] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-400/50 ${
+                isActive
+                  ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
+                  : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
+              }`}
+            >
+              <Icon
+                className={`w-[16px] h-[16px] shrink-0 ${
+                  isActive ? 'text-gray-900' : 'text-gray-400'
+                }`}
+                strokeWidth={isActive ? 2.2 : 1.9}
+              />
+              {!isCollapsed && (
+                <span className="ml-2.5 flex-1 truncate flex items-center justify-between gap-1.5">
+                  <span className="truncate">{link.label}</span>
+                  {accentDot && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
                   )}
-                </button>
-              ) : null}
-              {(isCollapsed || showExtensions) &&
-                WORKSPACE_EXTENSION_LINKS.map((link) => renderLink(link, false))}
-            </div>
-          </>
-        )}
+                </span>
+              )}
+            </Link>
+          );
+        })}
       </nav>
 
-      {/* 底部：番茄钟保活 + 主题 + 设置 */}
+      {/* 底部：专注中胶囊 + 主题 + 设置弹窗 */}
       <div className="px-2.5 pb-3 pt-2 shrink-0 space-y-1">
         {timerStatus !== 'idle' && (
           <div
@@ -349,34 +253,43 @@ export default function Sidebar() {
             }`}
           >
             {isCollapsed ? (
-              <Link
-                href="/pomodoro"
-                className="text-[10px] font-bold tabular-nums text-gray-900"
-                title={`${getSessionLabel(currentType)} · ${formatTimerSeconds(remainingSeconds)}`}
+              <button
+                type="button"
+                onClick={openFocusOverlay}
+                className="text-[10px] font-bold tabular-nums text-gray-900 cursor-pointer"
+                title={`点击返回沉浸专注 · ${formatTimerSeconds(remainingSeconds)}`}
               >
                 {formatTimerSeconds(remainingSeconds)}
-              </Link>
+              </button>
             ) : (
               <div className="flex items-center justify-between gap-2">
-                <Link href="/pomodoro" className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={openFocusOverlay}
+                  className="min-w-0 flex-1 text-left cursor-pointer group"
+                  title="点击回到沉浸专注视图"
+                >
                   <div className="flex items-center gap-1.5 text-[11px] text-gray-400">
                     <span
-                      className={`h-1.5 w-1.5 rounded-full ${
+                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                         timerStatus === 'running'
                           ? 'bg-emerald-500 animate-pulse'
                           : 'bg-amber-500'
                       }`}
                     />
-                    <span className="truncate">{getSessionLabel(currentType)}</span>
+                    <span className="truncate group-hover:text-gray-700 transition-colors">
+                      {focusedTask?.text || '沉浸专注中'}
+                    </span>
                   </div>
                   <div className="text-[14px] font-bold tabular-nums text-gray-900 mt-0.5 leading-none">
                     {formatTimerSeconds(remainingSeconds)}
                   </div>
-                </Link>
+                </button>
                 <button
+                  type="button"
                   onClick={timerStatus === 'running' ? pause : startOrResume}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200 hover:text-gray-900 transition-colors"
-                  title={timerStatus === 'running' ? '暂停番茄钟' : '继续番茄钟'}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-subtle)] text-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
+                  title={timerStatus === 'running' ? '暂停专注' : '继续专注'}
                 >
                   {timerStatus === 'running' ? (
                     <Pause className="h-3.5 w-3.5" />
@@ -391,35 +304,32 @@ export default function Sidebar() {
 
         <ThemeToggle collapsed={isCollapsed} />
 
-        <Link
-          href="/settings"
+        <button
+          type="button"
+          onClick={() => openSettingsModal('models')}
           title={isCollapsed ? '设置' : undefined}
-          className={`flex items-center ${
+          className={`w-full flex items-center ${
             isCollapsed ? 'justify-center px-0' : 'px-2.5'
-          } py-[7px] rounded-[9px] text-[13px] transition-all ${
-            isSettings
-              ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
-              : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
-          }`}
+          } py-[7px] rounded-[9px] text-[13px] font-medium text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-all cursor-pointer`}
         >
           <span className="relative shrink-0">
-            <Settings
-              className={`w-[16px] h-[16px] ${isSettings ? 'text-gray-900' : 'text-gray-400'}`}
-              strokeWidth={isSettings ? 2.2 : 1.9}
-            />
+            <Settings className="w-[16px] h-[16px] text-gray-400" strokeWidth={1.9} />
             {isCollapsed && hasAppUpdate && (
               <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500" />
             )}
           </span>
           {!isCollapsed && (
-            <span className="ml-2.5 flex-1 truncate flex items-center justify-between gap-1.5">
+            <span className="ml-2.5 flex-1 truncate flex items-center justify-between gap-1.5 text-left">
               <span className="truncate">设置</span>
               {hasAppUpdate && (
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" title="有新版本可更新" />
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0"
+                  title="有新版本可更新"
+                />
               )}
             </span>
           )}
-        </Link>
+        </button>
       </div>
     </aside>
   );

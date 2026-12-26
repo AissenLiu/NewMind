@@ -6,22 +6,26 @@ import {
   Edit2,
   Trash2,
   Bell,
-  Bot as BotIcon,
   Monitor,
   CalendarDays,
   ChevronDown,
   ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   ListChecks,
+  MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
   RotateCcw,
   Pin,
   SlidersHorizontal,
   Sparkles,
+  Tag,
+  Timer,
   X,
 } from 'lucide-react';
-import { useCommands } from '@/hooks/useCommands';
 import { useNow } from '@/hooks/useNow';
+import { usePomodoro } from '@/components/PomodoroProvider';
 import dynamic from 'next/dynamic';
 import RightSidebar from '@/components/RightSidebar';
 import TaskAccordionDetail from '@/components/TaskAccordionDetail';
@@ -48,17 +52,29 @@ import {
 } from '@/lib/taskTypes';
 import { notifyTasksChanged, TASKS_CHANGED_EVENT } from '@/lib/notifications';
 
-type CompletionFilter = 'all' | 'active' | 'completed';
+type CompletionFilter = 'today' | 'active' | 'all' | 'completed';
+
+const TAG_COLORS = [
+  '#ef4444',
+  '#f97316',
+  '#f59e0b',
+  '#84cc16',
+  '#10b981',
+  '#06b6d4',
+  '#3b82f6',
+  '#8b5cf6',
+  '#d946ef',
+  '#f43f5e',
+  '#64748b',
+];
 
 const RIGHT_PANEL_STORAGE_KEY = 'focusflow-right-panel-collapsed';
 
 export default function Home() {
   const now = useNow();
+  const { focusedTask, timerStatus, startFocusForTask } = usePomodoro();
   const todayDateInput = useMemo(() => toDateInputValue(now), [now]);
   const [newTaskText, setNewTaskText] = useState('');
-  const [showCommands, setShowCommands] = useState(false);
-  const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
-  const { commands } = useCommands();
   const inputContainerRef = useRef<HTMLDivElement>(null);
   const filterMenuRef = useRef<HTMLDivElement>(null);
   const newTaskInputRef = useRef<HTMLInputElement>(null);
@@ -71,11 +87,10 @@ export default function Home() {
   const [showTagFilterMenu, setShowTagFilterMenu] = useState(false);
 
   // Filters & layout state
-  const [globalSearchQuery, setGlobalSearchQuery] = useState('');
   const [filterDate, setFilterDate] = useState<Date | null>(null);
-  const [completionFilter, setCompletionFilter] = useState<CompletionFilter>('all');
+  const [completionFilter, setCompletionFilter] = useState<CompletionFilter>('today');
   const [filterTag, setFilterTag] = useState<string>('');
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [groupToggleOverrides, setGroupToggleOverrides] = useState<Record<string, boolean>>({});
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
 
   // Scroll UI state
@@ -102,19 +117,13 @@ export default function Home() {
   const [editTaskText, setEditTaskText] = useState('');
   const editInputRef = useRef<HTMLInputElement>(null);
 
-  // Modals
-  const [activeTagTask, setActiveTagTask] = useState<{
+  // Inline lightweight popovers (no full-screen dark overlay!)
+  const [inlinePopover, setInlinePopover] = useState<{
+    kind: 'date' | 'tag' | 'more';
     taskId: string;
-    text: string;
-    color: string;
   } | null>(null);
-
-  const [activeDateTask, setActiveDateTask] = useState<{
-    taskId: string;
-    taskText: string;
-    dateValue: string;
-    isPinned: boolean;
-  } | null>(null);
+  const [tagDraftText, setTagDraftText] = useState('');
+  const [tagDraftColor, setTagDraftColor] = useState('#3b82f6');
 
   const [activeReminderTaskId, setActiveReminderTaskId] = useState<string | null>(null);
   const [isAiExtractOpen, setIsAiExtractOpen] = useState(false);
@@ -191,8 +200,8 @@ export default function Home() {
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       setContextMenu(null);
+      setInlinePopover(null);
       if (inputContainerRef.current && !inputContainerRef.current.contains(e.target as Node)) {
-        setShowCommands(false);
         setShowDatePicker(false);
       }
       if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
@@ -318,6 +327,19 @@ export default function Home() {
     return [...pinnedGroups, ...normalGroups];
   };
 
+  const todayGroupLabel = useMemo(() => formatTaskGroupDate(now), [now]);
+
+  const isPastDateGroup = useCallback(
+    (groupDate: string) => {
+      if (groupDate === '置顶待办' || groupDate === todayGroupLabel) return false;
+      const parsed = parseTaskGroupDate(groupDate, now);
+      if (!parsed) return false;
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      return parsed.getTime() < todayStart;
+    },
+    [now, todayGroupLabel]
+  );
+
   const revealTaskGroup = (groupDate: string, task?: TaskItem) => {
     setFilterDate((prev) => {
       if (!prev) return prev;
@@ -327,17 +349,19 @@ export default function Home() {
     });
 
     setCompletionFilter((prev) => {
-      if (prev === 'all' || !task) return prev;
-      const hidden = prev === 'completed' ? !task.completed : task.completed;
-      return hidden ? 'all' : prev;
+      if (prev === 'today' && groupDate !== todayGroupLabel && groupDate !== '置顶待办') {
+        return 'all';
+      }
+      if (prev === 'active' && task && task.completed) {
+        return 'all';
+      }
+      if (prev === 'completed' && task && !task.completed) {
+        return groupDate === todayGroupLabel || groupDate === '置顶待办' ? 'today' : 'all';
+      }
+      return prev;
     });
 
-    setCollapsedGroups((prev) => {
-      if (!prev.has(groupDate)) return prev;
-      const next = new Set(prev);
-      next.delete(groupDate);
-      return next;
-    });
+    setGroupToggleOverrides((prev) => ({ ...prev, [groupDate]: false }));
 
     setHighlightGroupDate(groupDate);
     window.setTimeout(() => {
@@ -639,31 +663,32 @@ export default function Home() {
     await patchTaskLocalAndRemote(taskId, { is_pinned: !task.is_pinned }, true);
   };
 
+  const openInlineTagPopover = (task: TaskItem) => {
+    setTagDraftText(task.tag_text || '');
+    setTagDraftColor(task.tag_color || '#3b82f6');
+    setInlinePopover((cur) =>
+      cur?.kind === 'tag' && cur.taskId === task.id ? null : { kind: 'tag', taskId: task.id }
+    );
+  };
+
+  const openInlineDatePopover = (taskId: string) => {
+    setInlinePopover((cur) =>
+      cur?.kind === 'date' && cur.taskId === taskId ? null : { kind: 'date', taskId }
+    );
+  };
+
   const handleSaveTag = async (taskId: string, tagText: string, tagColor: string) => {
-    setActiveTagTask(null);
+    setInlinePopover(null);
     await patchTaskLocalAndRemote(taskId, {
       tag_text: tagText.trim() || null,
       tag_color: tagText.trim() ? tagColor || null : null,
     });
   };
 
-  const openDateModal = (taskId: string) => {
-    const task = findTaskById(taskId);
-    if (!task) return;
-    const baseDate =
-      parseTaskGroupDate(task.date, now) || new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    setActiveDateTask({
-      taskId: task.id,
-      taskText: task.text,
-      dateValue: toDateInputValue(baseDate),
-      isPinned: Boolean(task.is_pinned),
-    });
-  };
-
   const handleSaveTaskDate = async (taskId: string, dateValue: string) => {
     const parsed = parseTaskGroupDate(dateValue, now);
     if (!parsed) return;
-    setActiveDateTask(null);
+    setInlinePopover(null);
 
     const nextDateLabel = formatTaskGroupDate(parsed);
     const task = findTaskById(taskId);
@@ -734,23 +759,7 @@ export default function Home() {
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    setNewTaskText(val);
-
-    if (val.startsWith('/')) {
-      const hasSpace = val.includes(' ');
-      if (hasSpace) {
-        setShowCommands(false);
-      } else {
-        const matched = commands.filter((cmd) =>
-          cmd.name.toLowerCase().startsWith(val.toLowerCase())
-        );
-        setShowCommands(matched.length > 0);
-        setSelectedCommandIndex(0);
-      }
-    } else {
-      setShowCommands(false);
-    }
+    setNewTaskText(e.target.value);
   };
 
   const createTask = async (
@@ -782,40 +791,7 @@ export default function Home() {
   };
 
   const handleInputKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const cmdPart = newTaskText.split(' ')[0];
-    const visibleCommands = commands.filter((cmd) =>
-      cmd.name.toLowerCase().startsWith(cmdPart.toLowerCase())
-    );
-
-    if (showCommands) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSelectedCommandIndex((prev) => (prev + 1) % visibleCommands.length);
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSelectedCommandIndex(
-          (prev) => (prev - 1 + visibleCommands.length) % visibleCommands.length
-        );
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault();
-        if (visibleCommands[selectedCommandIndex]) {
-          setNewTaskText(visibleCommands[selectedCommandIndex].name + ' ');
-          setShowCommands(false);
-        }
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setShowCommands(false);
-        return;
-      }
-    }
-
-    if (e.key === 'Enter' && newTaskText.trim() && !showCommands) {
+    if (e.key === 'Enter' && newTaskText.trim()) {
       const text = newTaskText.trim();
       const groupDate = selectedTaskDateLabel;
 
@@ -828,66 +804,28 @@ export default function Home() {
         newGroups.splice(0, newGroups.length, ...sortedGroups);
       }
 
-      const parts = text.split(' ');
-      const cmdName = parts[0];
-      const arg = parts.slice(1).join(' ');
-      const matchedCommand = commands.find((c) => c.name === cmdName);
-
       setNewTaskText('');
-      setShowCommands(false);
 
-      if (matchedCommand) {
-        const ts = Date.now();
-        const createdTasks: TaskItem[] = matchedCommand.tasks.map((taskTemplate, idx) => ({
-          id: `${ts}-${idx}`,
-          text: taskTemplate.replace(/\{arg\}/g, arg),
-          completed: false,
-          date: groupDate,
-          subtasks: [],
-        }));
-        newGroups[todayGroupIdx].tasks.unshift(...createdTasks);
-        setTaskGroups(sortGroupsForDisplay(newGroups));
-
-        for (let i = 0; i < createdTasks.length; i++) {
-          const timestamp = new Date(ts - i * 10).toISOString();
-          await createTask(createdTasks[i].id, createdTasks[i].text, false, timestamp, groupDate);
-        }
-        await fetchTasks();
-        notifyTasksChanged();
-      } else {
-        const tempId = Date.now().toString();
-        newGroups[todayGroupIdx].tasks.unshift({
-          id: tempId,
-          text,
-          completed: false,
-          date: groupDate,
-          subtasks: [],
-        });
-        setTaskGroups(sortGroupsForDisplay(newGroups));
-        await createTask(tempId, text, false, undefined, groupDate);
-        notifyTasksChanged();
+      const tempId = Date.now().toString();
+      newGroups[todayGroupIdx].tasks.unshift({
+        id: tempId,
+        text,
+        completed: false,
+        date: groupDate,
+        subtasks: [],
+      });
+      setTaskGroups(sortGroupsForDisplay(newGroups));
+      if (completionFilter === 'today' && groupDate !== todayGroupLabel) {
+        revealTaskGroup(groupDate);
       }
+      await createTask(tempId, text, false, undefined, groupDate);
+      notifyTasksChanged();
     }
   };
 
-  const safeCommands = Array.isArray(commands) ? commands : [];
-  const visibleCommands = newTaskText.includes(' ')
-    ? []
-    : safeCommands.filter(
-        (cmd) =>
-          cmd.name.toLowerCase().startsWith(newTaskText.toLowerCase()) && newTaskText.startsWith('/')
-      );
-
   const displayedTaskGroups = useMemo(() => {
-    const q = globalSearchQuery.trim().toLowerCase();
-
     const matchesCommon = (task: TaskItem) => {
       if (filterTag && task.tag_text !== filterTag) return false;
-      if (q) {
-        const inText = task.text.toLowerCase().includes(q);
-        const inTag = (task.tag_text || '').toLowerCase().includes(q);
-        if (!inText && !inTag) return false;
-      }
       return true;
     };
 
@@ -924,34 +862,60 @@ export default function Home() {
     if (filterDate) {
       const targetStr = formatTaskGroupDate(filterDate);
       baseGroups = baseGroups.filter((g) => g.date === targetStr || g.date === '置顶待办');
+    } else if (completionFilter === 'today' && !filterTag) {
+      baseGroups = baseGroups.filter((g) => g.date === todayGroupLabel || g.date === '置顶待办');
     }
 
     const result: TaskGroup[] = [];
     for (const group of baseGroups) {
       const matchedTasks = group.tasks.filter((task) => {
-        const matchesCompletion =
-          completionFilter === 'all' ||
-          (completionFilter === 'active' ? !task.completed : task.completed);
-        return matchesCompletion && matchesCommon(task);
+        if (completionFilter === 'active' && task.completed) return false;
+        return matchesCommon(task);
       });
       if (matchedTasks.length > 0) {
         result.push({ date: group.date, tasks: matchedTasks });
       }
     }
     return result;
-  }, [allTasksFlat, taskGroups, globalSearchQuery, filterDate, completionFilter, filterTag, now]);
+  }, [allTasksFlat, taskGroups, filterDate, completionFilter, filterTag, now, todayGroupLabel]);
 
-  const hasActiveFilters = Boolean(globalSearchQuery.trim() || filterDate || filterTag);
+  const hasActiveFilters = Boolean(filterDate || filterTag);
+
+  const isGroupCollapsed = useCallback(
+    (groupDate: string) => {
+      if (groupDate in groupToggleOverrides) {
+        return groupToggleOverrides[groupDate];
+      }
+      return completionFilter === 'all' && !hasActiveFilters && isPastDateGroup(groupDate);
+    },
+    [groupToggleOverrides, completionFilter, hasActiveFilters, isPastDateGroup]
+  );
+
+  const hasCollapsedDisplayedGroup = useMemo(
+    () => displayedTaskGroups.some((g) => isGroupCollapsed(g.date)),
+    [displayedTaskGroups, isGroupCollapsed]
+  );
+
+  const handleToggleAllGroups = () => {
+    const nextCollapsed = !hasCollapsedDisplayedGroup;
+    setGroupToggleOverrides((prev) => {
+      const next = { ...prev };
+      for (const g of displayedTaskGroups) {
+        next[g.date] = nextCollapsed;
+      }
+      return next;
+    });
+  };
 
   const clearAllFilters = () => {
-    setGlobalSearchQuery('');
     setFilterDate(null);
     setFilterTag('');
   };
 
   const completionFilterOptions: { key: CompletionFilter; label: string }[] = [
-    { key: 'all', label: '全部' },
+    { key: 'today', label: '今日' },
     { key: 'active', label: '未完成' },
+    { key: 'all', label: '全部' },
     { key: 'completed', label: '已完成' },
   ];
 
@@ -967,7 +931,7 @@ export default function Home() {
       >
         <div className="flex items-center gap-3.5 min-w-0">
           <h1 className="text-[14.5px] font-semibold tracking-[-0.015em] text-gray-900 shrink-0">
-            我的任务
+            今日待办
           </h1>
 
           <div className="apple-segment">
@@ -989,6 +953,23 @@ export default function Home() {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {/* 一键展开 / 折叠全部日期分组（仅在多分组时展示，零视觉噪音） */}
+          {displayedTaskGroups.length > 1 && (
+            <button
+              type="button"
+              onClick={handleToggleAllGroups}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 active:scale-95 transition-all cursor-pointer"
+              title={hasCollapsedDisplayedGroup ? '一键展开全部分组' : '一键折叠全部分组'}
+              aria-label={hasCollapsedDisplayedGroup ? '一键展开全部分组' : '一键折叠全部分组'}
+            >
+              {hasCollapsedDisplayedGroup ? (
+                <ChevronsUpDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronsDownUp className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
           {/* 轻量标签筛选图标弹出层 */}
           {(availableTags.length > 0 || filterTag) && (
             <div className="relative" ref={filterMenuRef}>
@@ -1103,7 +1084,7 @@ export default function Home() {
                   <input
                     ref={newTaskInputRef}
                     type="text"
-                    placeholder="需要做些什么？按回车添加（输入 / 使用快捷指令）"
+                    placeholder="需要做些什么？按回车添加"
                     className="flex-1 min-w-0 text-[13.5px] bg-transparent focus:outline-none placeholder:text-gray-400 text-gray-900"
                     value={newTaskText}
                     onChange={handleInputChange}
@@ -1186,36 +1167,6 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/* 快捷指令补全列表 */}
-                {showCommands && visibleCommands.length > 0 && (
-                  <div className="apple-popover animate-apple-pop absolute top-full left-3 right-3 -mt-2 p-1.5 z-30">
-                    {visibleCommands.map((cmd, index) => (
-                      <div
-                        key={cmd.id}
-                        onClick={() => {
-                          setNewTaskText(cmd.name + ' ');
-                          setShowCommands(false);
-                          newTaskInputRef.current?.focus();
-                        }}
-                        className={`px-3 py-2 rounded-lg cursor-pointer flex flex-col gap-0.5 transition-colors ${
-                          index === selectedCommandIndex
-                            ? 'bg-[var(--surface-subtle)]'
-                            : 'hover:bg-[var(--surface-hover)]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-[13px] font-semibold text-gray-900">
-                            {cmd.name}
-                          </span>
-                          <span className="text-[11px] text-gray-400">快捷指令</span>
-                        </div>
-                        {cmd.description && (
-                          <span className="text-[11.5px] text-gray-500">{cmd.description}</span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
 
               {/* 历史未完成任务顺延条（支持展开勾选部分顺延） */}
@@ -1251,17 +1202,6 @@ export default function Home() {
                         </button>
                       </span>
                     )}
-                    {globalSearchQuery.trim() && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-elevated)] border border-[var(--border-hairline)] px-2.5 py-0.5 text-[11.5px] text-gray-800">
-                        关键词: {globalSearchQuery.trim()}
-                        <button
-                          onClick={() => setGlobalSearchQuery('')}
-                          className="text-gray-400 hover:text-gray-800"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    )}
                   </div>
                   <button
                     type="button"
@@ -1276,16 +1216,33 @@ export default function Home() {
               {/* 任务分组列表 */}
               <div className="flex-1 space-y-6 mt-1">
                 {displayedTaskGroups.length === 0 ? (
-                  <div className="text-center py-20 text-gray-400 text-[13px]">
-                    {hasActiveFilters || completionFilter !== 'all'
-                      ? '当前筛选条件下没有待办'
-                      : '还没有待办，在上方输入框记下今天的第一件事吧'}
+                  <div className="text-center py-20 space-y-2">
+                    <p className="text-gray-400 text-[13px]">
+                      {hasActiveFilters
+                        ? '当前筛选条件下没有待办'
+                        : completionFilter === 'today'
+                        ? '今天还没有安排待办，在上方记下第一件事吧'
+                        : completionFilter === 'active'
+                        ? '太棒了，目前没有未完成的待办'
+                        : completionFilter === 'completed'
+                        ? '还没有已完成的待办'
+                        : '还没有待办，在上方输入框记下今天的第一件事吧'}
+                    </p>
+                    {completionFilter === 'today' && !hasActiveFilters && allTasksFlat.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setCompletionFilter('all')}
+                        className="text-[12px] text-gray-500 hover:text-gray-900 underline underline-offset-4 cursor-pointer"
+                      >
+                        查看全部日期的任务
+                      </button>
+                    )}
                   </div>
                 ) : (
                   displayedTaskGroups.map((group) => {
                     const isPinnedGroup = group.date === '置顶待办';
-                    const isCollapsed = collapsedGroups.has(group.date);
                     const isCompletedView = completionFilter === 'completed';
+                    const isCollapsed = isGroupCollapsed(group.date);
 
                     return (
                       <div
@@ -1305,14 +1262,12 @@ export default function Home() {
                           <button
                             type="button"
                             onClick={() => {
-                              setCollapsedGroups((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(group.date)) next.delete(group.date);
-                                else next.add(group.date);
-                                return next;
-                              });
+                              setGroupToggleOverrides((prev) => ({
+                                ...prev,
+                                [group.date]: !isCollapsed,
+                              }));
                             }}
-                            className="flex items-center gap-1.5 group/grp"
+                            className="flex items-center gap-1.5 group/grp cursor-pointer"
                           >
                             <ChevronDown
                               className={`w-3.5 h-3.5 text-gray-400 group-hover/grp:text-gray-700 transition-transform duration-150 ${
@@ -1352,15 +1307,20 @@ export default function Home() {
                                 !task.is_pinned &&
                                 task.date &&
                                 task.date !== group.date;
+                              const hasOpenPopover = inlinePopover?.taskId === task.id;
+                              const taskDateInput = toDateInputValue(
+                                parseTaskGroupDate(task.date, now) ||
+                                  new Date(now.getFullYear(), now.getMonth(), now.getDate())
+                              );
 
                               return (
                                 <div
                                   key={task.id}
-                                  className={`transition-all ${
+                                  className={`relative transition-all ${
                                     isExpanded
                                       ? 'my-2.5 -mx-3 rounded-2xl border border-[var(--border-control)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card-float)]'
                                       : ''
-                                  }`}
+                                  } ${hasOpenPopover ? 'z-30' : ''}`}
                                 >
                                   <div
                                     draggable={!isCompletedView && editingTaskId !== task.id}
@@ -1373,13 +1333,7 @@ export default function Home() {
                                     }}
                                     onDragEnd={() => void handleDragEnd()}
                                     onContextMenu={(e) => handleContextMenu(e, task.id)}
-                                    onClick={() => {
-                                      if (editingTaskId === task.id) return;
-                                      setExpandedTaskId((cur) =>
-                                        cur === task.id ? null : task.id
-                                      );
-                                    }}
-                                    className={`flex items-center justify-between group cursor-pointer transition-colors ${
+                                    className={`relative flex items-center justify-between gap-3 group transition-colors ${
                                       isExpanded
                                         ? 'px-3.5 py-2.5 rounded-t-2xl'
                                         : 'rounded-xl py-2 px-2.5 -mx-2.5 hover:bg-[var(--surface-hover)]'
@@ -1400,9 +1354,15 @@ export default function Home() {
                                         ariaLabel={task.completed ? '标记为未完成' : '标记为已完成'}
                                       />
 
-                                      {task.tag_text && !editingTaskId && (
-                                        <span
-                                          className="inline-flex items-center gap-1.5 px-2 py-[3px] text-[10.5px] font-medium rounded-full whitespace-nowrap shrink-0 leading-none text-gray-700"
+                                      {task.tag_text && editingTaskId !== task.id && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openInlineTagPopover(task);
+                                          }}
+                                          title="点击更改标签"
+                                          className="inline-flex items-center gap-1.5 px-2 py-[3px] text-[10.5px] font-medium rounded-full whitespace-nowrap shrink-0 leading-none text-gray-700 hover:opacity-80 transition-opacity cursor-pointer"
                                           style={{
                                             backgroundColor: `color-mix(in oklab, ${
                                               task.tag_color || '#64748b'
@@ -1416,7 +1376,7 @@ export default function Home() {
                                             }}
                                           />
                                           {task.tag_text}
-                                        </span>
+                                        </button>
                                       )}
 
                                       {editingTaskId === task.id ? (
@@ -1439,8 +1399,8 @@ export default function Home() {
                                             e.stopPropagation();
                                             startEditing(task.id, task.text);
                                           }}
-                                          title="单击展开子任务，双击修改文字"
-                                          className={`text-[13.5px] transition-colors flex-1 min-w-0 truncate ${
+                                          title="双击修改文字"
+                                          className={`text-[13.5px] transition-colors flex-1 min-w-0 truncate cursor-text ${
                                             task.completed
                                               ? 'text-gray-400 line-through'
                                               : isExpanded
@@ -1453,15 +1413,78 @@ export default function Home() {
                                       )}
                                     </div>
 
-                                    <div className="flex items-center gap-2 ml-3 shrink-0">
-                                      {subtasks.length > 0 && (
-                                        <span
-                                          className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] text-gray-500 tabular-nums"
-                                          title={`子任务 ${completedSubs}/${subtasks.length}`}
+                                    {/* 静止态右侧元信息：严格贴右对齐，不被隐藏按钮挤占空白 */}
+                                    <div
+                                      className={`flex items-center gap-1.5 shrink-0 transition-opacity duration-150 ${
+                                        !isCompletedView
+                                          ? hasOpenPopover
+                                            ? 'opacity-0 pointer-events-none'
+                                            : 'group-hover:opacity-0'
+                                          : ''
+                                      }`}
+                                    >
+                                      {focusedTask?.id === task.id && timerStatus !== 'idle' && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            startFocusForTask({ id: task.id, text: task.text });
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                                          title="正在专注，点击返回沉浸专注视图"
                                         >
-                                          <ListChecks className="w-3 h-3 text-gray-400" />
+                                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                          专注中
+                                        </button>
+                                      )}
+
+                                      {!isCompletedView &&
+                                        task.reminder_time &&
+                                        task.reminder_type &&
+                                        task.reminder_type !== 'none' && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setActiveReminderTaskId(task.id);
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded-md bg-blue-50/90 dark:bg-blue-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-blue-600 dark:text-blue-400 tabular-nums cursor-pointer"
+                                            title="点击修改提醒时间"
+                                          >
+                                            <Monitor className="w-3 h-3 shrink-0" />
+                                            <span className="hidden sm:inline whitespace-nowrap">
+                                              {new Date(task.reminder_time).toLocaleDateString([], {
+                                                month: '2-digit',
+                                                day: '2-digit',
+                                              })}{' '}
+                                              {new Date(task.reminder_time).toLocaleTimeString([], {
+                                                hour: '2-digit',
+                                                minute: '2-digit',
+                                                hour12: false,
+                                              })}
+                                            </span>
+                                          </button>
+                                        )}
+
+                                      {subtasks.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setExpandedTaskId((cur) =>
+                                              cur === task.id ? null : task.id
+                                            );
+                                          }}
+                                          className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] tabular-nums transition-colors cursor-pointer ${
+                                            isExpanded
+                                              ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                                              : 'bg-[var(--surface-subtle)] text-gray-500 hover:text-gray-900'
+                                          }`}
+                                          title="展开 / 收起子任务"
+                                        >
+                                          <ListChecks className="w-3 h-3" />
                                           {completedSubs}/{subtasks.length}
-                                        </span>
+                                        </button>
                                       )}
 
                                       {isCompletedView && task.is_pinned && (
@@ -1485,68 +1508,357 @@ export default function Home() {
                                           {completedClock}
                                         </span>
                                       )}
+                                    </div>
 
-                                      {!isCompletedView && (
-                                        <div
-                                          className={`flex items-center gap-1.5 transition-opacity ${
-                                            task.reminder_time &&
-                                            task.reminder_type &&
-                                            task.reminder_type !== 'none'
-                                              ? 'opacity-100'
-                                              : 'opacity-0 group-hover:opacity-100'
-                                          }`}
-                                        >
-                                          {task.reminder_time &&
-                                            task.reminder_type &&
-                                            task.reminder_type !== 'none' && (
-                                              <div className="flex items-center gap-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-blue-500">
-                                                {task.reminder_type === 'robot' ? (
-                                                  <span title="机器人消息推送">
-                                                    <BotIcon className="w-3 h-3" />
-                                                  </span>
-                                                ) : (
-                                                  <span title="应用内与桌面提醒">
-                                                    <Monitor className="w-3 h-3" />
-                                                  </span>
-                                                )}
-                                                <span className="text-[10.5px] font-medium whitespace-nowrap hidden sm:inline tabular-nums">
-                                                  {new Date(task.reminder_time).toLocaleDateString(
-                                                    [],
-                                                    { month: '2-digit', day: '2-digit' }
-                                                  )}{' '}
-                                                  {new Date(task.reminder_time).toLocaleTimeString(
-                                                    [],
-                                                    {
-                                                      hour: '2-digit',
-                                                      minute: '2-digit',
-                                                      hour12: false,
-                                                    }
-                                                  )}
-                                                </span>
-                                              </div>
-                                            )}
+                                    {/* 悬浮态一体化毛玻璃操作胶囊：绝对贴右浮现，不占位、不挤压、不晃动 */}
+                                    {!isCompletedView && editingTaskId !== task.id && (
+                                      <div
+                                        onClick={(e) => e.stopPropagation()}
+                                        className={`absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/95 backdrop-blur-md px-1 py-0.5 shadow-[0_2px_10px_rgba(15,23,42,0.06)] transition-all duration-150 ${
+                                          hasOpenPopover
+                                            ? 'opacity-100 pointer-events-auto'
+                                            : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
+                                        }`}
+                                      >
+                                        {!task.completed && (
                                           <button
                                             type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setActiveReminderTaskId(task.id);
-                                            }}
-                                            className={`p-1 rounded-lg hover:bg-[var(--surface-subtle)] transition-colors ${
-                                              task.reminder_type && task.reminder_type !== 'none'
-                                                ? 'text-blue-500'
-                                                : 'text-gray-400 hover:text-gray-800'
-                                            }`}
-                                            title={
-                                              task.reminder_time
-                                                ? `提醒时间: ${new Date(task.reminder_time).toLocaleString('zh-CN', { hour12: false })}`
-                                                : '设置提醒'
+                                            onClick={() =>
+                                              startFocusForTask({ id: task.id, text: task.text })
                                             }
+                                            className={`flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                              focusedTask?.id === task.id && timerStatus !== 'idle'
+                                                ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400'
+                                                : 'text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
+                                            }`}
+                                            title="开始沉浸专注"
+                                            aria-label="沉浸专注"
                                           >
-                                            <Bell className="w-3.5 h-3.5" />
+                                            <Timer className="w-3.5 h-3.5" />
                                           </button>
+                                        )}
+
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedTaskId((cur) =>
+                                              cur === task.id ? null : task.id
+                                            )
+                                          }
+                                          className={`flex h-6.5 items-center justify-center gap-1 rounded-lg px-1.5 transition-colors cursor-pointer ${
+                                            isExpanded
+                                              ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                                              : 'text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
+                                          }`}
+                                          title={
+                                            subtasks.length > 0
+                                              ? `子任务 (${completedSubs}/${subtasks.length})`
+                                              : '拆分子任务'
+                                          }
+                                          aria-label="子任务"
+                                        >
+                                          <ListChecks className="w-3.5 h-3.5" />
+                                          {subtasks.length > 0 && (
+                                            <span className="text-[10.5px] font-medium tabular-nums">
+                                              {completedSubs}/{subtasks.length}
+                                            </span>
+                                          )}
+                                        </button>
+
+                                        {/* 行内改日期轻气泡 */}
+                                        <div className="relative">
+                                          <button
+                                            type="button"
+                                            onClick={() => openInlineDatePopover(task.id)}
+                                            className={`flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                              inlinePopover?.kind === 'date' &&
+                                              inlinePopover.taskId === task.id
+                                                ? 'bg-[var(--surface-subtle)] text-gray-900'
+                                                : 'text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
+                                            }`}
+                                            title="更改日期"
+                                            aria-label="更改日期"
+                                          >
+                                            <CalendarDays className="w-3.5 h-3.5" />
+                                          </button>
+
+                                          {inlinePopover?.kind === 'date' &&
+                                            inlinePopover.taskId === task.id && (
+                                              <div
+                                                onClick={(e) => e.stopPropagation()}
+                                                className="apple-popover animate-apple-pop absolute right-0 top-full mt-2 z-40 w-56 p-3 space-y-2.5"
+                                              >
+                                                <div className="text-[11px] font-medium text-gray-400">
+                                                  移至日期
+                                                </div>
+                                                <div className="grid grid-cols-2 gap-1.5">
+                                                  {quickDateOptions.map((option) => (
+                                                    <button
+                                                      key={option.label}
+                                                      type="button"
+                                                      onClick={() =>
+                                                        void handleSaveTaskDate(
+                                                          task.id,
+                                                          option.value
+                                                        )
+                                                      }
+                                                      className={`px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg transition-colors cursor-pointer ${
+                                                        taskDateInput === option.value &&
+                                                        !task.is_pinned
+                                                          ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                                                          : 'bg-[var(--surface-subtle)] text-gray-700 hover:text-gray-900'
+                                                      }`}
+                                                    >
+                                                      {option.label}
+                                                    </button>
+                                                  ))}
+                                                </div>
+                                                <input
+                                                  type="date"
+                                                  value={taskDateInput}
+                                                  onChange={(e) => {
+                                                    if (e.target.value) {
+                                                      void handleSaveTaskDate(
+                                                        task.id,
+                                                        e.target.value
+                                                      );
+                                                    }
+                                                  }}
+                                                  className="apple-input h-8 py-0 text-[12px]"
+                                                  aria-label="自定义日期"
+                                                />
+                                              </div>
+                                            )}
                                         </div>
-                                      )}
-                                    </div>
+
+                                        {/* 行内贴标签轻气泡 */}
+                                        <div className="relative">
+                                          <button
+                                            type="button"
+                                            onClick={() => openInlineTagPopover(task)}
+                                            className={`flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                              inlinePopover?.kind === 'tag' &&
+                                              inlinePopover.taskId === task.id
+                                                ? 'bg-[var(--surface-subtle)] text-gray-900'
+                                                : 'text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
+                                            }`}
+                                            title="设置标签"
+                                            aria-label="设置标签"
+                                          >
+                                            <Tag className="w-3.5 h-3.5" />
+                                          </button>
+
+                                          {inlinePopover?.kind === 'tag' &&
+                                            inlinePopover.taskId === task.id && (
+                                              <div
+                                                onClick={(e) => e.stopPropagation()}
+                                                className="apple-popover animate-apple-pop absolute right-0 top-full mt-2 z-40 w-60 p-3 space-y-2.5"
+                                              >
+                                                <div className="flex items-center justify-between">
+                                                  <span className="text-[11px] font-medium text-gray-400">
+                                                    标签
+                                                  </span>
+                                                  {task.tag_text && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        void handleSaveTag(task.id, '', '')
+                                                      }
+                                                      className="text-[11px] text-gray-400 hover:text-red-500 cursor-pointer"
+                                                    >
+                                                      清除标签
+                                                    </button>
+                                                  )}
+                                                </div>
+
+                                                {availableTags.length > 0 && (
+                                                  <div className="flex flex-wrap gap-1">
+                                                    {availableTags.slice(0, 8).map((t) => (
+                                                      <button
+                                                        key={t.text}
+                                                        type="button"
+                                                        onClick={() =>
+                                                          void handleSaveTag(
+                                                            task.id,
+                                                            task.tag_text === t.text ? '' : t.text,
+                                                            t.color
+                                                          )
+                                                        }
+                                                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer ${
+                                                          task.tag_text === t.text
+                                                            ? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900'
+                                                            : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-700 hover:text-gray-900'
+                                                        }`}
+                                                      >
+                                                        <span
+                                                          className="h-1.5 w-1.5 rounded-full"
+                                                          style={{ backgroundColor: t.color }}
+                                                        />
+                                                        {t.text}
+                                                      </button>
+                                                    ))}
+                                                  </div>
+                                                )}
+
+                                                <div className="flex items-center gap-1.5">
+                                                  <input
+                                                    type="text"
+                                                    value={tagDraftText}
+                                                    onChange={(e) =>
+                                                      setTagDraftText(e.target.value)
+                                                    }
+                                                    onKeyDown={(e) => {
+                                                      if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        void handleSaveTag(
+                                                          task.id,
+                                                          tagDraftText,
+                                                          tagDraftColor
+                                                        );
+                                                      }
+                                                    }}
+                                                    placeholder="新建标签回车保存..."
+                                                    className="apple-input h-7.5 flex-1 text-[12px]"
+                                                  />
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      void handleSaveTag(
+                                                        task.id,
+                                                        tagDraftText,
+                                                        tagDraftColor
+                                                      )
+                                                    }
+                                                    className="apple-btn-primary h-7.5 px-2.5 text-[11.5px] shrink-0"
+                                                  >
+                                                    确定
+                                                  </button>
+                                                </div>
+
+                                                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                                  {TAG_COLORS.map((color) => (
+                                                    <button
+                                                      key={color}
+                                                      type="button"
+                                                      onClick={() => setTagDraftColor(color)}
+                                                      className={`w-4.5 h-4.5 rounded-full transition-all cursor-pointer ${
+                                                        tagDraftColor === color
+                                                          ? 'ring-2 ring-offset-1 ring-gray-900 scale-110'
+                                                          : 'hover:scale-110'
+                                                      }`}
+                                                      style={{ backgroundColor: color }}
+                                                    />
+                                                  ))}
+                                                </div>
+                                              </div>
+                                            )}
+                                        </div>
+
+                                        {/* 行内更多轻菜单（提醒 / 置顶 / 编辑 / 删除） */}
+                                        <div className="relative">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setInlinePopover((cur) =>
+                                                cur?.kind === 'more' && cur.taskId === task.id
+                                                  ? null
+                                                  : { kind: 'more', taskId: task.id }
+                                              )
+                                            }
+                                            className={`flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                              inlinePopover?.kind === 'more' &&
+                                              inlinePopover.taskId === task.id
+                                                ? 'bg-[var(--surface-subtle)] text-gray-900'
+                                                : 'text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
+                                            }`}
+                                            title="更多操作"
+                                            aria-label="更多操作"
+                                          >
+                                            <MoreHorizontal className="w-3.5 h-3.5" />
+                                          </button>
+
+                                          {inlinePopover?.kind === 'more' &&
+                                            inlinePopover.taskId === task.id && (
+                                              <div
+                                                onClick={(e) => e.stopPropagation()}
+                                                className="apple-popover animate-apple-pop absolute right-0 top-full mt-2 z-40 w-40 p-1.5"
+                                              >
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setInlinePopover(null);
+                                                    setActiveReminderTaskId(task.id);
+                                                  }}
+                                                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                                                >
+                                                  <Bell
+                                                    className={`w-3.5 h-3.5 ${
+                                                      task.reminder_type &&
+                                                      task.reminder_type !== 'none'
+                                                        ? 'text-blue-500'
+                                                        : 'text-gray-400'
+                                                    }`}
+                                                  />
+                                                  <span className="text-gray-700">
+                                                    {task.reminder_type &&
+                                                    task.reminder_type !== 'none'
+                                                      ? '修改提醒'
+                                                      : '设置提醒'}
+                                                  </span>
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    void togglePin(task.id);
+                                                    setInlinePopover(null);
+                                                  }}
+                                                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                                                >
+                                                  <Pin
+                                                    className={`w-3.5 h-3.5 ${
+                                                      task.is_pinned
+                                                        ? 'text-orange-500'
+                                                        : 'text-gray-400'
+                                                    }`}
+                                                  />
+                                                  <span
+                                                    className={
+                                                      task.is_pinned
+                                                        ? 'text-orange-600 font-medium'
+                                                        : 'text-gray-700'
+                                                    }
+                                                  >
+                                                    {task.is_pinned ? '取消置顶' : '置顶待办'}
+                                                  </span>
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    startEditing(task.id, task.text);
+                                                    setInlinePopover(null);
+                                                  }}
+                                                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                                                >
+                                                  <Edit2 className="w-3.5 h-3.5 text-gray-400" />
+                                                  修改文字
+                                                </button>
+                                                <div className="h-px bg-[var(--border-hairline)] my-1 mx-1" />
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    void handleDeleteTask(task.id);
+                                                    setInlinePopover(null);
+                                                  }}
+                                                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                  删除待办
+                                                </button>
+                                              </div>
+                                            )}
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
 
                                   {/* 融合在同一浮起卡片内的子任务区 */}
@@ -1600,8 +1912,6 @@ export default function Home() {
 
         {!rightPanelCollapsed && (
           <RightSidebar
-            searchQuery={globalSearchQuery}
-            onSearch={setGlobalSearchQuery}
             selectedDate={filterDate}
             onSelectDate={setFilterDate}
             highlightedDates={calendarHighlightedDates}
@@ -1610,7 +1920,7 @@ export default function Home() {
         )}
       </div>
 
-      {/* 毛玻璃防溢出右键菜单 */}
+      {/* 右键快捷菜单（保留老习惯，改标签/日期直接唤起对应行内轻气泡） */}
       {contextMenu && contextTask && (
         <div
           className="apple-popover animate-apple-pop fixed p-1.5 w-44 z-50"
@@ -1636,34 +1946,18 @@ export default function Home() {
 
           <button
             onClick={() => {
-              setActiveTagTask({
-                taskId: contextTask.id,
-                text: contextTask.tag_text || '',
-                color: contextTask.tag_color || '#3b82f6',
-              });
+              openInlineTagPopover(contextTask);
               setContextMenu(null);
             }}
             className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors"
           >
-            <svg
-              className="w-3.5 h-3.5 text-gray-400"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth="2"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"
-              />
-            </svg>
+            <Tag className="w-3.5 h-3.5 text-gray-400" />
             更改标签
           </button>
 
           <button
             onClick={() => {
-              openDateModal(contextTask.id);
+              openInlineDatePopover(contextTask.id);
               setContextMenu(null);
             }}
             className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors"
@@ -1718,193 +2012,6 @@ export default function Home() {
           initialData={activeReminderTask}
           onSave={(data) => void handleSaveReminder(activeReminderTask.id, data)}
         />
-      )}
-
-      {/* Tag Edit Sheet */}
-      {activeTagTask && (
-        <div
-          className="fixed inset-0 bg-black/28 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-apple-backdrop"
-          onClick={() => setActiveTagTask(null)}
-        >
-          <div
-            className="apple-sheet animate-apple-sheet w-full max-w-sm p-5 flex flex-col gap-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex justify-between items-center">
-              <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-                设置标签
-              </h2>
-              <button
-                onClick={() => setActiveTagTask(null)}
-                className="p-1 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-4">
-              <div>
-                <label className="block text-[12px] font-medium text-gray-500 mb-1.5">
-                  标签文字（留空则清除）
-                </label>
-                <input
-                  type="text"
-                  value={activeTagTask.text}
-                  onChange={(e) => setActiveTagTask({ ...activeTagTask, text: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      void handleSaveTag(
-                        activeTagTask.taskId,
-                        activeTagTask.text,
-                        activeTagTask.color
-                      );
-                    }
-                  }}
-                  className="apple-input"
-                  placeholder="例如：提测、开发、紧急..."
-                />
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-gray-500 mb-2">
-                  标签色点
-                </label>
-                <div className="flex flex-wrap gap-2.5">
-                  {[
-                    '#ef4444',
-                    '#f97316',
-                    '#f59e0b',
-                    '#84cc16',
-                    '#10b981',
-                    '#06b6d4',
-                    '#3b82f6',
-                    '#8b5cf6',
-                    '#d946ef',
-                    '#f43f5e',
-                    '#64748b',
-                  ].map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      onClick={() => setActiveTagTask({ ...activeTagTask, color })}
-                      className={`w-6 h-6 rounded-full transition-all ${
-                        activeTagTask.color === color
-                          ? 'ring-2 ring-offset-2 ring-gray-900 scale-110'
-                          : 'hover:scale-110'
-                      }`}
-                      style={{ backgroundColor: color }}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                onClick={() => setActiveTagTask(null)}
-                className="apple-btn-secondary px-3.5 py-1.5 text-[12.5px]"
-              >
-                取消
-              </button>
-              <button
-                onClick={() =>
-                  void handleSaveTag(
-                    activeTagTask.taskId,
-                    activeTagTask.text,
-                    activeTagTask.color
-                  )
-                }
-                className="apple-btn-primary px-4 py-1.5 text-[12.5px]"
-              >
-                保存
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Task Date Change Sheet */}
-      {activeDateTask && (
-        <div
-          className="fixed inset-0 bg-black/28 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-apple-backdrop"
-          onClick={() => setActiveDateTask(null)}
-        >
-          <div
-            className="apple-sheet animate-apple-sheet w-full max-w-sm p-5 flex flex-col gap-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex justify-between items-center">
-              <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-                更改日期
-              </h2>
-              <button
-                onClick={() => setActiveDateTask(null)}
-                className="p-1 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-4">
-              <div className="text-[13px] text-gray-500 truncate" title={activeDateTask.taskText}>
-                {activeDateTask.taskText}
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-gray-500 mb-1.5">
-                  选择新的日期
-                </label>
-                <input
-                  type="date"
-                  value={activeDateTask.dateValue}
-                  onChange={(e) =>
-                    setActiveDateTask({ ...activeDateTask, dateValue: e.target.value })
-                  }
-                  className="apple-input"
-                  aria-label="待办日期"
-                />
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {quickDateOptions.map((option) => (
-                  <button
-                    key={option.label}
-                    type="button"
-                    onClick={() =>
-                      setActiveDateTask({ ...activeDateTask, dateValue: option.value })
-                    }
-                    className={`px-3 py-1 text-[12px] font-medium rounded-lg transition-all ${
-                      activeDateTask.dateValue === option.value
-                        ? 'bg-gray-900 text-white'
-                        : 'bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-              {activeDateTask.isPinned && (
-                <div className="text-[11.5px] text-orange-500 leading-relaxed">
-                  该待办已在置顶待办中，更改日期后会自动取消置顶，并归入所选日期分组。
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                onClick={() => setActiveDateTask(null)}
-                className="apple-btn-secondary px-3.5 py-1.5 text-[12.5px]"
-              >
-                取消
-              </button>
-              <button
-                onClick={() =>
-                  void handleSaveTaskDate(activeDateTask.taskId, activeDateTask.dateValue)
-                }
-                className="apple-btn-primary px-4 py-1.5 text-[12.5px]"
-              >
-                保存
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

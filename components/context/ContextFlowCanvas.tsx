@@ -356,16 +356,16 @@ export default function ContextFlowCanvas({
                   </span>
                   <div className="min-w-0">
                     <div className="text-[14.5px] font-semibold tracking-[-0.02em] text-gray-900">
-                      NewMind 上下文网关
+                      NewMind 本地记忆中心
                     </div>
                     <div className="text-[11px] text-gray-400">
-                      SQLite FTS5 全文直连 · 可选语义混合检索
+                      本地资料安全汇集，随时供外部 AI 检索
                     </div>
                   </div>
                 </div>
 
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-mono font-medium shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium shrink-0 ${
                     lake.hasLiveTraffic
                       ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
                       : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-500'
@@ -376,7 +376,7 @@ export default function ContextFlowCanvas({
                       lake.hasLiveTraffic ? 'bg-emerald-500 animate-pulse' : 'bg-emerald-500/70'
                     }`}
                   />
-                  {lake.hasLiveTraffic ? 'LIVE' : 'READY'}
+                  {lake.hasLiveTraffic ? '连接中' : '已就绪'}
                 </span>
               </div>
 
@@ -387,14 +387,14 @@ export default function ContextFlowCanvas({
                     {lake.totalIndexedItems}
                   </div>
                   <div className="mt-1.5 text-[10.5px] text-gray-400">
-                    实时可搜条目
+                    可检索内容
                   </div>
                 </div>
                 <div className="px-3 text-center">
                   <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
                     {lake.projectsCount}
                   </div>
-                  <div className="mt-1.5 text-[10.5px] text-gray-400">识别项目</div>
+                  <div className="mt-1.5 text-[10.5px] text-gray-400">相关项目</div>
                 </div>
                 <button
                   type="button"
@@ -404,15 +404,15 @@ export default function ContextFlowCanvas({
                   <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
                     {lake.todayMcpCalls}
                   </div>
-                  <div className="mt-1.5 text-[10.5px] text-gray-400">今日 MCP 调用</div>
+                  <div className="mt-1.5 text-[10.5px] text-gray-400">今日访问</div>
                 </button>
               </div>
 
               <div className="mt-3 flex items-center justify-between text-[11px] text-gray-400">
                 <span>
-                  {agentCount > 0 ? `${agentCount} 个活跃外部 AI` : '本机上下文池已就绪'}
+                  {agentCount > 0 ? `${agentCount} 个外部 AI 已连接` : '等待外部 AI 接入'}
                 </span>
-                <span>点击上方卡片浏览各数据源</span>
+                <span>点击上方卡片可查看对应内容</span>
               </div>
 
               {/* 底部动态分发锚点（与当前在用 Agent 数量严格一致） */}
@@ -543,7 +543,7 @@ export default function ContextFlowCanvas({
                   <ArrowUpRight className="h-3.5 w-3.5 text-gray-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
                 </div>
                 <div className="text-[11px] text-gray-400">
-                  接入并产生调用后，外部 AI 客户端将在此实时浮现
+                  接入后，常用 AI 助手会出现在这里并自动读取你的上下文
                 </div>
               </div>
             </button>
@@ -598,31 +598,24 @@ export default function ContextFlowCanvas({
                       }`}
                     />
 
-                    {/* Row 1: Agent 名称 + 延迟 + 实时状态点 */}
+                    {/* Row 1: Agent 名称 + 实时状态点 */}
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-[13px] font-semibold text-gray-900 truncate">
                         <Terminal className="h-3.5 w-3.5 text-gray-400 shrink-0" />
                         <span className="truncate">{ag.name}</span>
                       </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {typeof ag.lastDurationMs === 'number' && (
-                          <span className="font-mono text-[10.5px] text-gray-400 tabular-nums">
-                            {ag.lastDurationMs}ms
-                          </span>
-                        )}
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            isLive
-                              ? 'bg-emerald-500 animate-pulse'
-                              : isToday
-                              ? 'bg-emerald-500/75'
-                              : 'bg-gray-400'
-                          }`}
-                        />
-                      </div>
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                          isLive
+                            ? 'bg-emerald-500 animate-pulse'
+                            : isToday
+                            ? 'bg-emerald-500/75'
+                            : 'bg-gray-400'
+                        }`}
+                      />
                     </div>
 
-                    {/* Row 2: 调用频次与知识获取量 */}
+                    {/* Row 2: 访问频次 */}
                     <div className="mt-2 flex items-baseline justify-between gap-2">
                       <span
                         className={`text-[11.5px] font-medium truncate ${
@@ -634,19 +627,19 @@ export default function ContextFlowCanvas({
                         }`}
                       >
                         {isLive
-                          ? `实时调用中 · 今日 ${ag.todayCalls} 次`
+                          ? `正在访问 · 今日 ${ag.todayCalls} 次`
                           : isToday
-                          ? `今日 ${ag.todayCalls} 次调用`
+                          ? `今日访问 ${ag.todayCalls} 次`
                           : `近期 ${ag.totalRecentCalls} 次 · ${formatRelativeShort(ag.lastCalledAt)}`}
                       </span>
                       {ag.todayKnowledgeHits > 0 && (
-                        <span className="font-mono text-[10.5px] text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
-                          +{ag.todayKnowledgeHits} 知识
+                        <span className="text-[10.5px] text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                          命中 {ag.todayKnowledgeHits} 条
                         </span>
                       )}
                     </div>
 
-                    {/* Row 3: 命中的知识来源 + 工具 */}
+                    {/* Row 3: 命中的内容来源 */}
                     <div className="mt-2 min-h-[20px] flex items-center gap-1 overflow-hidden">
                       {fetchedLayers.length > 0 ? (
                         fetchedLayers.map(([layer]) => (
@@ -659,12 +652,7 @@ export default function ContextFlowCanvas({
                         ))
                       ) : (
                         <span className="inline-flex items-center rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-gray-500 shrink-0">
-                          {ag.lastActionLabel || '工具调用'}
-                        </span>
-                      )}
-                      {ag.lastTool && (
-                        <span className="font-mono text-[10px] text-gray-400 truncate ml-auto">
-                          {ag.lastTool}
+                          {ag.lastActionLabel || '已连接'}
                         </span>
                       )}
                     </div>

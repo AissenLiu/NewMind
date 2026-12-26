@@ -1,13 +1,12 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import Sidebar from '@/components/Sidebar';
-import ClipboardWatcher from '@/components/ClipboardWatcher';
 import ReminderCenter from '@/components/ReminderCenter';
-import AppIconSync from '@/components/AppIconSync';
 import ScrollbarAutoHide from '@/components/ScrollbarAutoHide';
 import CommandPalette from '@/components/CommandPalette';
 import ContextConnectModal from '@/components/context/ContextConnectModal';
 import ContextAccessModal from '@/components/context/ContextAccessModal';
+import SettingsModal from '@/components/settings/SettingsModal';
 import AppUpdater from '@/components/AppUpdater';
 import { PomodoroProvider } from '@/components/PomodoroProvider';
 
@@ -27,8 +26,8 @@ const themeInitScript = `
 `;
 
 export const metadata: Metadata = {
-  title: 'NewMind — 本地 AI 第二大脑与个人工作台',
-  description: '你的本地 AI 第二大脑与个人工作台：集今日待办、笔记、本地 AI 知识库、AI 会话整理与中枢记忆于一体。',
+  title: 'NewMind — 专注的本地个人工作台与 AI 记忆中心',
+  description: '专注、沉浸、简洁的本地个人效率工作台：今日待办、笔记、本地知识库与 AI 连接。',
   icons: {
     icon: '/icons/app-icon-graphite.svg',
   },
@@ -46,13 +45,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         suppressHydrationWarning
       >
         <PomodoroProvider>
-          <AppIconSync />
           <ScrollbarAutoHide />
-          <ClipboardWatcher />
           <ReminderCenter />
           <CommandPalette />
           <ContextConnectModal />
           <ContextAccessModal />
+          <SettingsModal />
           <AppUpdater />
           <Sidebar />
           <main className="flex-1 flex min-w-0 min-h-0 p-2 pl-0 overflow-hidden">

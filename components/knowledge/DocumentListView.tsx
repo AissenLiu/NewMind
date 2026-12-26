@@ -80,7 +80,7 @@ export function getDocSourceMeta(doc: EnrichedKnowledge): {
   label: string;
   kind: 'mcp' | 'url' | 'manual' | 'upload';
 } {
-  if (doc.source_origin === 'mcp') return { label: 'MCP 写入', kind: 'mcp' };
+  if (doc.source_origin === 'mcp') return { label: 'AI 写入', kind: 'mcp' };
   if (doc.type === 'url') return { label: '网页导入', kind: 'url' };
   if (doc.type === 'manual') return { label: '在线录入', kind: 'manual' };
   return { label: '本地上传', kind: 'upload' };
@@ -245,7 +245,7 @@ export default function DocumentListView({
                       {doc.source_origin === 'mcp' && (
                         <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">
                           <Bot className="h-2.5 w-2.5" />
-                          MCP
+                          AI 写入
                         </span>
                       )}
                     </div>

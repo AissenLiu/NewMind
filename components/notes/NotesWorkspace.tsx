@@ -25,7 +25,7 @@ import { useResizablePane } from '@/hooks/useResizablePane';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import NotionTipTapEditor from '@/components/notes/NotionTipTapEditor';
 import NoteExplorerPane from '@/components/notes/NoteExplorerPane';
-import NoteQuickSwitcher from '@/components/notes/NoteQuickSwitcher';
+import { OPEN_NOTE_EVENT, openCommandPalette } from '@/components/CommandPalette';
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -45,7 +45,6 @@ export default function NotesWorkspace() {
   const [draftContent, setDraftContent] = useState('');
 
   const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isTypingFocus, setIsTypingFocus] = useState(false);
@@ -692,10 +691,7 @@ export default function NotesWorkspace() {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
-      if (key === 'o') {
-        e.preventDefault();
-        setQuickSwitcherOpen(true);
-      } else if (key === 's') {
+      if (key === 's') {
         e.preventDefault();
         void saveCurrentNote({ force: true });
       } else if (key === '\\') {
@@ -706,6 +702,18 @@ export default function NotesWorkspace() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [saveCurrentNote, toggleLeft]);
+
+  // Listen for direct note selection from global ⌘K Command Palette
+  useEffect(() => {
+    const onOpenNote = (e: Event) => {
+      const noteId = (e as CustomEvent<{ noteId?: string }>).detail?.noteId;
+      if (noteId) {
+        void openNote(noteId);
+      }
+    };
+    window.addEventListener(OPEN_NOTE_EVENT, onOpenNote);
+    return () => window.removeEventListener(OPEN_NOTE_EVENT, onOpenNote);
+  }, [openNote]);
 
   const wordCount = useMemo(() => countNoteWords(draftContent), [draftContent]);
   const readMinutes = Math.max(1, Math.ceil(wordCount / 300));
@@ -734,7 +742,7 @@ export default function NotesWorkspace() {
             onDeleteFolder={(folder) => setFolderToDelete(folder)}
             onMoveNoteToFolder={handleMoveNoteToFolder}
             onMoveFolderToParent={handleMoveFolderToParent}
-            onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
+            onOpenQuickSwitcher={openCommandPalette}
             onImportFiles={handleImportFiles}
             onExportVault={handleExportVault}
             isImporting={isImporting}
@@ -931,9 +939,9 @@ export default function NotesWorkspace() {
                 在空白页直接写作，键入 <code className="rounded bg-[var(--surface-subtle)] px-1">/</code>{' '}
                 插入标题、待办、图片或表格。按{' '}
                 <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px]">
-                  ⌘O
+                  ⌘K
                 </kbd>{' '}
-                随时快速搜索。
+                随时全局搜索。
               </p>
             </div>
             <button
@@ -1067,16 +1075,6 @@ export default function NotesWorkspace() {
           </div>
         )}
       </div>
-
-      {/* 快速搜索 Modal (Cmd/Ctrl+O) */}
-      <NoteQuickSwitcher
-        open={quickSwitcherOpen}
-        notes={notes}
-        folders={folders}
-        onClose={() => setQuickSwitcherOpen(false)}
-        onSelectNote={(id) => void openNote(id)}
-        onCreateNote={(title) => void handleCreateNote(activeDetail?.folder_id ?? null, title)}
-      />
 
       {/* 删除笔记确认 */}
       <ConfirmDialog

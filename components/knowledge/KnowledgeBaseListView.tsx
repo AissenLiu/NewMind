@@ -66,8 +66,7 @@ function formatMcpLabel(access: EnrichedKnowledgeBase['mcp_access']): {
   isPrivate: boolean;
 } {
   if (access === 'private') return { label: '仅自己可见', isPrivate: true };
-  if (access === 'readwrite') return { label: 'MCP 可读写', isPrivate: false };
-  return { label: 'MCP 只读', isPrivate: false };
+  return { label: '允许 AI 检索', isPrivate: false };
 }
 
 export default function KnowledgeBaseListView({
@@ -501,7 +500,7 @@ export default function KnowledgeBaseListView({
             </div>
             <h2 className="text-[15px] font-semibold text-gray-900">还没有知识库</h2>
             <p className="mt-1 max-w-md text-[12.5px] leading-6 text-gray-500">
-              创建你的第一个知识库，拖入 PDF、Word、Markdown 或网页链接，即可开启本地混合检索、自动 Wiki 百科与外部 MCP 访问。
+              创建你的第一个知识库，拖入 PDF、Word、Markdown 或网页链接，即可开启本地智能搜索、自动 Wiki 百科与外部 AI 检索。
             </p>
             {engineStatus?.healthy && (
               <button

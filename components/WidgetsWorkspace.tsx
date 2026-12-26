@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
@@ -180,29 +181,35 @@ export default function WidgetsWorkspace() {
       description="苹果桌面质感效率小组件，支持一键钉选到首页右侧栏并自由调整顺序。"
       fill
       actions={
-        <div className="apple-segment">
-          <button
-            type="button"
-            onClick={() => setActiveTab('gallery')}
-            className={`rounded-[8px] px-3 py-1 text-[12px] font-medium transition-all ${
-              activeTab === 'gallery'
-                ? 'apple-segment-active'
-                : 'text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            小组件画廊
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('countdowns')}
-            className={`rounded-[8px] px-3 py-1 text-[12px] font-medium transition-all ${
-              activeTab === 'countdowns'
-                ? 'apple-segment-active'
-                : 'text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            倒计时管理
-          </button>
+        <div className="flex items-center gap-2.5">
+          <Link href="/" className="apple-btn-secondary h-8 px-3 text-[12px]">
+            <ArrowLeft className="h-3.5 w-3.5" />
+            返回今日待办
+          </Link>
+          <div className="apple-segment">
+            <button
+              type="button"
+              onClick={() => setActiveTab('gallery')}
+              className={`rounded-[8px] px-3 py-1 text-[12px] font-medium transition-all ${
+                activeTab === 'gallery'
+                  ? 'apple-segment-active'
+                  : 'text-gray-500 hover:text-gray-900'
+              }`}
+            >
+              小组件画廊
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('countdowns')}
+              className={`rounded-[8px] px-3 py-1 text-[12px] font-medium transition-all ${
+                activeTab === 'countdowns'
+                  ? 'apple-segment-active'
+                  : 'text-gray-500 hover:text-gray-900'
+              }`}
+            >
+              倒计时管理
+            </button>
+          </div>
         </div>
       }
     >

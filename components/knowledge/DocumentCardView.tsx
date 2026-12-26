@@ -301,7 +301,7 @@ export default function DocumentCardView({
                   {doc.source_origin === 'mcp' && (
                     <span className="inline-flex items-center gap-0.5 rounded bg-violet-50 px-1 py-0.2 text-[10px] font-medium text-violet-700">
                       <Bot className="h-2.5 w-2.5" />
-                      MCP
+                      AI 写入
                     </span>
                   )}
                 </div>

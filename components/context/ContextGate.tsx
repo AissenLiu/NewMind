@@ -17,33 +17,33 @@ import ProLicenseGate, { type ProHighlightItem } from '@/components/notes/ProLic
 const CONTEXT_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: MessageSquare,
-    title: '14 端本机 AI 对话全文索引',
-    desc: '自动只读扫描 Claude Code、Cursor、Codex、Antigravity、WorkBuddy 等本机对话，全文直入 SQLite FTS5，0 Token 毫秒检索',
+    title: '自动收集本机多端 AI 对话',
+    desc: '只读整理 Claude Code、Cursor、Codex、Antigravity 等本机聊天记录，随时可查、绝不修改原文件',
   },
   {
     icon: Layers,
-    title: '四类本机数据统一 MCP 出口',
-    desc: '待办、双链笔记、本地知识库与本机 AI 会话各司其职，通过一个标准 MCP 接口供所有外部 AI 联合检索',
+    title: '让所有外部 AI 读懂你的本地资料',
+    desc: '将待办、笔记、知识库与历史 AI 对话安全连通，新开对话也不必重复介绍背景',
   },
   {
     icon: FileCode2,
-    title: '一句话提示词轻松接入外部 AI',
-    desc: '无需手动改配置文件，复制一段提示词发给任意支持 MCP 的客户端即可自配并验证连通性',
+    title: '一句话轻松接入外部 AI',
+    desc: '无需手动改配置文件，复制一段话发给你的 AI 助手即可自动完成连接',
   },
   {
     icon: Wand2,
-    title: '细粒度权限管控与出站脱敏',
-    desc: '支持全局熔断、全局只读、数据源白名单、项目隔离，密钥硬拦截 + 隐私标签与自定义敏感词自动打码',
+    title: '直观的访问权限与隐私保护',
+    desc: '随时一键暂停或按内容控制开放范围，密码、密钥与隐私标签内容自动拦截保护',
   },
   {
     icon: Activity,
-    title: '实时调用追踪与命中观测',
-    desc: '清晰追踪每个外部 AI 的每次检索请求、命中来源与响应耗时，数据流向完全透明可控',
+    title: '透明的访问记录',
+    desc: '清楚看到外部 AI 最近查过什么、参考了哪些笔记和资料，一切尽在掌控',
   },
   {
     icon: Sparkles,
-    title: '一次买断解锁全部 Pro 模块',
-    desc: '含 14 天免费全功能试用，买断后永久拥有双链笔记、百科图谱知识库与完整 Context 网关',
+    title: '一次买断解锁全部 Pro 能力',
+    desc: '含 14 天免费全功能试用，买断后永久拥有笔记、本地知识库与 AI 连接全套功能',
   },
 ];
 
@@ -90,12 +90,12 @@ export default function ContextGate({ children }: { children: React.ReactNode })
   if (!license?.active) {
     const desc =
       previewCount > 0
-        ? `已在你的电脑检测到 ${previewCount} 段本机 AI 对话记录。激活 NewMind Pro 即可开启上下文网关，把待办、笔记、知识库与 14 端本机对话通过本地全文检索统一开放给你的外部 AI。`
-        : '一次买断、离线激活。开启上下文网关，将待办、笔记、本地知识库与多端 AI 会话通过纯本地全文检索统一接入所有外部 AI。';
+        ? `已在你的电脑检测到 ${previewCount} 段历史 AI 对话。激活 NewMind Pro 即可开启 AI 连接，把待办、笔记、知识库与历史对话安全开放给你常用的外部 AI。`
+        : '一次买断、离线激活。开启 AI 连接，让 Claude Code、Cursor 等外部 AI 直接读懂你的待办、笔记与资料。';
 
     return (
       <ProLicenseGate
-        title="开启 NewMind 上下文网关"
+        title="开启 NewMind AI 连接"
         description={desc}
         highlights={CONTEXT_HIGHLIGHTS}
         onActivated={(next) => {

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Edit3,
   Loader2,
@@ -117,6 +119,7 @@ export default function ModelPoolSettingsCard() {
 
   const [savingScene, setSavingScene] = useState<AiScene | null>(null);
   const [discoveringOllama, setDiscoveringOllama] = useState(false);
+  const [showAdvancedModels, setShowAdvancedModels] = useState(false);
 
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const notify = (text: string, isError = false) => {
@@ -798,56 +801,45 @@ export default function ModelPoolSettingsCard() {
         )}
       </section>
 
-      {/* 2. 模型配置（4 个清晰槽位：对话 / 向量 / 重排 / 视觉） */}
+      {/* 2. 主力对话模型（默认只露核心，高级模型与引擎按需展开） */}
       <section className="apple-card p-6 space-y-4">
         <div>
           <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-            模型配置
+            主力对话模型
           </h2>
           <p className="text-[12px] text-gray-400 mt-0.5">
-            全部按需配置，保存后自动生效
+            配好这一个模型即可使用 AI 待办提取、知识库问答与自动 Wiki，保存后自动生效
           </p>
         </div>
 
-        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 px-4 py-3 text-[11.5px] text-gray-600 leading-relaxed space-y-1">
-          <div>
-            <strong className="text-gray-900">· 只配「对话模型」</strong>
-            ：NewMind 内部待办拆解、笔记辅助、知识库问答与百科图谱都能运行；外部 AI 调 MCP 检索时走免费本地 FTS5 全文搜索，不消耗你的对话模型。
-          </div>
-          <div>
-            <strong className="text-gray-900">· 再配「向量 / 重排模型」</strong>
-            ：知识库与外部 AI 调 MCP 同步升级为语义混合检索与精排，换个说法也能精准搜中。
-          </div>
-        </div>
-
-        <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-          {DISPLAY_SCENES.map(({ scene, badge }) => {
-            const meta = scenesMeta?.[scene];
-            return (
-              <SceneBindingRow
-                key={scene}
-                scene={scene}
-                label={meta?.label || scene}
-                description={meta?.description || ''}
-                badge={badge}
-                providers={providers}
-                providerMap={providerMap}
-                binding={bindings[scene]}
-                saving={savingScene === scene}
-                onSave={handleSaveBinding}
-              />
-            );
-          })}
+        <div className="rounded-xl border border-[var(--border-hairline)]">
+          <SceneBindingRow
+            key={`chat_main:${bindings.chat_main?.provider_id || ''}:${bindings.chat_main?.model_name || ''}`}
+            scene="chat_main"
+            label={scenesMeta?.chat_main?.label || '主力对话模型'}
+            description={scenesMeta?.chat_main?.description || '用于待办拆解、资料问答与总结'}
+            badge="推荐配置"
+            providers={providers}
+            providerMap={providerMap}
+            binding={bindings.chat_main}
+            saving={savingScene === 'chat_main'}
+            onSave={handleSaveBinding}
+          />
         </div>
       </section>
 
-      {/* 3. 本地语义引擎（单行极简状态条） */}
-      <section className="apple-card px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <Cpu className="h-4 w-4 text-gray-400 shrink-0" />
+      {/* 3. 高级模型能力与本地引擎（默认折叠，非极客零干扰） */}
+      <section className="apple-card overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAdvancedModels((v) => !v)}
+          className="w-full px-6 py-4 flex items-center justify-between gap-3 text-left hover:bg-[var(--surface-inspector)]/50 transition-colors cursor-pointer"
+        >
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-[13.5px] font-semibold text-gray-900">本地语义引擎</span>
+              <span className="text-[13.5px] font-semibold text-gray-900">
+                高级模型配置（向量 / 重排 / 视觉与本地引擎）
+              </span>
               {engineStatus && (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] text-gray-500">
                   <span
@@ -855,43 +847,84 @@ export default function ModelPoolSettingsCard() {
                       engineStatus.healthy ? 'bg-emerald-500' : 'bg-gray-400'
                     }`}
                   />
-                  {engineStatus.healthy ? '运行中' : '休眠中'}
+                  {engineStatus.healthy ? '引擎运行中' : '引擎休眠'}
                 </span>
               )}
             </div>
-            <div className="text-[11.5px] text-gray-400 mt-0.5">
-              负责本地文档解析与语义检索；默认按需自动启动，空闲 30 分钟自动休眠释放内存
+            <p className="text-[11.5px] text-gray-400 mt-0.5">
+              可选增强：按需配置语义向量检索、重排精排、看图识 PDF 及手动控制本地引擎
+            </p>
+          </div>
+          {showAdvancedModels ? (
+            <ChevronDown className="h-4 w-4 text-gray-400 shrink-0" />
+          ) : (
+            <ChevronRight className="h-4 w-4 text-gray-400 shrink-0" />
+          )}
+        </button>
+
+        {showAdvancedModels && (
+          <div className="px-6 pb-6 pt-2 border-t border-[var(--border-hairline)] space-y-4">
+            <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
+              {DISPLAY_SCENES.filter((s) => s.scene !== 'chat_main').map(({ scene, badge }) => {
+                const meta = scenesMeta?.[scene];
+                return (
+                  <SceneBindingRow
+                    key={`${scene}:${bindings[scene]?.provider_id || ''}:${bindings[scene]?.model_name || ''}`}
+                    scene={scene}
+                    label={meta?.label || scene}
+                    description={meta?.description || ''}
+                    badge={badge}
+                    providers={providers}
+                    providerMap={providerMap}
+                    binding={bindings[scene]}
+                    saving={savingScene === scene}
+                    onSave={handleSaveBinding}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/50 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Cpu className="h-4 w-4 text-gray-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-gray-900">本地语义引擎</div>
+                  <div className="text-[11.5px] text-gray-400 mt-0.5">
+                    默认按需自动启动，空闲 30 分钟自动休眠释放内存
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={engineBusy}
+                  onClick={() => void handleEngineAction(engineStatus?.healthy ? 'restart' : 'start')}
+                  className="apple-btn-secondary h-8 px-3 text-[12px]"
+                >
+                  {engineBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : engineStatus?.healthy ? (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  {engineStatus?.healthy ? '重启' : '启动'}
+                </button>
+                {engineStatus?.healthy && (
+                  <button
+                    type="button"
+                    disabled={engineBusy}
+                    onClick={() => void handleEngineAction('stop')}
+                    className="apple-btn-secondary h-8 px-3 text-[12px]"
+                  >
+                    <Square className="h-3 w-3" />
+                    暂停
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={engineBusy}
-            onClick={() => void handleEngineAction(engineStatus?.healthy ? 'restart' : 'start')}
-            className="apple-btn-secondary h-8 px-3 text-[12px]"
-          >
-            {engineBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : engineStatus?.healthy ? (
-              <RefreshCw className="h-3.5 w-3.5" />
-            ) : (
-              <Play className="h-3.5 w-3.5" />
-            )}
-            {engineStatus?.healthy ? '重启' : '启动'}
-          </button>
-          {engineStatus?.healthy && (
-            <button
-              type="button"
-              disabled={engineBusy}
-              onClick={() => void handleEngineAction('stop')}
-              className="apple-btn-secondary h-8 px-3 text-[12px]"
-            >
-              <Square className="h-3 w-3" />
-              暂停
-            </button>
-          )}
-        </div>
+        )}
       </section>
     </div>
   );
@@ -925,11 +958,6 @@ function SceneBindingRow({
 }) {
   const [providerId, setProviderId] = useState(binding?.provider_id || '');
   const [modelName, setModelName] = useState(binding?.model_name || '');
-
-  useEffect(() => {
-    setProviderId(binding?.provider_id || '');
-    setModelName(binding?.model_name || '');
-  }, [binding?.provider_id, binding?.model_name]);
 
   const requiredCat = getRequiredCategoryForScene(scene);
   const requiredCatName = MODEL_CAT_LABEL[requiredCat];

@@ -4,7 +4,6 @@ import { getLicenseStatus } from '@/lib/license';
 import { getNote, listNotes } from '@/lib/services/notes';
 import { getTask, listTasks } from '@/lib/services/tasks';
 import { parseSubtasks } from '@/lib/taskTypes';
-import { searchClipboard } from '@/lib/services/clipboard';
 import {
   listEnrichedKnowledgeBases,
   readDocumentWindow,
@@ -606,10 +605,7 @@ async function recallContextUncached(params: {
                   snippet: String(wp.summary || wp.content || '').slice(0, maxSnippetLen),
                   score: Math.round(finalScore * 1000) / 1000,
                   authority,
-                  open_url: buildOpenUrl(
-                    `/context/memory?view=wiki&slug=${encodeURIComponent(wp.slug)}`,
-                    origin
-                  ),
+                  open_url: buildOpenUrl('/context', origin),
                   citation: {
                     cite_key: `[WIKI-${items.length + 1}]`,
                     source_layer: 'kb',
@@ -1269,10 +1265,7 @@ export async function readContextItem(params: {
         return {
           layer: 'kb',
           kind: 'wiki',
-          open_url: buildOpenUrl(
-            `/context/memory?view=wiki&slug=${encodeURIComponent(slug)}`,
-            params.origin
-          ),
+          open_url: buildOpenUrl('/context', params.origin),
           item:
             enforcePolicy && wikiPage
               ? {
@@ -1388,7 +1381,6 @@ export async function getWorkingState(options?: {
     tag: string | null;
     subtasks: string[];
   }>;
-  recent_clipboard: Array<{ id: string; content: string; created_at: string }>;
   pinned_notes: Array<{ id: string; title: string; excerpt: string }>;
   recent_sessions: Array<{
     id: string;
@@ -1422,9 +1414,8 @@ export async function getWorkingState(options?: {
         }).text
       : redactHardSecrets(text).text;
 
-  const [tasks, clipboard, license] = await Promise.all([
+  const [tasks, license] = await Promise.all([
     allowTasks ? listTasks({ completed: false, limit: 30 }) : Promise.resolve([]),
-    allowTasks ? searchClipboard({ limit: 8 }).catch(() => []) : Promise.resolve([]),
     getLicenseStatus(),
   ]);
 
@@ -1487,11 +1478,6 @@ export async function getWorkingState(options?: {
       is_pinned: t.is_pinned,
       tag: t.tag_text ?? null,
       subtasks: t.subtasks.filter((s) => !s.completed).map((s) => redactOut(s.text)),
-    })),
-    recent_clipboard: clipboard.map((c) => ({
-      id: c.id,
-      content: redactOut(c.content.slice(0, 300)),
-      created_at: c.created_at,
     })),
     pinned_notes: pinnedNotes,
     recent_sessions: recentSessions,

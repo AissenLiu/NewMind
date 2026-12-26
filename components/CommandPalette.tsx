@@ -3,10 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  Activity,
   ArrowRight,
   Check,
-  Database,
   LayoutList,
   Library,
   Loader2,
@@ -17,13 +15,19 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Shield,
   Sparkles,
 } from 'lucide-react';
 import type { BrainLayer, RecallResultItem } from '@/lib/brain/types';
 import { openContextConnectModal } from '@/components/context/ContextConnectModal';
+import { openSettingsModal } from '@/components/settings/SettingsModal';
 import { openAppUpdater } from '@/lib/updater';
-import { openContextAccessModal } from '@/components/context/ContextAccessModal';
+
+export const OPEN_COMMAND_PALETTE_EVENT = 'newmind:open-command-palette';
+
+export function openCommandPalette() {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(OPEN_COMMAND_PALETTE_EVENT));
+}
 
 type QuickAction = {
   id: string;
@@ -39,7 +43,7 @@ const LAYER_BADGE: Record<BrainLayer, string> = {
   notes: '笔记',
   kb: '知识库',
   tasks: '待办',
-  sessions: '会话',
+  sessions: '对话',
 };
 
 function layerToRoute(item: RecallResultItem): string {
@@ -47,7 +51,7 @@ function layerToRoute(item: RecallResultItem): string {
     case 'brain':
       return '/context';
     case 'notes':
-      return '/notes';
+      return `/notes?noteId=${encodeURIComponent(item.id)}`;
     case 'kb':
       return '/knowledge';
     case 'tasks':
@@ -56,6 +60,8 @@ function layerToRoute(item: RecallResultItem): string {
       return `/context?sessions=1&sessionId=${encodeURIComponent(item.id)}`;
   }
 }
+
+export const OPEN_NOTE_EVENT = 'newmind:open-note';
 
 export default function CommandPalette() {
   const router = useRouter();
@@ -81,10 +87,21 @@ export default function CommandPalette() {
     setFeedback(null);
   }, []);
 
-  // 全局 ⌘K / Ctrl+K 呼出（保留 ⌘⇧K 给工作台/Context 切换）
+  useEffect(() => {
+    const onOpenEvent = () => {
+      setOpen(true);
+      setMode('search');
+      setSelectedIdx(0);
+    };
+    window.addEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpenEvent);
+    return () => window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpenEvent);
+  }, []);
+
+  // 全局 ⌘K / Ctrl+K（兼容 ⌘O）统一呼出
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      const k = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (k === 'k' || k === 'o')) {
         e.preventDefault();
         setOpen((prev) => {
           const next = !prev;
@@ -110,7 +127,6 @@ export default function CommandPalette() {
     }
   }, [open, mode]);
 
-  // 防抖全脑 FTS5 极速检索（fast 模式亚毫秒本地倒排 + AbortController 取消过期请求）
   useEffect(() => {
     if (!open || mode !== 'search') return;
     const trimmed = query.trim();
@@ -156,51 +172,15 @@ export default function CommandPalette() {
       {
         id: 'new_task',
         label: '快速新增今日待办',
-        hint: '直接写入今日待办列表',
+        hint: '直接写入今天的待办清单',
         icon: Plus,
         keywords: '待办 task todo 新建',
         run: () => setMode('quick_task'),
       },
       {
-        id: 'scan_sessions',
-        label: '扫描本机 AI 对话',
-        hint: '扫描 14 端本机对话并刷新 FTS5 全文索引',
-        icon: Database,
-        keywords: '扫描 对话 会话 sessions scan sync',
-        run: async () => {
-          setSubmitting(true);
-          try {
-            const res = await fetch('/api/brain/sessions', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'scan' }),
-            });
-            const j = await res.json().catch(() => null);
-            setFeedback(
-              res.ok
-                ? `扫描完成：共 ${j?.discovered ?? 0} 段对话`
-                : '请先激活 Pro 或开启 14 天试用'
-            );
-          } finally {
-            setSubmitting(false);
-          }
-        },
-      },
-      {
-        id: 'go_sessions',
-        label: '浏览本机 AI 会话',
-        hint: '查看 14 端本机 AI 聊天记录',
-        icon: Sparkles,
-        keywords: '对话 会话 sessions ai',
-        run: () => {
-          router.push('/context?sessions=1');
-          close();
-        },
-      },
-      {
         id: 'go_tasks',
         label: '前往今日待办',
-        hint: '工作台首页',
+        hint: '管理今天的任务与专注计时',
         icon: LayoutList,
         keywords: '今日 待办 tasks home',
         run: () => {
@@ -210,10 +190,10 @@ export default function CommandPalette() {
       },
       {
         id: 'go_notes',
-        label: '前往双链笔记',
-        hint: 'Obsidian 风格写作',
+        label: '前往笔记',
+        hint: '沉浸式白纸写作空间',
         icon: NotebookText,
-        keywords: '笔记 notes markdown',
+        keywords: '笔记 notes markdown 写作',
         run: () => {
           router.push('/notes');
           close();
@@ -222,9 +202,9 @@ export default function CommandPalette() {
       {
         id: 'go_kb',
         label: '前往知识库',
-        hint: '外部资料解析与查询',
+        hint: '本地资料阅读与智能问答',
         icon: Library,
-        keywords: '知识库 kb pdf 文档',
+        keywords: '知识库 kb pdf 文档 资料',
         run: () => {
           router.push('/knowledge');
           close();
@@ -232,65 +212,54 @@ export default function CommandPalette() {
       },
       {
         id: 'go_context',
-        label: '前往上下文网关',
-        hint: '四源实时全文索引与统一 MCP 出口',
-        icon: Activity,
-        keywords: '上下文 网关 context lake gateway mcp 概览',
+        label: '前往 AI 连接',
+        hint: '查看外部 AI 连接状态与权限',
+        icon: Radar,
+        keywords: 'ai 连接 上下文 context mcp',
         run: () => {
           router.push('/context');
           close();
         },
       },
       {
+        id: 'go_sessions',
+        label: '浏览本机 AI 对话',
+        hint: '回顾整理好的历史 AI 聊天记录',
+        icon: Sparkles,
+        keywords: '对话 会话 sessions ai 历史',
+        run: () => {
+          router.push('/context?sessions=1');
+          close();
+        },
+      },
+      {
         id: 'go_connect',
-        label: '接入外部 AI（MCP）',
-        hint: 'Claude Code / Cursor / Antigravity / Codex',
+        label: '接入外部 AI',
+        hint: '复制一句话连接 Claude Code / Cursor / Codex',
         icon: Plug,
-        keywords: '接入 mcp hook connect',
+        keywords: '接入 mcp connect 连接',
         run: () => {
           close();
           openContextConnectModal();
         },
       },
       {
-        id: 'go_access_policy',
-        label: 'MCP 权限管控与熔断设置',
-        hint: '全局只读 / 数据源与项目隔离 / 出站脱敏',
-        icon: Shield,
-        keywords: '权限 管控 安全 熔断 只读 脱敏 access policy mcp',
-        run: () => {
-          close();
-          openContextAccessModal();
-        },
-      },
-      {
-        id: 'go_observe',
-        label: '查看 MCP 调用记录',
-        hint: '查看外部 AI 检索追踪与后台状态',
-        icon: Radar,
-        keywords: '记录 观测 observe daemon 调用',
-        run: () => {
-          router.push('/context?observe=1');
-          close();
-        },
-      },
-      {
         id: 'go_settings',
-        label: '前往设置与模型池',
-        hint: '供应商池、14 天试用与快照备份',
+        label: '打开设置',
+        hint: 'AI 模型、授权、数据备份与软件更新',
         icon: Settings,
-        keywords: '设置 settings 模型 pool backup',
+        keywords: '设置 settings 模型 backup 授权',
         run: () => {
-          router.push('/settings');
           close();
+          openSettingsModal('models');
         },
       },
       {
         id: 'check_update',
         label: '检查软件更新',
-        hint: '检测 NewMind 桌面端新版本并自动升级',
+        hint: '检测 NewMind 桌面端新版本',
         icon: RefreshCw,
-        keywords: '更新 update upgrade 版本 version 自动更新',
+        keywords: '更新 update upgrade 版本 version',
         run: () => {
           close();
           openAppUpdater(true);
@@ -302,7 +271,7 @@ export default function CommandPalette() {
 
   const filteredActions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return actions.slice(0, 8);
+    if (!q) return actions;
     return actions.filter((a) =>
       `${a.label} ${a.hint} ${a.keywords}`.toLowerCase().includes(q)
     );
@@ -310,12 +279,22 @@ export default function CommandPalette() {
 
   const combinedCount = hits.length + filteredActions.length;
 
+  const openHit = useCallback(
+    (hit: RecallResultItem) => {
+      if (hit.layer === 'notes') {
+        window.dispatchEvent(new CustomEvent(OPEN_NOTE_EVENT, { detail: { noteId: hit.id } }));
+      }
+      router.push(layerToRoute(hit));
+      close();
+    },
+    [router, close]
+  );
+
   const executeSelected = () => {
     if (selectedIdx < hits.length) {
       const hit = hits[selectedIdx];
       if (hit) {
-        router.push(layerToRoute(hit));
-        close();
+        openHit(hit);
       }
       return;
     }
@@ -386,7 +365,7 @@ export default function CommandPalette() {
                     executeSelected();
                   }
                 }}
-                placeholder="搜上下文（AI 会话 / 笔记 / 知识库 / 待办）或输入快捷动作..."
+                placeholder="搜索待办、笔记、知识库、AI 对话，或选择快捷操作..."
                 className="flex-1 bg-transparent text-[13.5px] text-gray-900 placeholder:text-gray-400 focus:outline-none"
               />
               <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-gray-400">
@@ -404,8 +383,8 @@ export default function CommandPalette() {
             <div className="flex-1 overflow-y-auto py-1.5">
               {hits.length > 0 && (
                 <div className="pb-1">
-                  <div className="px-4 py-1 text-[10.5px] font-medium uppercase tracking-[0.05em] text-gray-400">
-                    全脑命中 ({hits.length})
+                  <div className="px-4 py-1 text-[10.5px] font-medium text-gray-400">
+                    搜索结果 ({hits.length})
                   </div>
                   {hits.map((item, idx) => {
                     const active = selectedIdx === idx;
@@ -414,10 +393,7 @@ export default function CommandPalette() {
                         key={`${item.layer}-${item.id}`}
                         type="button"
                         onMouseEnter={() => setSelectedIdx(idx)}
-                        onClick={() => {
-                          router.push(layerToRoute(item));
-                          close();
-                        }}
+                        onClick={() => openHit(item)}
                         className={`w-full text-left px-4 py-2 flex items-start justify-between gap-3 transition-colors ${
                           active ? 'bg-[var(--surface-sidebar-active)]' : ''
                         }`}
@@ -444,8 +420,8 @@ export default function CommandPalette() {
 
               {filteredActions.length > 0 && (
                 <div>
-                  <div className="px-4 py-1 text-[10.5px] font-medium uppercase tracking-[0.05em] text-gray-400">
-                    快捷动作与跳转
+                  <div className="px-4 py-1 text-[10.5px] font-medium text-gray-400">
+                    快捷操作
                   </div>
                   {filteredActions.map((act, idx) => {
                     const flatIdx = hits.length + idx;
@@ -481,7 +457,7 @@ export default function CommandPalette() {
 
             <div className="px-4 py-2 border-t border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 flex items-center justify-between text-[10.5px] font-mono text-gray-400 shrink-0">
               <span>↑/↓ 选择 · Enter 执行</span>
-              <span>⌘K 呼出命令面板</span>
+              <span>⌘K 随时呼出</span>
             </div>
           </>
         ) : (

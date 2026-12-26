@@ -1569,7 +1569,7 @@ export default function KnowledgeWorkspace() {
               <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" />
               <span className="inline-flex items-center gap-1.5 px-1.5 text-[17px] font-semibold tracking-[-0.02em] text-gray-900">
                 <Search className="h-4 w-4 text-gray-600" />
-                搜索问答
+                资料搜索与问答
               </span>
             </div>
 
@@ -2526,19 +2526,30 @@ export default function KnowledgeWorkspace() {
                   className="apple-input py-2 text-[12.5px]"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-[12px] font-medium text-gray-600">
-                  外部 MCP Agent 访问权限
-                </label>
-                <select
-                  value={newKbMcpAccess}
-                  onChange={(e) => setNewKbMcpAccess(e.target.value as KbMcpAccess)}
-                  className="apple-input h-9 py-0 text-[12.5px]"
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium text-gray-900">允许 AI 检索</div>
+                  <div className="text-[11px] text-gray-400">
+                    关闭后仅自己可见，不会提供给已连接的外部 AI
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={newKbMcpAccess !== 'private'}
+                  onClick={() =>
+                    setNewKbMcpAccess((prev) => (prev === 'private' ? 'readonly' : 'private'))
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    newKbMcpAccess !== 'private' ? 'bg-gray-900' : 'bg-gray-300 dark:bg-gray-700'
+                  }`}
                 >
-                  <option value="readonly">MCP 只读（允许外部 AI 检索阅读）</option>
-                  <option value="readwrite">MCP 可读写（允许外部 AI 检索与写入）</option>
-                  <option value="private">私密（仅自己可见，不暴露给 MCP）</option>
-                </select>
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      newKbMcpAccess !== 'private' ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    }`}
+                  />
+                </button>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -2604,19 +2615,30 @@ export default function KnowledgeWorkspace() {
                   className="apple-input py-2 text-[12.5px]"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-[12px] font-medium text-gray-600">
-                  外部 MCP Agent 访问权限
-                </label>
-                <select
-                  value={editKbMcpAccess}
-                  onChange={(e) => setEditKbMcpAccess(e.target.value as KbMcpAccess)}
-                  className="apple-input h-9 py-0 text-[12.5px]"
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium text-gray-900">允许 AI 检索</div>
+                  <div className="text-[11px] text-gray-400">
+                    关闭后仅自己可见，不会提供给已连接的外部 AI
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={editKbMcpAccess !== 'private'}
+                  onClick={() =>
+                    setEditKbMcpAccess((prev) => (prev === 'private' ? 'readonly' : 'private'))
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    editKbMcpAccess !== 'private' ? 'bg-gray-900' : 'bg-gray-300 dark:bg-gray-700'
+                  }`}
                 >
-                  <option value="readonly">MCP 只读（允许外部 AI 检索阅读）</option>
-                  <option value="readwrite">MCP 可读写（允许外部 AI 检索与写入）</option>
-                  <option value="private">私密（仅自己可见，不暴露给 MCP）</option>
-                </select>
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      editKbMcpAccess !== 'private' ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    }`}
+                  />
+                </button>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

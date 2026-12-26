@@ -17,33 +17,33 @@ import KnowledgeWorkspace from '@/components/knowledge/KnowledgeWorkspace';
 const KB_PRO_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: Database,
-    title: '内置本地混合检索引擎',
-    desc: '零外部依赖，SQLite FTS5 + 向量混合召回 + 可选 Rerank 重排，数据完全留在本地',
+    title: '内置本地智能检索引擎',
+    desc: '零外部依赖，本地全文与语义混合搜索，资料完全留在你的电脑里',
   },
   {
     icon: FileText,
-    title: '多格式离线文档解析与分块管理',
-    desc: '支持 PDF、Word、Excel、PPT、Markdown、TXT、网页抓取入库与分块预览微调',
+    title: '多格式离线文档解析与管理',
+    desc: '支持 PDF、Word、Excel、PPT、Markdown、TXT 与网页直接入库阅读',
   },
   {
     icon: Bot,
-    title: '统一 /api/mcp 面向外部 Agent 读写',
-    desc: 'Claude Code / Cursor 可直接检索知识、分段读原文，并将调研沉淀自动写入可写库',
+    title: '无缝连接外部 AI 助手',
+    desc: 'Claude Code、Cursor 等常用 AI 工具可直接检索并阅读你授权的知识资料',
   },
   {
     icon: Lock,
-    title: '知识库级 MCP 细粒度权限与审计',
-    desc: '每个知识库独立控制「私密 / 只读 / 可写」，MCP 来源可追溯，禁止远程静默删除',
+    title: '清晰直观的隐私控制',
+    desc: '每个知识库一键开关「允许 AI 检索」，私密资料仅自己可见',
   },
   {
     icon: RefreshCw,
-    title: '内置自动百科与知识图谱',
-    desc: '每个知识库独立编织结构化 Wiki 词条与实体关系图谱，并统一接入 Context Lake 供外部 AI 检索',
+    title: '自动整理 Wiki 与知识图谱',
+    desc: '将零散文档自动归纳为结构化词条与关系图谱，方便回顾与理解',
   },
   {
     icon: FileSearch,
-    title: '检索召回调试 & 轻量引用问答',
-    desc: '无 Chat 模型也能直接模拟外部 Agent 视角测试召回分数与原文分块命中质量',
+    title: '资料搜索与带引用问答',
+    desc: '随时按关键词直查原文段落，或结合 AI 生成带出处引用的总结回答',
   },
 ];
 
@@ -79,8 +79,8 @@ export default function KnowledgePageClient() {
   if (!license?.active) {
     return (
       <ProLicenseGate
-        title="激活本地知识库与 MCP 知识中枢"
-        description="专为本地优先打造的 AI 资料知识库。一次买断离线激活，同步解锁双链笔记、本地资料库与完整 Context Lake。"
+        title="激活本地知识库与 AI 资料问答"
+        description="专为本地优先打造的个人资料库。一次买断离线激活，同步解锁笔记、本地知识库与 AI 连接全套能力。"
         highlights={KB_PRO_HIGHLIGHTS}
         onActivated={(next) => setLicense(next)}
       />

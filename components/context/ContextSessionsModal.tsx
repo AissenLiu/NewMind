@@ -2,10 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
+  FolderX,
+  Hash,
   Loader2,
+  Lock,
   MessageSquare,
+  Plus,
   Radar,
   Search,
+  ShieldCheck,
   Upload,
   X,
 } from 'lucide-react';
@@ -83,11 +90,15 @@ export default function ContextSessionsModal({
   const [webRawText, setWebRawText] = useState('');
   const [importingWeb, setImportingWeb] = useState(false);
 
-  // Privacy rules
-  const [blockedPathsText, setBlockedPathsText] = useState('');
-  const [blockedTagsText, setBlockedTagsText] = useState('');
-  const [customTermsText, setCustomTermsText] = useState('');
+  // Privacy rules (structured lists with instant auto-save)
+  const [blockedPaths, setBlockedPaths] = useState<string[]>([]);
+  const [blockedTags, setBlockedTags] = useState<string[]>(['private', '机密', 'no-ai']);
+  const [customTerms, setCustomTerms] = useState<string[]>([]);
   const [redactPii, setRedactPii] = useState(true);
+  const [newPathInput, setNewPathInput] = useState('');
+  const [newTagInput, setNewTagInput] = useState('');
+  const [newTermInput, setNewTermInput] = useState('');
+  const [showSources, setShowSources] = useState(false);
   const [savingPrivacy, setSavingPrivacy] = useState(false);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -128,9 +139,9 @@ export default function ContextSessionsModal({
       const st = (await setRes.json()) as BrainSettingsRecord;
       setSettings(st);
       setRedactPii(st.privacy_rules?.redactPii !== false);
-      setBlockedPathsText((st.privacy_rules?.blockedPaths ?? []).join('\n'));
-      setBlockedTagsText((st.privacy_rules?.blockedTags ?? ['private', '机密', 'no-ai']).join(', '));
-      setCustomTermsText((st.privacy_rules?.customTerms ?? []).join(', '));
+      setBlockedPaths(st.privacy_rules?.blockedPaths ?? []);
+      setBlockedTags(st.privacy_rules?.blockedTags ?? ['private', '机密', 'no-ai']);
+      setCustomTerms(st.privacy_rules?.customTerms ?? []);
     }
   }, []);
 
@@ -254,43 +265,119 @@ export default function ContextSessionsModal({
     }
   };
 
-  const handleSavePrivacy = async () => {
+  const persistPrivacyRules = async (
+    next: {
+      redactPii: boolean;
+      blockedPaths: string[];
+      blockedTags: string[];
+      customTerms: string[];
+    },
+    successMsg = '已保存'
+  ) => {
+    const prev = { redactPii, blockedPaths, blockedTags, customTerms };
+    setRedactPii(next.redactPii);
+    setBlockedPaths(next.blockedPaths);
+    setBlockedTags(next.blockedTags);
+    setCustomTerms(next.customTerms);
+
     try {
       setSavingPrivacy(true);
-      const blockedPaths = blockedPathsText
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const blockedTags = blockedTagsText
-        .split(/[,，\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const customTerms = customTermsText
-        .split(/[,，\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-
       const res = await fetch('/api/brain/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           privacy_redact_enabled: true,
-          privacy_rules: { redactPii, blockedPaths, blockedTags, customTerms },
+          privacy_rules: next,
         }),
       });
       if (!res.ok) throw new Error('保存失败');
-      const next = (await res.json()) as BrainSettingsRecord;
-      setSettings(next);
+      const updated = (await res.json()) as BrainSettingsRecord;
+      setSettings(updated);
       onDataChanged?.();
-      notify('隐私与脱敏规则已保存');
-      if (subDrawer === 'privacy') setSubDrawer(null);
-      else onClose();
+      notify(successMsg);
     } catch (err) {
+      setRedactPii(prev.redactPii);
+      setBlockedPaths(prev.blockedPaths);
+      setBlockedTags(prev.blockedTags);
+      setCustomTerms(prev.customTerms);
       notify(err instanceof Error ? err.message : '保存失败');
     } finally {
       setSavingPrivacy(false);
     }
   };
+
+  const addBlockedTag = () => {
+    const cleaned = newTagInput.trim().replace(/^#+/, '');
+    if (!cleaned) return;
+    setNewTagInput('');
+    if (blockedTags.includes(cleaned)) return;
+    void persistPrivacyRules(
+      { redactPii, blockedPaths, blockedTags: [...blockedTags, cleaned], customTerms },
+      `已添加隐私标签 #${cleaned}`
+    );
+  };
+
+  const removeBlockedTag = (tag: string) => {
+    void persistPrivacyRules(
+      {
+        redactPii,
+        blockedPaths,
+        blockedTags: blockedTags.filter((t) => t !== tag),
+        customTerms,
+      },
+      `已移除 #${tag}`
+    );
+  };
+
+  const addCustomTerm = () => {
+    const cleaned = newTermInput.trim();
+    if (!cleaned) return;
+    setNewTermInput('');
+    if (customTerms.includes(cleaned)) return;
+    void persistPrivacyRules(
+      { redactPii, blockedPaths, blockedTags, customTerms: [...customTerms, cleaned] },
+      `已添加敏感词「${cleaned}」`
+    );
+  };
+
+  const removeCustomTerm = (term: string) => {
+    void persistPrivacyRules(
+      {
+        redactPii,
+        blockedPaths,
+        blockedTags,
+        customTerms: customTerms.filter((t) => t !== term),
+      },
+      `已移除敏感词「${term}」`
+    );
+  };
+
+  const addBlockedPath = () => {
+    const cleaned = newPathInput.trim();
+    if (!cleaned) return;
+    setNewPathInput('');
+    if (blockedPaths.includes(cleaned)) return;
+    void persistPrivacyRules(
+      { redactPii, blockedPaths: [...blockedPaths, cleaned], blockedTags, customTerms },
+      '已添加屏蔽目录'
+    );
+  };
+
+  const removeBlockedPath = (p: string) => {
+    void persistPrivacyRules(
+      {
+        redactPii,
+        blockedPaths: blockedPaths.filter((item) => item !== p),
+        blockedTags,
+        customTerms,
+      },
+      '已移除屏蔽目录'
+    );
+  };
+
+  const enabledAgentCount = settings
+    ? LOCAL_AGENTS.filter((a) => Boolean(settings.enabled_agents[a])).length
+    : 0;
 
   const patchSettingsInstant = async (patch: Record<string, unknown>, msg?: string) => {
     const res = await fetch('/api/brain/settings', {
@@ -348,7 +435,7 @@ export default function ContextSessionsModal({
                   {sessions.length}
                 </span>
                 <span className="hidden sm:inline text-[11.5px] text-gray-400 truncate">
-                  · 全文已建入本地 SQLite FTS5，实时可供外部 AI 检索
+                  · 自动整理本机历史对话，随时可查
                 </span>
                 {toast && (
                   <span className="text-[11.5px] text-emerald-600 dark:text-emerald-400 truncate">
@@ -672,7 +759,7 @@ export default function ContextSessionsModal({
                   value={webRawText}
                   onChange={(e) => setWebRawText(e.target.value)}
                   rows={12}
-                  placeholder="粘贴导出 JSON 或对话内容，导入后立即建入本地 FTS5 全文索引..."
+                  placeholder="粘贴导出 JSON 或对话内容，导入后即可在本地搜索与回顾..."
                   className="apple-input w-full py-2 text-[11.5px] font-mono"
                 />
                 <button
@@ -685,7 +772,7 @@ export default function ContextSessionsModal({
                   ) : (
                     <Upload className="h-3.5 w-3.5" />
                   )}
-                  导入并建入全文检索
+                  导入对话
                 </button>
               </form>
             </div>
@@ -693,116 +780,335 @@ export default function ContextSessionsModal({
         </div>
       )}
 
-      {showPrivacyDrawer && settings && (
+      {showPrivacyDrawer && (
         <div
-          className="fixed inset-0 z-[60] flex justify-end bg-black/25 backdrop-blur-[1px]"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/28 backdrop-blur-sm p-4 sm:p-6 animate-apple-backdrop"
           onClick={() => (subDrawer === 'privacy' ? setSubDrawer(null) : onClose())}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="隐私规则"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[460px] h-full bg-[var(--surface-elevated)] border-l border-[var(--border-hairline)] shadow-2xl flex flex-col overflow-hidden"
+            className="apple-sheet animate-apple-sheet flex flex-col w-full max-w-xl max-h-[86vh] overflow-hidden bg-[var(--surface-canvas)]"
           >
-            <div className="h-14 px-5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
-              <span className="text-[13.5px] font-semibold text-gray-900">隐私防线与本地采集源</span>
-              <button
-                type="button"
-                onClick={() => (subDrawer === 'privacy' ? setSubDrawer(null) : onClose())}
-                className="text-gray-400 hover:text-gray-900"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+            {/* 极简顶栏 */}
+            <header className="h-14 px-6 border-b border-[var(--border-hairline)] bg-[var(--surface-elevated)] flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white dark:bg-white dark:text-gray-900 shrink-0">
+                  <Lock className="h-3.5 w-3.5" />
+                </span>
+                <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900 shrink-0">
+                  隐私规则
+                </h2>
+                {toast && (
+                  <span className="text-[11.5px] text-emerald-600 dark:text-emerald-400 truncate">
+                    · {toast}
+                  </span>
+                )}
+              </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-6">
-              <div className="space-y-3">
-                <div className="text-[11.5px] font-medium text-gray-400">隐私防线与屏蔽规则</div>
-
-                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 text-[11.5px] text-gray-600 leading-relaxed">
-                  <strong className="text-gray-900">纯本地零模型消耗 + 密钥硬拦截</strong>：所有会话均在本地建入 SQLite FTS5 索引，API Key、私钥、数据库连接串、JWT 等凭证自动脱敏。
-                </div>
-
-                <div>
-                  <label className="block text-[11.5px] font-medium text-gray-600 mb-1">
-                    屏蔽目录或项目（每行一条路径或关键词，永不扫描）
-                  </label>
-                  <textarea
-                    value={blockedPathsText}
-                    onChange={(e) => setBlockedPathsText(e.target.value)}
-                    rows={3}
-                    placeholder={'~/company-secret-repo\nclient-confidential'}
-                    className="apple-input w-full py-2 text-[11.5px] font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11.5px] font-medium text-gray-600 mb-1">
-                    隐私笔记标签（带这些标签的笔记绝不通过 MCP 暴露）
-                  </label>
-                  <input
-                    value={blockedTagsText}
-                    onChange={(e) => setBlockedTagsText(e.target.value)}
-                    placeholder="private, 机密, no-ai"
-                    className="apple-input h-8.5 text-[12px]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11.5px] font-medium text-gray-600 mb-1">
-                    自定义敏感词（逗号分隔，外发前自动替换脱敏）
-                  </label>
-                  <input
-                    value={customTermsText}
-                    onChange={(e) => setCustomTermsText(e.target.value)}
-                    placeholder="内部项目代号, 客户全称"
-                    className="apple-input h-8.5 text-[12px]"
-                  />
-                </div>
-
+              <div className="flex items-center gap-2 shrink-0">
+                {savingPrivacy && <Loader2 className="h-3.5 w-3.5 animate-spin text-gray-400" />}
                 <button
                   type="button"
-                  onClick={handleSavePrivacy}
-                  disabled={savingPrivacy}
-                  className="apple-btn-primary w-full h-8.5 text-[12px]"
+                  onClick={() => (subDrawer === 'privacy' ? setSubDrawer(null) : onClose())}
+                  aria-label="关闭隐私规则"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
                 >
-                  {savingPrivacy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '保存隐私规则'}
+                  <X className="h-4 w-4" />
                 </button>
               </div>
+            </header>
 
-              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11.5px] font-medium text-gray-400">本机只读 AI 会话扫描源</span>
-                  <span className="text-[10.5px] text-gray-400">每 5 分钟后台静默扫描 · 切换立即生效</span>
-                </div>
-                <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-                  {LOCAL_AGENTS.map((agent) => {
-                    const enabled = Boolean(settings.enabled_agents[agent]);
-                    return (
-                      <div key={agent} className="flex items-center justify-between px-3 py-2">
-                        <div className="min-w-0 pr-2">
-                          <div className="text-[12px] font-medium text-gray-900">
-                            {AGENT_SOURCE_META[agent].label}
-                          </div>
-                          <div className="text-[10.5px] font-mono text-gray-400 truncate">
-                            {AGENT_SOURCE_META[agent].defaultPathsHint}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void toggleAgentEnabled(agent)}
-                          className={`shrink-0 h-6 px-2.5 rounded-md text-[11px] font-medium border ${
-                            enabled
-                              ? 'border-gray-900/20 bg-gray-900/5 text-gray-900 dark:border-white/20 dark:bg-white/10 dark:text-white'
-                              : 'border-[var(--border-hairline)] text-gray-400'
-                          }`}
-                        >
-                          {enabled ? '启用' : '关闭'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+            {!settings ? (
+              <div className="flex h-56 items-center justify-center text-gray-400">
+                <Loader2 className="h-5 w-5 animate-spin" />
               </div>
-            </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                {/* 1. 自动保护 */}
+                <section className="divide-y divide-[var(--border-hairline)] rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] overflow-hidden">
+                  <div className="px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-semibold text-gray-900">
+                          密钥与密码自动拦截
+                        </div>
+                        <div className="text-[11px] text-gray-400 mt-0.5">
+                          API Key、私钥、登录凭据与数据库密码始终自动隐藏，绝不外泄
+                        </div>
+                      </div>
+                    </div>
+                    <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400 shrink-0">
+                      始终保护
+                    </span>
+                  </div>
+
+                  <div className="px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-medium text-gray-900">
+                        自动隐藏个人信息
+                      </div>
+                      <div className="text-[11px] text-gray-400 mt-0.5">
+                        自动打码手机号、身份证号、银行卡号等个人隐私信息
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={redactPii}
+                      onClick={() =>
+                        void persistPrivacyRules(
+                          { redactPii: !redactPii, blockedPaths, blockedTags, customTerms },
+                          !redactPii ? '已开启个人信息打码' : '已关闭个人信息打码'
+                        )
+                      }
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        redactPii ? 'bg-gray-900 dark:bg-white' : 'bg-gray-300 dark:bg-gray-700'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white dark:bg-gray-900 transition-transform ${
+                          redactPii ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </section>
+
+                {/* 2. 屏蔽笔记标签（可视化 Chip） */}
+                <section className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-[12px] font-semibold text-gray-900">屏蔽笔记标签</h3>
+                    <span className="text-[11px] text-gray-400">带这些标签的笔记不会提供给 AI</span>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 space-y-2.5">
+                    {blockedTags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {blockedTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-subtle)] border border-[var(--border-hairline)] pl-2.5 pr-1.5 py-0.5 text-[11.5px] font-medium text-gray-700"
+                          >
+                            <Hash className="h-3 w-3 text-gray-400" />
+                            <span>{tag}</span>
+                            <button
+                              type="button"
+                              onClick={() => removeBlockedTag(tag)}
+                              className="p-0.5 rounded-full text-gray-400 hover:text-gray-900 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                              aria-label={`移除标签 ${tag}`}
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={newTagInput}
+                        onChange={(e) => setNewTagInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addBlockedTag();
+                          }
+                        }}
+                        placeholder="输入标签名回车添加，例如：私人、草稿"
+                        className="apple-input h-8 flex-1 text-[12px]"
+                      />
+                      <button
+                        type="button"
+                        disabled={!newTagInput.trim()}
+                        onClick={addBlockedTag}
+                        className="apple-btn-secondary h-8 px-2.5 text-[12px] shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        添加
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 3. 自定义敏感词（可视化 Chip） */}
+                <section className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-[12px] font-semibold text-gray-900">自定义敏感词</h3>
+                    <span className="text-[11px] text-gray-400">命中时自动打码隐藏</span>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 space-y-2.5">
+                    {customTerms.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {customTerms.map((term) => (
+                          <span
+                            key={term}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-subtle)] border border-[var(--border-hairline)] pl-2.5 pr-1.5 py-0.5 text-[11.5px] font-medium text-gray-700"
+                          >
+                            <span>{term}</span>
+                            <button
+                              type="button"
+                              onClick={() => removeCustomTerm(term)}
+                              className="p-0.5 rounded-full text-gray-400 hover:text-gray-900 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                              aria-label={`移除敏感词 ${term}`}
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={newTermInput}
+                        onChange={(e) => setNewTermInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addCustomTerm();
+                          }
+                        }}
+                        placeholder="输入公司名、项目代号或客户名称回车添加"
+                        className="apple-input h-8 flex-1 text-[12px]"
+                      />
+                      <button
+                        type="button"
+                        disabled={!newTermInput.trim()}
+                        onClick={addCustomTerm}
+                        className="apple-btn-secondary h-8 px-2.5 text-[12px] shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        添加
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 4. 屏蔽目录或项目 */}
+                <section className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-[12px] font-semibold text-gray-900">屏蔽目录或项目</h3>
+                    <span className="text-[11px] text-gray-400">这些位置的 AI 对话永不收录</span>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 space-y-2.5">
+                    {blockedPaths.length > 0 && (
+                      <div className="space-y-1.5">
+                        {blockedPaths.map((p) => (
+                          <div
+                            key={p}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[12px]"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <FolderX className="h-3.5 w-3.5 text-gray-400 shrink-0" />
+                              <span className="font-mono text-[11.5px] text-gray-700 truncate">
+                                {p}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeBlockedPath(p)}
+                              className="p-0.5 rounded text-gray-400 hover:text-red-500 transition-colors shrink-0 cursor-pointer"
+                              aria-label={`移除屏蔽目录 ${p}`}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={newPathInput}
+                        onChange={(e) => setNewPathInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addBlockedPath();
+                          }
+                        }}
+                        placeholder="输入目录路径或项目关键词，如 ~/secret-repo"
+                        className="apple-input h-8 flex-1 text-[12px] font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={!newPathInput.trim()}
+                        onClick={addBlockedPath}
+                        className="apple-btn-secondary h-8 px-2.5 text-[12px] shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        添加
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 5. 折叠收纳：本机 AI 对话来源 */}
+                <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowSources((v) => !v)}
+                    className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--surface-inspector)]/50 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-[12px] font-medium text-gray-600">
+                        本机 AI 对话来源
+                      </span>
+                      <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] text-gray-500 tabular-nums">
+                        已开启 {enabledAgentCount} / {LOCAL_AGENTS.length}
+                      </span>
+                    </div>
+                    {showSources ? (
+                      <ChevronDown className="h-4 w-4 text-gray-400 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4 text-gray-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {showSources && (
+                    <div className="px-4 pb-4 pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
+                      <p className="text-[11px] text-gray-400">
+                        只读整理你开启的本机 AI 工具聊天记录，绝不修改原文件
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {LOCAL_AGENTS.map((agent) => {
+                          const enabled = Boolean(settings.enabled_agents[agent]);
+                          const meta = AGENT_SOURCE_META[agent];
+                          return (
+                            <div
+                              key={agent}
+                              title={meta.defaultPathsHint}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3 py-2"
+                            >
+                              <span className="text-[12px] font-medium text-gray-800 truncate">
+                                {meta.label}
+                              </span>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={enabled}
+                                onClick={() => void toggleAgentEnabled(agent)}
+                                className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                                  enabled
+                                    ? 'bg-gray-900 dark:bg-white'
+                                    : 'bg-gray-300 dark:bg-gray-700'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3 w-3 transform rounded-full bg-white dark:bg-gray-900 transition-transform ${
+                                    enabled ? 'translate-x-[17px]' : 'translate-x-[3px]'
+                                  }`}
+                                />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
           </div>
         </div>
       )}

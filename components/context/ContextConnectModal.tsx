@@ -272,7 +272,7 @@ export default function ContextConnectModal() {
                       复制这段话发给你的 AI
                     </h3>
                     <p className="text-[11.5px] text-gray-400">
-                      适用于 Claude Code、Cursor、Antigravity、Codex、WorkBuddy 等任意支持 MCP 的客户端
+                      适用于 Claude Code、Cursor、Antigravity、Codex 等常用 AI 客户端
                     </p>
                   </div>
                 </div>
@@ -317,7 +317,7 @@ export default function ContextConnectModal() {
 
                 <button
                   type="button"
-                  onClick={() => void copy('url', activeUrl, '已复制 MCP 服务地址')}
+                  onClick={() => void copy('url', activeUrl, '已复制本地连接地址')}
                   className="apple-btn-secondary h-9.5 px-3.5 text-[12px]"
                 >
                   {copiedKey === 'url' ? (
@@ -325,7 +325,7 @@ export default function ContextConnectModal() {
                   ) : (
                     <Terminal className="h-3.5 w-3.5" />
                   )}
-                  {copiedKey === 'url' ? '已复制地址' : '仅复制 MCP 地址'}
+                  {copiedKey === 'url' ? '已复制地址' : '仅复制连接地址'}
                 </button>
               </div>
 
