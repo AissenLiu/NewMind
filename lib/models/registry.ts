@@ -10,13 +10,7 @@ export type AiProviderKind =
   | 'ollama'
   | 'openrouter';
 
-export type AiScene =
-  | 'chat_main'
-  | 'brain_distill'
-  | 'kb_wiki_chat'
-  | 'embedding'
-  | 'rerank'
-  | 'vlm';
+export type AiScene = 'chat_main' | 'embedding' | 'rerank' | 'vlm';
 
 export interface AiProviderRecord {
   id: string;
@@ -67,30 +61,18 @@ export const AI_SCENE_META: Record<
 > = {
   chat_main: {
     label: '对话模型',
-    description: '待办拆解、笔记润色、知识库问答与知识库百科图谱统一使用',
+    description: '用于待办拆解、知识库问答与自动整理',
     modelType: 'chat',
-  },
-  brain_distill: {
-    label: '后台记忆整理',
-    description: '默认自动复用对话模型',
-    modelType: 'chat',
-    optional: true,
-  },
-  kb_wiki_chat: {
-    label: '知识库与百科',
-    description: '默认自动复用对话模型',
-    modelType: 'chat',
-    optional: true,
   },
   embedding: {
-    label: '向量模型',
-    description: '让知识库与外部 AI 调 MCP 支持语义搜索；不配也能用，会自动退回本地关键词搜索',
+    label: '语义搜索模型',
+    description: '让知识库和外部 AI 工具支持按语义匹配内容；不配时默认使用本地关键词搜索',
     modelType: 'embedding',
     optional: true,
   },
   rerank: {
-    label: '重排模型',
-    description: '资料很多时对搜索结果做二次精排，让最相关的排在最前；不配不影响正常搜索',
+    label: '结果排序模型',
+    description: '资料较多时优化搜索结果排序，让最相关的内容排在前面；不配不影响正常搜索',
     modelType: 'rerank',
     optional: true,
   },
@@ -116,7 +98,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     ],
     suggestedEmbeddingModels: ['BAAI/bge-m3', 'Pro/BAAI/bge-m3'],
     suggestedRerankModels: ['BAAI/bge-reranker-v2-m3'],
-    hint: '国内一站式：同时支持低价蒸馏模型 + BGE-M3 Embedding + BGE-Reranker',
+    hint: '国内一站式服务，同时支持对话、语义搜索与结果排序模型',
   },
   {
     kind: 'deepseek',
@@ -124,7 +106,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     apiBase: 'https://api.deepseek.com/v1',
     isLocal: false,
     suggestedModels: ['deepseek-chat', 'deepseek-reasoner'],
-    hint: '主力推理与性价比极高的中文对话模型',
+    hint: '高性价比中文对话与深度思考模型',
   },
   {
     kind: 'dashscope',
@@ -133,32 +115,30 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     isLocal: false,
     suggestedModels: ['qwen-plus', 'qwen-turbo', 'qwen-max', 'qwen-vl-max'],
     suggestedEmbeddingModels: ['text-embedding-v3'],
-    hint: '通义千问全系模型与中文 Embedding',
+    hint: '通义千问全系对话与语义搜索模型',
   },
   {
     kind: 'ollama',
-    name: '本机 Ollama（免费离线）',
+    name: '本地 Ollama（免费离线）',
     apiBase: 'http://127.0.0.1:11434',
     isLocal: true,
     suggestedModels: ['qwen2.5:7b', 'qwen2.5:14b', 'llama3.1:8b'],
     suggestedEmbeddingModels: ['bge-m3', 'nomic-embed-text', 'quentinz/bge-large-zh-v1.5'],
-    hint: '零云端费用、100% 本地私密运行，自动探测本机已拉取模型',
+    hint: '完全本地运行、无需费用，自动检测本地已安装模型',
   },
   {
     kind: 'openai_compat',
-    name: 'OpenAI / 兼容中转',
+    name: 'OpenAI / 兼容服务',
     apiBase: 'https://api.openai.com/v1',
     isLocal: false,
     suggestedModels: ['gpt-4o', 'gpt-4o-mini', 'text-embedding-3-small'],
     suggestedEmbeddingModels: ['text-embedding-3-small', 'text-embedding-3-large'],
-    hint: '任意兼容 OpenAI Chat/Embeddings 协议的服务端',
+    hint: '支持任意兼容 OpenAI 接口标准的云端或自建服务',
   },
 ];
 
 const VALID_SCENES = new Set<AiScene>([
   'chat_main',
-  'brain_distill',
-  'kb_wiki_chat',
   'embedding',
   'rerank',
   'vlm',
@@ -194,7 +174,7 @@ function hydrateProvider(row: Record<string, unknown>): AiProviderRecord {
   const kind = String(row.kind || 'openai_compat') as AiProviderKind;
   return {
     id: String(row.id),
-    name: String(row.name || '未命名供应商'),
+    name: String(row.name || '未命名服务商'),
     kind,
     api_base: normalizeBaseUrl(String(row.api_base || '')),
     api_key: String(row.api_key || '').trim(),
@@ -222,111 +202,7 @@ function hydrateBinding(row: Record<string, unknown>): AiSceneBindingRecord {
   };
 }
 
-let bootstrapInFlight: Promise<void> | null = null;
-
-/**
- * 若模型池尚为空但旧 `settings` 已有 API Key，自动平滑引导出默认供应商与主力绑定。
- * 使用单飞锁 + 确定性 ID，避免并发首访产生重复「默认模型供应商」。
- */
-export async function bootstrapModelPoolIfEmpty(): Promise<void> {
-  if (bootstrapInFlight) return bootstrapInFlight;
-  bootstrapInFlight = (async () => {
-    const db = await getDb();
-    const countRow = (await db.get(`SELECT COUNT(*) AS c FROM ai_providers`)) as { c?: number } | undefined;
-    if ((countRow?.c ?? 0) > 0) {
-      // 顺带清理早期并发可能遗留的完全重复「默认模型供应商」未引用副本
-      const dupes = (await db.all(
-        `SELECT id, name, api_base, api_key FROM ai_providers ORDER BY created_at ASC`
-      )) as Array<{ id: string; name: string; api_base: string; api_key: string }>;
-      const seenKey = new Map<string, string>();
-      for (const row of dupes) {
-        const sig = `${row.name}|${normalizeBaseUrl(row.api_base)}|${row.api_key}`;
-        if (!seenKey.has(sig)) {
-          seenKey.set(sig, row.id);
-        } else {
-          const keepId = seenKey.get(sig)!;
-          await db.run(
-            `UPDATE ai_scene_bindings SET provider_id = ? WHERE provider_id = ?`,
-            [keepId, row.id]
-          );
-          await db.run(`DELETE FROM ai_providers WHERE id = ?`, [row.id]);
-        }
-      }
-      return;
-    }
-
-    const core = (await db.get(`SELECT api_base, api_key, model FROM settings WHERE id = 1`)) as
-      | { api_base?: string; api_key?: string; model?: string }
-      | undefined;
-    const kb = await getKbSettings();
-
-    const apiBase = normalizeBaseUrl(String(core?.api_base || ''));
-    const apiKey = String(core?.api_key || '').trim();
-    const model = String(core?.model || '').trim();
-
-    if (apiKey) {
-      const kind: AiProviderKind = apiBase.includes('siliconflow')
-        ? 'siliconflow'
-        : apiBase.includes('deepseek')
-        ? 'deepseek'
-        : apiBase.includes('dashscope')
-        ? 'dashscope'
-        : 'openai_compat';
-      const providerId = 'prov-default';
-      const models = Array.from(new Set([model, kb.embeddingModel, kb.rerankModel].filter(Boolean)));
-      const now = new Date().toISOString();
-
-      await db.run(
-        `INSERT OR IGNORE INTO ai_providers (id, name, kind, api_base, api_key, models_json, is_local, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-        [
-          providerId,
-          kind === 'siliconflow'
-            ? '硅基流动'
-            : kind === 'deepseek'
-            ? 'DeepSeek'
-            : kind === 'dashscope'
-            ? '阿里云百炼'
-            : '默认模型供应商',
-          kind,
-          apiBase || 'https://api.openai.com/v1',
-          apiKey,
-          JSON.stringify(models),
-          now,
-          now,
-        ]
-      );
-
-      if (model) {
-        await db.run(
-          `INSERT OR IGNORE INTO ai_scene_bindings (scene, provider_id, model_name, extra_json, updated_at)
-           VALUES ('chat_main', ?, ?, '{}', ?)`,
-          [providerId, model, now]
-        );
-      }
-
-      if (kb.embeddingModel && kb.embeddingSource !== 'local' && (!kb.embeddingApiKey || kb.embeddingApiKey === apiKey)) {
-        await db.run(
-          `INSERT OR IGNORE INTO ai_scene_bindings (scene, provider_id, model_name, extra_json, updated_at)
-           VALUES ('embedding', ?, ?, ?, ?)`,
-          [
-            providerId,
-            kb.embeddingModel,
-            JSON.stringify({ dimensions: kb.embeddingDimensions || 1536 }),
-            now,
-          ]
-        );
-      }
-    }
-  })().finally(() => {
-    bootstrapInFlight = null;
-  });
-
-  return bootstrapInFlight;
-}
-
 export async function listAiProviders(): Promise<AiProviderRecord[]> {
-  await bootstrapModelPoolIfEmpty();
   const db = await getDb();
   const rows = (await db.all(
     `SELECT * FROM ai_providers ORDER BY is_local DESC, created_at ASC`
@@ -347,7 +223,7 @@ export async function upsertAiProvider(input: {
   const id = input.id?.trim() || `prov-${randomUUID().slice(0, 8)}`;
   const kind: AiProviderKind = input.kind ?? 'openai_compat';
   const isLocal = Boolean(input.is_local) || kind === 'ollama';
-  const name = input.name.trim() || (isLocal ? '本机 Ollama' : '未命名供应商');
+  const name = input.name.trim() || (isLocal ? '本地 Ollama' : '未命名服务商');
   const apiBase = normalizeBaseUrl(
     input.api_base || (isLocal ? 'http://127.0.0.1:11434' : 'https://api.openai.com/v1')
   );
@@ -396,13 +272,10 @@ export async function deleteAiProvider(id: string): Promise<boolean> {
 }
 
 export async function listSceneBindings(): Promise<Record<AiScene, AiSceneBindingRecord | null>> {
-  await bootstrapModelPoolIfEmpty();
   const db = await getDb();
   const rows = (await db.all(`SELECT * FROM ai_scene_bindings`)) as Array<Record<string, unknown>>;
   const result: Record<AiScene, AiSceneBindingRecord | null> = {
     chat_main: null,
-    brain_distill: null,
-    kb_wiki_chat: null,
     embedding: null,
     rerank: null,
     vlm: null,
@@ -423,7 +296,7 @@ export async function setSceneBinding(input: {
   extra?: Record<string, unknown>;
 }): Promise<AiSceneBindingRecord | null> {
   if (!VALID_SCENES.has(input.scene)) {
-    throw new Error(`不支持的模型场景: ${input.scene}`);
+    throw new Error('不支持的模型配置场景');
   }
   const db = await getDb();
   const providerId = input.provider_id.trim();
@@ -440,7 +313,7 @@ export async function setSceneBinding(input: {
     | { id: string }
     | undefined;
   if (!provider) {
-    throw new Error('所选模型供应商不存在');
+    throw new Error('所选 AI 服务商不存在');
   }
 
   await db.run(
@@ -459,24 +332,14 @@ export async function setSceneBinding(input: {
 }
 
 /**
- * 将模型池中的绑定单向镜像到 `settings` 与 `kb_settings`，
- * 确保所有遗留读取点与 WeKnora 引擎在唤醒时都能拿到最新凭据，杜绝多套 Key 不同步导致的 401。
+ * 将模型池中的绑定单向同步到 `kb_settings`，供 WeKnora 引擎唤醒时读取最新凭据。
  */
 export async function mirrorBindingsToLegacySettings(): Promise<void> {
-  const db = await getDb();
-  const [chatMain, embedding, rerank, vlm] = await Promise.all([
-    resolveModelForScene('chat_main', { allowFallbackToLegacy: false }),
+  const [embedding, rerank, vlm] = await Promise.all([
     resolveModelForScene('embedding', { allowFallbackToLegacy: false }),
     resolveModelForScene('rerank', { allowFallbackToLegacy: false }),
     resolveModelForScene('vlm', { allowFallbackToLegacy: false }),
   ]);
-
-  if (chatMain) {
-    await db.run(
-      `UPDATE settings SET api_base = ?, api_key = ?, model = ? WHERE id = 1`,
-      [chatMain.apiBase, chatMain.apiKey, chatMain.model]
-    );
-  }
 
   const kbPatch: Parameters<typeof updateKbSettings>[0] = {};
   if (embedding) {
@@ -515,19 +378,13 @@ export async function mirrorBindingsToLegacySettings(): Promise<void> {
 }
 
 /**
- * 按场景解析真实可用的模型凭据，带完整降级回退链：
- * - `brain_distill` / `kb_wiki_chat` 未单独绑定时自动回退至 `chat_main`
- * - `chat_main` 未在模型池绑定时平滑回退至 `settings` 表
- * - `embedding` / `rerank` / `vlm` 未在模型池绑定时回退至 `kb_settings`
+ * 按场景解析真实可用的模型凭据。
  */
 export async function resolveModelForScene(
   scene: AiScene,
   options?: { allowFallbackToLegacy?: boolean }
 ): Promise<ResolvedSceneModel | null> {
   const allowLegacy = options?.allowFallbackToLegacy !== false;
-  if (allowLegacy) {
-    await bootstrapModelPoolIfEmpty();
-  }
   const db = await getDb();
 
   const tryDirect = async (targetScene: AiScene): Promise<ResolvedSceneModel | null> => {
@@ -565,7 +422,7 @@ export async function resolveModelForScene(
     return {
       scene,
       providerId: String(row.provider_id),
-      providerName: String(row.provider_name || '供应商'),
+      providerName: String(row.provider_name || 'AI 服务商'),
       kind,
       apiBase,
       apiKey,
@@ -578,55 +435,22 @@ export async function resolveModelForScene(
   const direct = await tryDirect(scene);
   if (direct) return direct;
 
-  if (!allowLegacy) return null;
-
-  // Chat 类场景级联回退：brain_distill / kb_wiki_chat -> chat_main -> settings
-  if (scene === 'brain_distill' || scene === 'kb_wiki_chat') {
-    const main = await tryDirect('chat_main');
-    if (main) return { ...main, scene };
-  }
-
-  if (scene === 'chat_main' || scene === 'brain_distill' || scene === 'kb_wiki_chat') {
-    const core = (await db.get(`SELECT api_base, api_key, model FROM settings WHERE id = 1`)) as
-      | { api_base?: string; api_key?: string; model?: string }
-      | undefined;
-    const apiKey = String(core?.api_key || '').trim();
-    const apiBase = normalizeBaseUrl(String(core?.api_base || 'https://api.openai.com/v1'));
-    const model = String(core?.model || 'gpt-4o').trim();
-    const isLocal = /127\.0\.0\.1|localhost/.test(apiBase) && apiBase.includes('11434');
-    if (isLocal || apiKey) {
-      return {
-        scene,
-        providerId: 'legacy-settings',
-        providerName: isLocal ? '本机 Ollama' : '默认配置',
-        kind: isLocal ? 'ollama' : 'openai_compat',
-        apiBase: toOpenAiChatBaseUrl(apiBase, isLocal),
-        apiKey,
-        model,
-        isLocal,
-        extra: {},
-      };
-    }
-    return null;
-  }
+  if (!allowLegacy || scene === 'chat_main') return null;
 
   // Embedding / Rerank / VLM 回退至 kb_settings
   const kb = await getKbSettings();
-  const core = (await db.get(`SELECT api_base, api_key FROM settings WHERE id = 1`)) as
-    | { api_base?: string; api_key?: string }
-    | undefined;
 
   if (scene === 'embedding' && kb.embeddingModel) {
     const isLocal = kb.embeddingSource === 'local';
-    const apiKey = isLocal ? '' : kb.embeddingApiKey || String(core?.api_key || '').trim();
+    const apiKey = isLocal ? '' : kb.embeddingApiKey;
     const apiBase = isLocal
       ? toOllamaNativeBaseUrl(kb.ollamaBaseUrl)
-      : normalizeBaseUrl(kb.embeddingApiBase || String(core?.api_base || ''));
+      : normalizeBaseUrl(kb.embeddingApiBase);
     if (isLocal || apiKey) {
       return {
         scene: 'embedding',
-        providerId: 'legacy-kb',
-        providerName: isLocal ? '本机 Ollama' : '知识库配置',
+        providerId: 'kb-settings',
+        providerName: isLocal ? '本地 Ollama' : '知识库配置',
         kind: isLocal ? 'ollama' : 'openai_compat',
         apiBase,
         apiKey,
@@ -639,15 +463,15 @@ export async function resolveModelForScene(
 
   if (scene === 'rerank' && kb.rerankEnabled && kb.rerankModel) {
     const isLocal = kb.rerankSource === 'local';
-    const apiKey = isLocal ? '' : kb.rerankApiKey || String(core?.api_key || '').trim();
+    const apiKey = isLocal ? '' : kb.rerankApiKey;
     const apiBase = isLocal
       ? toOllamaNativeBaseUrl(kb.ollamaBaseUrl)
-      : normalizeBaseUrl(kb.rerankApiBase || String(core?.api_base || ''));
+      : normalizeBaseUrl(kb.rerankApiBase);
     if (isLocal || apiKey) {
       return {
         scene: 'rerank',
-        providerId: 'legacy-kb',
-        providerName: isLocal ? '本机 Ollama' : '知识库配置',
+        providerId: 'kb-settings',
+        providerName: isLocal ? '本地 Ollama' : '知识库配置',
         kind: isLocal ? 'ollama' : 'openai_compat',
         apiBase,
         apiKey,
@@ -659,12 +483,12 @@ export async function resolveModelForScene(
   }
 
   if (scene === 'vlm' && kb.vlmEnabled && kb.vlmModel) {
-    const apiKey = kb.vlmApiKey || String(core?.api_key || '').trim();
-    const apiBase = normalizeBaseUrl(kb.vlmApiBase || String(core?.api_base || ''));
+    const apiKey = kb.vlmApiKey;
+    const apiBase = normalizeBaseUrl(kb.vlmApiBase);
     if (apiKey) {
       return {
         scene: 'vlm',
-        providerId: 'legacy-kb',
+        providerId: 'kb-settings',
         providerName: '知识库配置',
         kind: 'openai_compat',
         apiBase,
@@ -698,7 +522,13 @@ export async function discoverOllamaModels(baseUrlInput?: string): Promise<{
       cache: 'no-store',
     });
     if (!res.ok) {
-      return { reachable: false, baseUrl, models: [], error: `HTTP ${res.status}` };
+      console.error('[Ollama] Discovery HTTP error:', { baseUrl, status: res.status });
+      return {
+        reachable: false,
+        baseUrl,
+        models: [],
+        error: '本地 Ollama 服务响应异常，请确认服务正常运行',
+      };
     }
     const json = (await res.json()) as {
       models?: Array<{ name?: string; size?: number }>;
@@ -713,11 +543,15 @@ export async function discoverOllamaModels(baseUrlInput?: string): Promise<{
       .filter((m) => Boolean(m.name));
     return { reachable: true, baseUrl, models };
   } catch (err) {
+    console.error('[Ollama] Discovery failed:', { baseUrl, err });
     return {
       reachable: false,
       baseUrl,
       models: [],
-      error: err instanceof Error ? err.message : '未检测到运行中的 Ollama 服务',
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? '连接本地 Ollama 超时，请确认服务已启动'
+          : '未检测到运行中的本地 Ollama 服务',
     };
   } finally {
     clearTimeout(timer);
@@ -777,7 +611,7 @@ export async function fetchProviderModels(params: {
   }
 
   if (!apiBase) {
-    return { ok: false, models: [], error: '请先填写接口地址 (Base URL)' };
+    return { ok: false, models: [], error: '请先填写接口地址' };
   }
 
   // 1. Ollama 原生 /api/tags 优先
@@ -812,11 +646,25 @@ export async function fetchProviderModels(params: {
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 120);
+      console.error('[Models] Fetch models HTTP error:', {
+        endpoint,
+        status: res.status,
+        body: text.slice(0, 300),
+      });
+      let error = `获取模型列表失败（状态码 ${res.status}），请检查接口地址或手动添加模型`;
+      if (res.status === 401 || res.status === 403) {
+        error = 'API 密钥无效或无权访问，请检查后重试';
+      } else if (res.status === 404) {
+        error = '未找到模型列表接口，请检查接口地址，或在下方手动添加模型';
+      } else if (res.status === 429) {
+        error = '请求过于频繁，请稍后再试';
+      } else if (res.status >= 500) {
+        error = 'AI 服务商暂时不可用，请稍后重试';
+      }
       return {
         ok: false,
         models: [],
-        error: `拉取失败 (HTTP ${res.status})${snippet ? `：${snippet}` : ''}`,
+        error,
       };
     }
 
@@ -848,18 +696,17 @@ export async function fetchProviderModels(params: {
     return {
       ok: true,
       models,
-      error: models.length === 0 ? '接口返回了空的模型列表' : undefined,
+      error: models.length === 0 ? '未获取到可用模型，可在下方手动添加' : undefined,
     };
   } catch (err) {
+    console.error('[Models] Fetch models failed:', { endpoint, err });
     return {
       ok: false,
       models: [],
       error:
         err instanceof Error && err.name === 'AbortError'
-          ? '请求超时，请检查接口地址与网络'
-          : err instanceof Error
-          ? err.message
-          : '无法连接到模型接口',
+          ? '获取模型列表超时，请检查网络和接口地址'
+          : '无法连接到该接口地址，请检查网络或配置是否正确',
     };
   } finally {
     clearTimeout(timer);

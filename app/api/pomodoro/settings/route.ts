@@ -21,7 +21,7 @@ export async function GET() {
     return NextResponse.json(normalizePomodoroSettings(row));
   } catch (error) {
     console.error('Failed to fetch pomodoro settings:', error);
-    return NextResponse.json({ error: 'Failed to fetch pomodoro settings' }, { status: 500 });
+    return NextResponse.json({ error: '读取专注设置失败，请稍后重试' }, { status: 500 });
   }
 }
 
@@ -60,6 +60,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (error) {
     console.error('Failed to save pomodoro settings:', error);
-    return NextResponse.json({ error: 'Failed to save pomodoro settings' }, { status: 500 });
+    return NextResponse.json({ error: '保存专注设置失败，请稍后重试' }, { status: 500 });
   }
 }

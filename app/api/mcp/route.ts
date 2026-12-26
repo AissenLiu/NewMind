@@ -74,13 +74,13 @@ async function handle(request: Request): Promise<Response> {
       tool_name: 'mcp_gate',
       args: { method: request.method },
       result_summary: {
-        action_label: 'MCP 服务已暂停（拦截）',
+        action_label: '已拦截（外部 AI 连接已暂停）',
         layers_hit: [],
         hit_count: 0,
         items: [],
       },
       ok: false,
-      error: 'NewMind MCP 服务已在权限管控中暂停',
+      error: '你已暂停外部 AI 连接',
       duration_ms: 0,
       client_origin: clientName,
     });
@@ -89,7 +89,7 @@ async function handle(request: Request): Promise<Response> {
         jsonrpc: '2.0',
         error: {
           code: -32003,
-          message: 'NewMind MCP 服务已在权限管控中暂停，请在 Context「权限管控」中重新开启。',
+          message: 'NewMind 外部 AI 连接已暂停，请在 NewMind 的「AI 连接 → 访问权限」中重新开启。',
         },
         id: null,
       }),

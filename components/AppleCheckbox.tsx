@@ -29,8 +29,8 @@ export default function AppleCheckbox({
     shape === 'circle'
       ? 'rounded-full'
       : size === 'sm'
-        ? 'rounded-[4.5px]'
-        : 'rounded-[6px]';
+        ? 'rounded-[5px]'
+        : 'rounded-[var(--radius-xs)]';
   const checkedCls =
     tone === 'muted'
       ? 'bg-gray-400 border-gray-400 text-[#ffffff]'

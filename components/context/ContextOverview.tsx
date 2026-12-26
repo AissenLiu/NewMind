@@ -113,7 +113,7 @@ export default function ContextOverview() {
     } else if (searchParams.get('sessions') === '1') {
       setOverlayMode('sessions');
     } else if (searchParams.get('privacy') === '1') {
-      setOverlayMode('privacy');
+      openContextAccessModal('privacy');
     } else if (searchParams.get('observe') === '1') {
       const client = searchParams.get('client')?.trim() || null;
       setObserveClient(client);
@@ -257,16 +257,16 @@ export default function ContextOverview() {
 
   return (
     <div className="flex h-full w-full flex-col bg-[var(--surface-canvas)] overflow-hidden">
-      {/* 极简顶栏 */}
+      {/* 统一 52px 顶栏 */}
       <header
         data-tauri-drag-region
-        className="h-12 px-6 border-b border-[var(--border-hairline)] flex items-center justify-between gap-4 shrink-0"
+        className="h-[52px] px-6 border-b border-[var(--border-hairline)] flex items-center justify-between gap-4 shrink-0"
       >
         <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-[14.5px] font-semibold tracking-[-0.015em] text-gray-900 shrink-0">
+          <h1 className="text-[16px] font-semibold tracking-[-0.018em] text-gray-900 shrink-0">
             AI 连接
           </h1>
-          <span className="hidden sm:inline-block h-3.5 w-[1px] bg-[var(--border-hairline)] shrink-0" />
+          <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--border-hairline)] shrink-0" />
           <span className="hidden sm:inline text-[12px] text-gray-400 truncate">
             让外部 AI 读懂你的待办、笔记、资料与历史对话
           </span>
@@ -276,24 +276,24 @@ export default function ContextOverview() {
           <button
             type="button"
             onClick={() => openObserveModal()}
-            className="apple-btn-secondary h-8 px-3 text-[12px]"
+            className="apple-btn-secondary h-8 px-3 text-[13px] cursor-pointer"
           >
             <Activity className="h-3.5 w-3.5" />
             访问记录
           </button>
           <button
             type="button"
-            onClick={openContextAccessModal}
-            className={`apple-btn-secondary h-8 px-3 text-[12px] ${
-              isPaused ? 'border-red-500/40 text-red-600 dark:text-red-400' : ''
+            onClick={() => openContextAccessModal('access')}
+            className={`apple-btn-secondary h-8 px-3 text-[13px] cursor-pointer ${
+              isPaused ? 'border-[var(--apple-red)]/40 text-[var(--apple-red)]' : ''
             }`}
           >
             <Shield className="h-3.5 w-3.5" />
-            <span>{isPaused ? '已暂停' : '访问权限'}</span>
+            <span>{isPaused ? '已暂停' : '权限与隐私'}</span>
             {summary?.restricted && (
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  isPaused ? 'bg-red-500' : 'bg-amber-500'
+                  isPaused ? 'bg-[var(--apple-red)]' : 'bg-[var(--apple-orange)]'
                 }`}
               />
             )}
@@ -301,7 +301,7 @@ export default function ContextOverview() {
           <button
             type="button"
             onClick={openContextConnectModal}
-            className="apple-btn-primary h-8 px-3 text-[12px]"
+            className="apple-btn-primary h-8 px-3 text-[13px] cursor-pointer"
           >
             <Plug className="h-3.5 w-3.5" />
             接入外部 AI
@@ -316,7 +316,6 @@ export default function ContextOverview() {
           agents={activeAgents}
           lake={{
             totalIndexedItems,
-            projectsCount: data.counts.projectsCount,
             todayMcpCalls: data.counts.todayMcpCalls,
             hasLiveTraffic,
           }}
@@ -326,7 +325,7 @@ export default function ContextOverview() {
       </div>
 
       {/* 底部极简状态条 */}
-      <footer className="h-11 px-6 border-t border-[var(--border-hairline)] bg-[var(--surface-inspector)]/85 backdrop-blur-md flex items-center justify-between gap-4 shrink-0 text-[11.5px]">
+      <footer className="h-11 px-6 border-t border-[var(--border-hairline)] bg-[var(--surface-inspector)]/85 backdrop-blur-md flex items-center justify-between gap-4 shrink-0 text-[12px]">
         <button
           type="button"
           onClick={() => openObserveModal(latestTrace?.client)}
@@ -337,8 +336,8 @@ export default function ContextOverview() {
             className={`h-1.5 w-1.5 rounded-full shrink-0 ${
               latestTrace
                 ? latestTrace.ok
-                  ? 'bg-emerald-500'
-                  : 'bg-red-500'
+                  ? 'bg-[var(--apple-green)]'
+                  : 'bg-[var(--apple-red)]'
                 : 'bg-gray-300 dark:bg-gray-700'
             }`}
           />
@@ -352,7 +351,7 @@ export default function ContextOverview() {
                 <span className="text-gray-500">{latestTrace.actionLabel}</span>
               )}
               {latestTrace.layersHit.length > 0 && (
-                <span className="ml-2 text-emerald-700 dark:text-emerald-400">
+                <span className="ml-2 text-[var(--apple-green)]">
                   命中{' '}
                   {latestTrace.layersHit
                     .map((l) => {
@@ -368,14 +367,6 @@ export default function ContextOverview() {
               已就绪 · 接入外部 AI 后这里会显示最新访问动态
             </p>
           )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setOverlayMode('privacy')}
-          className="inline-flex items-center gap-1 text-gray-500 hover:text-gray-900 transition-colors cursor-pointer shrink-0"
-        >
-          隐私规则
         </button>
       </footer>
 

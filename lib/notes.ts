@@ -14,32 +14,13 @@ export type NoteRecord = {
   content: string;
   folder_id: string | null;
   is_pinned: boolean;
-  is_daily: boolean;
-  daily_date: string | null;
   word_count: number;
   tags: string[];
   created_at: string;
   updated_at: string;
 };
 
-export type NoteBacklink = {
-  source_id: string;
-  source_title: string;
-  source_folder_id: string | null;
-  context_snippet: string;
-  updated_at: string;
-};
-
-export type NoteOutgoingLink = {
-  target_id: string | null;
-  target_title: string;
-  exists: boolean;
-};
-
-export type NoteDetail = NoteRecord & {
-  backlinks: NoteBacklink[];
-  outgoing_links: NoteOutgoingLink[];
-};
+export type NoteDetail = NoteRecord;
 
 export type NoteTagCount = {
   tag: string;
@@ -53,39 +34,10 @@ export type NoteOutlineItem = {
   from: number;
 };
 
-export type NoteGraphNode = {
-  id: string;
-  title: string;
-  folder_id: string | null;
-  is_daily: boolean;
-  is_pinned: boolean;
-  exists: boolean;
-  tags: string[];
-  link_count: number;
-};
-
-export type NoteGraphEdge = {
-  source: string;
-  target: string;
-};
-
-export type NoteGraphData = {
-  nodes: NoteGraphNode[];
-  edges: NoteGraphEdge[];
-};
-
-export type ParsedWikilink = {
-  raw: string;
-  targetTitle: string;
-  heading: string | null;
-  alias: string | null;
-  contextSnippet: string;
-};
-
 export function normalizeNoteTitle(title: unknown, content?: unknown): string {
   const titleText = typeof title === 'string' ? title.trim() : '';
   if (titleText) {
-    return titleText.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || '未命名笔记';
+    return titleText.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || '无标题';
   }
 
   const contentText = typeof content === 'string' ? stripFrontmatter(content).trim() : '';
@@ -95,16 +47,16 @@ export function normalizeNoteTitle(title: unknown, content?: unknown): string {
     .find(Boolean);
 
   if (firstLine) {
-    return firstLine.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || '未命名笔记';
+    return firstLine.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || '无标题';
   }
 
-  return '未命名笔记';
+  return '无标题';
 }
 
 export function normalizeFolderName(name: unknown): string {
   const text = typeof name === 'string' ? name.trim() : '';
   const cleaned = text.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim();
-  return cleaned.slice(0, 60) || '未命名文件夹';
+  return cleaned.slice(0, 60) || '新建文件夹';
 }
 
 export function stripFrontmatter(content: string): string {
@@ -178,48 +130,6 @@ function stripCodeBlocks(content: string): string {
     block.replace(/[^\n]/g, ' ')
   );
   return withoutFences.replace(/`[^`\n]+`/g, (span) => ' '.repeat(span.length));
-}
-
-export function extractWikilinks(content: string): ParsedWikilink[] {
-  const safeContent = stripCodeBlocks(stripFrontmatter(content));
-  const lines = safeContent.split(/\r?\n/);
-  const results: ParsedWikilink[] = [];
-  const seen = new Set<string>();
-  const re = /(?<!!)\[\[([^[\]\n]+)\]\]/g;
-
-  for (const line of lines) {
-    let match: RegExpExecArray | null;
-    re.lastIndex = 0;
-    while ((match = re.exec(line)) !== null) {
-      const inner = match[1].trim();
-      if (!inner) continue;
-
-      const [targetPart, aliasPart] = inner.split('|');
-      const [noteTitlePart, headingPart] = targetPart.split('#');
-      const targetTitle = noteTitlePart.trim();
-      if (!targetTitle) continue;
-
-      const dedupeKey = targetTitle.toLowerCase();
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-
-      const snippet = line
-        .replace(/\[\[([^[\]|]+)\|([^[\]]+)\]\]/g, '$2')
-        .replace(/\[\[([^[\]]+)\]\]/g, '$1')
-        .trim()
-        .slice(0, 160);
-
-      results.push({
-        raw: match[0],
-        targetTitle,
-        heading: headingPart?.trim() || null,
-        alias: aliasPart?.trim() || null,
-        contextSnippet: snippet,
-      });
-    }
-  }
-
-  return results;
 }
 
 export function extractNoteTags(content: string): string[] {

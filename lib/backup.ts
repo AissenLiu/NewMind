@@ -13,7 +13,6 @@ export interface BackupManifest {
   counts: {
     tasks: number;
     notes: number;
-    memories: number;
     sessions: number;
   };
 }
@@ -48,10 +47,9 @@ export async function createConsistentBackupZip(): Promise<{
     // 原子化一致性整库快照：自动合并 WAL 日志并压缩碎片，安全无锁冲突
     await db.exec(`VACUUM INTO '${escapeSqlString(snapshotPath)}'`);
 
-    const [tasksRow, notesRow, memRow, sessRow] = await Promise.all([
+    const [tasksRow, notesRow, sessRow] = await Promise.all([
       db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM tasks`),
       db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM notes`),
-      db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM brain_memories`),
       db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM agent_sessions`),
     ]);
 
@@ -85,7 +83,6 @@ export async function createConsistentBackupZip(): Promise<{
       counts: {
         tasks: Number(tasksRow?.c ?? 0),
         notes: Number(notesRow?.c ?? 0),
-        memories: Number(memRow?.c ?? 0),
         sessions: Number(sessRow?.c ?? 0),
       },
     };
@@ -143,11 +140,11 @@ export function inspectBackupZip(zipBytes: Uint8Array): {
     const entries = unzipSync(zipBytes);
     const dbFile = entries['database.sqlite'];
     if (!dbFile || dbFile.byteLength < 100) {
-      return { valid: false, dbSizeBytes: 0, assetsCount: 0, error: '备份包缺少有效的 database.sqlite 文件' };
+      return { valid: false, dbSizeBytes: 0, assetsCount: 0, error: '备份文件不完整，缺少核心数据' };
     }
     const header = Buffer.from(dbFile.slice(0, 16)).toString('utf8');
     if (!header.startsWith('SQLite format 3')) {
-      return { valid: false, dbSizeBytes: 0, assetsCount: 0, error: 'database.sqlite 文件头校验失败，非合法 SQLite 数据库' };
+      return { valid: false, dbSizeBytes: 0, assetsCount: 0, error: '备份文件已损坏或格式不受支持' };
     }
 
     let manifest: BackupManifest | undefined;
@@ -163,11 +160,12 @@ export function inspectBackupZip(zipBytes: Uint8Array): {
       assetsCount,
     };
   } catch (err) {
+    console.error('Failed to inspect backup zip:', err);
     return {
       valid: false,
       dbSizeBytes: 0,
       assetsCount: 0,
-      error: err instanceof Error ? err.message : '无法解析备份压缩包',
+      error: '无法读取备份文件，请确认上传的是有效的 NewMind 备份压缩包',
     };
   }
 }

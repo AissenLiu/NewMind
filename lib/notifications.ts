@@ -1,6 +1,6 @@
 'use client';
 
-export const TASKS_CHANGED_EVENT = 'focusflow:tasks-changed';
+export const TASKS_CHANGED_EVENT = 'newmind:tasks-changed';
 
 export function notifyTasksChanged() {
   if (typeof window !== 'undefined') {
@@ -57,7 +57,7 @@ export function playChime(kind: 'reminder' | 'pomodoro' = 'reminder') {
   }
 }
 
-export const WIDGETS_CHANGED_EVENT = 'focusflow:widgets-changed';
+export const WIDGETS_CHANGED_EVENT = 'newmind:widgets-changed';
 
 export function notifyWidgetsChanged() {
   if (typeof window !== 'undefined') {

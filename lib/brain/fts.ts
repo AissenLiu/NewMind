@@ -1,7 +1,7 @@
 import { getDb } from '@/lib/db';
 import { tokenizeBilingual } from '@/lib/brain/strength';
 
-export type FtsLayer = 'brain' | 'notes' | 'tasks' | 'sessions';
+export type FtsLayer = 'notes' | 'tasks' | 'sessions';
 
 export interface FtsHit {
   entity_id: string;
@@ -80,35 +80,6 @@ function normalizeBm25Score(bm25: number): number {
   const raw = Number.isFinite(bm25) ? bm25 : 0;
   const sig = 1 / (1 + Math.exp((raw + 2.8) / 1.6));
   return Math.max(0.05, Math.min(0.98, sig));
-}
-
-export async function upsertFtsMemory(mem: {
-  id: string;
-  project_key?: string;
-  kind: string;
-  status: string;
-  text: string;
-  why?: string;
-  tags?: string[];
-}): Promise<void> {
-  const db = await getDb();
-  await db.run(`DELETE FROM fts_brain_memories WHERE entity_id = ?`, [mem.id]);
-  if (mem.status !== 'active') return;
-
-  const titleText = mem.text.split('\n')[0].slice(0, 140);
-  const bodyText = [mem.text, mem.why || '', (mem.tags || []).join(' ')].filter(Boolean).join('\n');
-  const searchTokens = buildBilingualSearchTokens(`${titleText} ${bodyText}`);
-
-  await db.run(
-    `INSERT INTO fts_brain_memories (entity_id, project_key, kind, title_text, body_text, search_tokens)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [mem.id, mem.project_key || '', mem.kind, titleText, bodyText, searchTokens]
-  );
-}
-
-export async function deleteFtsMemory(id: string): Promise<void> {
-  const db = await getDb();
-  await db.run(`DELETE FROM fts_brain_memories WHERE entity_id = ?`, [id]);
 }
 
 export async function upsertFtsNote(note: {
@@ -219,10 +190,8 @@ export async function ensureFtsBackfilled(): Promise<void> {
   if (globalForFts.__newmindFtsBackfillPromise) return globalForFts.__newmindFtsBackfillPromise;
   globalForFts.__newmindFtsBackfillPromise = (async () => {
     const db = await getDb();
-    const [memMain, memFts, noteMain, noteFts, taskMain, taskFts, sessMain, sessFts] =
+    const [noteMain, noteFts, taskMain, taskFts, sessMain, sessFts] =
       await Promise.all([
-        db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM brain_memories WHERE status = 'active'`),
-        db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM fts_brain_memories`),
         db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM notes`),
         db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM fts_notes`),
         db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM tasks`),
@@ -232,27 +201,6 @@ export async function ensureFtsBackfilled(): Promise<void> {
       ]);
 
     await db.transaction(async () => {
-      if ((memMain?.c ?? 0) > 0 && (memFts?.c ?? 0) === 0) {
-        const rows = (await db.all(
-          `SELECT id, project_key, kind, status, text, why, tags_json FROM brain_memories WHERE status = 'active'`
-        )) as Array<Record<string, unknown>>;
-        for (const r of rows) {
-          let tags: string[] = [];
-          try {
-            tags = JSON.parse(String(r.tags_json || '[]'));
-          } catch {}
-          await upsertFtsMemory({
-            id: String(r.id),
-            project_key: String(r.project_key || ''),
-            kind: String(r.kind || 'fact'),
-            status: 'active',
-            text: String(r.text || ''),
-            why: String(r.why || ''),
-            tags,
-          });
-        }
-      }
-
       if ((noteMain?.c ?? 0) > 0 && (noteFts?.c ?? 0) === 0) {
         const [rows, allTags] = await Promise.all([
           db.all(`SELECT id, folder_id, title, content FROM notes`) as Promise<
@@ -340,9 +288,7 @@ export async function searchFtsLayer(
   const db = await getDb();
   const limit = Math.min(60, Math.max(1, options?.limit ?? 20));
   const table =
-    layer === 'brain'
-      ? 'fts_brain_memories'
-      : layer === 'notes'
+    layer === 'notes'
       ? 'fts_notes'
       : layer === 'tasks'
       ? 'fts_tasks'
@@ -362,7 +308,7 @@ export async function searchFtsLayer(
          WHERE ${table} MATCH ?`;
     const params: unknown[] = checkExact ? [qLower, matchExpr] : [matchExpr];
 
-    if (options?.projectKey && (layer === 'brain' || layer === 'sessions')) {
+    if (options?.projectKey && layer === 'sessions') {
       sql += ` AND (project_key = '' OR project_key = ?)`;
       params.push(options.projectKey);
     }

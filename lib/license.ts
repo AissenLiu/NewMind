@@ -48,9 +48,7 @@ export type LicenseStatus = {
 };
 
 function getPublicKeyPem(): string {
-  const envKey =
-    process.env.NEWMIND_LICENSE_PUBLIC_KEY?.trim() ||
-    process.env.FOCUSFLOW_LICENSE_PUBLIC_KEY?.trim();
+  const envKey = process.env.NEWMIND_LICENSE_PUBLIC_KEY?.trim();
   if (envKey) return envKey.replace(/\\n/g, '\n');
   return LICENSE_PUBLIC_KEY_PEM;
 }
@@ -63,18 +61,18 @@ export function maskLicenseKey(rawKey: string): string {
 
 export function verifyLicenseKey(rawKey: unknown): LicenseVerifyResult {
   if (typeof rawKey !== 'string') {
-    return { valid: false, error: '请输入有效的激活码' };
+    return { valid: false, error: '请输入激活码' };
   }
 
   const trimmed = rawKey.trim().replace(/\s+/g, '');
   if (!trimmed.startsWith('NMPRO-')) {
-    return { valid: false, error: '激活码格式不正确（应以 NMPRO- 开头）' };
+    return { valid: false, error: '激活码格式有误，应以 NMPRO- 开头' };
   }
 
   const body = trimmed.slice('NMPRO-'.length);
   const parts = body.split('.');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    return { valid: false, error: '激活码结构不完整，请确认复制完整' };
+    return { valid: false, error: '激活码不完整，请检查是否完整复制' };
   }
 
   const [payloadB64, sigB64] = parts;
@@ -89,7 +87,7 @@ export function verifyLicenseKey(rawKey: unknown): LicenseVerifyResult {
     );
 
     if (!verified) {
-      return { valid: false, error: '激活码校验失败，请检查是否输入有误' };
+      return { valid: false, error: '激活码无效，请核对后重新输入' };
     }
 
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Record<
@@ -98,7 +96,7 @@ export function verifyLicenseKey(rawKey: unknown): LicenseVerifyResult {
     >;
 
     if (parsed.tier !== 'pro' || typeof parsed.holder !== 'string' || !parsed.holder.trim()) {
-      return { valid: false, error: '激活码授权信息无效' };
+      return { valid: false, error: '激活码无效，请联系客服核对' };
     }
 
     return {
@@ -112,16 +110,13 @@ export function verifyLicenseKey(rawKey: unknown): LicenseVerifyResult {
       },
     };
   } catch {
-    return { valid: false, error: '无法解析激活码，请确认复制完整' };
+    return { valid: false, error: '无法识别该激活码，请检查是否完整复制' };
   }
 }
 
 async function ensureSettingsRow() {
   const db = await getDb();
-  await db.run(
-    `INSERT OR IGNORE INTO settings (id, api_base, api_key, model, app_icon, license_key)
-     VALUES (1, 'https://api.openai.com/v1', '', 'gpt-4o', 'graphite', '')`
-  );
+  await db.run(`INSERT OR IGNORE INTO settings (id, license_key) VALUES (1, '')`);
   return db;
 }
 
@@ -263,7 +258,7 @@ export async function startLocalTrial(): Promise<LicenseStatus> {
   if (current.licensed) return current;
   if (current.trialState === 'active') return current;
   if (current.trialState === 'expired') {
-    throw new Error('本机 14 天全功能试用已结束，已有数据仍可完整导出，输入 NMPRO- 激活码即可原地恢复全部能力');
+    throw new Error('14 天试用已到期，数据仍可随时导出，输入激活码即可继续使用全部功能');
   }
 
   const db = await ensureSettingsRow();

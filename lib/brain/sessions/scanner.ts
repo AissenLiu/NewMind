@@ -226,8 +226,8 @@ export async function scanLocalAgentSessions(options: {
         await tx.run(
           `INSERT INTO agent_sessions
            (id, agent_type, external_id, file_path, project_cwd, project_key, project_name, title,
-            message_count, cursor_offset, session_updated_at, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'discovered', ?, ?)`,
+            message_count, session_updated_at, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?, ?)`,
           [
             id,
             item.agentType,
@@ -273,7 +273,6 @@ export async function scanLocalAgentSessions(options: {
           `UPDATE agent_sessions
            SET file_path = ?, project_cwd = COALESCE(NULLIF(?, ''), project_cwd),
                project_key = ?, project_name = ?, title = ?, message_count = ?, session_updated_at = ?,
-               status = CASE WHEN ? = 1 AND status = 'distilled' THEN 'discovered' ELSE status END,
                updated_at = ?
            WHERE id = ?`,
           [
@@ -284,7 +283,6 @@ export async function scanLocalAgentSessions(options: {
             item.title,
             item.messageCount,
             item.updatedAt,
-            hasNewContent ? 1 : 0,
             now,
             existing.id,
           ]
@@ -469,8 +467,8 @@ export async function importWebConversations(params: {
     await db.run(
       `INSERT OR IGNORE INTO agent_sessions
        (id, agent_type, external_id, file_path, project_cwd, project_key, project_name, title,
-        message_count, cursor_offset, session_updated_at, status, raw_transcript, created_at, updated_at)
-       VALUES (?, 'web_import', ?, '', '', ?, ?, ?, ?, 0, ?, 'discovered', ?, ?, ?)`,
+        message_count, session_updated_at, status, raw_transcript, created_at, updated_at)
+       VALUES (?, 'web_import', ?, '', '', ?, ?, ?, ?, ?, 'discovered', ?, ?, ?)`,
       [
         id,
         conv.externalId,
@@ -529,7 +527,7 @@ export async function listAgentSessions(
   const limit = Math.min(500, Math.max(1, options.limit ?? 200));
   const sql = `
     SELECT id, agent_type, external_id, file_path, project_cwd, project_key, project_name,
-           title, summary_text, message_count, cursor_offset, cursor_hash, last_distilled_at,
+           title, summary_text, message_count,
            session_updated_at, status, last_error, created_at, updated_at
     FROM agent_sessions
     ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
@@ -540,84 +538,8 @@ export async function listAgentSessions(
   return (await db.all(sql, [...params, limit])) as AgentSessionRecord[];
 }
 
-export async function readSessionTranscriptSlice(
-  sessionId: string,
-  budgetBytes = 24_000
-): Promise<{
-  session: AgentSessionRecord;
-  contextTurns: TranscriptTurn[];
-  newTurns: TranscriptTurn[];
-  nextCursorOffset: number;
-  nextCursorHash: string;
-  totalTurns: number;
-  hasMore: boolean;
-}> {
-  const db = await getDb();
-  const row = (await db.get(`SELECT * FROM agent_sessions WHERE id = ?`, [sessionId])) as
-    | (AgentSessionRecord & { raw_transcript?: string })
-    | undefined;
-
-  if (!row) {
-    throw new Error('会话记录不存在');
-  }
-
-  let turns: TranscriptTurn[] = [];
-  if (row.agent_type === 'web_import') {
-    try {
-      turns = JSON.parse(row.raw_transcript || '[]') as TranscriptTurn[];
-    } catch {
-      turns = [];
-    }
-  } else {
-    const adapter = LOCAL_SESSION_ADAPTERS[row.agent_type];
-    if (adapter && row.file_path) {
-      turns = await adapter.readTurns(row.file_path, row.external_id);
-    }
-  }
-
-  let startOffset = Math.max(0, row.cursor_offset || 0);
-  if (startOffset > turns.length) {
-    startOffset = 0;
-  } else if (startOffset > 0 && row.cursor_hash) {
-    const checkSlice = turns.slice(Math.max(0, startOffset - 4), startOffset);
-    const checkHash = hashTurns(checkSlice);
-    if (checkHash !== row.cursor_hash) {
-      startOffset = 0;
-    }
-  }
-
-  const contextTurns =
-    startOffset > 0 ? turns.slice(Math.max(0, startOffset - 2), startOffset) : [];
-  const newTurns: TranscriptTurn[] = [];
-  let bytes = 0;
-  let endOffset = startOffset;
-
-  for (let i = startOffset; i < turns.length; i++) {
-    const turn = turns[i];
-    const turnBytes = Buffer.byteLength(turn.text, 'utf8') + 32;
-    if (newTurns.length > 0 && bytes + turnBytes > budgetBytes) {
-      break;
-    }
-    newTurns.push(turn);
-    bytes += turnBytes;
-    endOffset = i + 1;
-  }
-
-  const nextHash = hashTurns(turns.slice(Math.max(0, endOffset - 4), endOffset));
-
-  return {
-    session: row,
-    contextTurns,
-    newTurns,
-    nextCursorOffset: endOffset,
-    nextCursorHash: nextHash,
-    totalTurns: turns.length,
-    hasMore: endOffset < turns.length,
-  };
-}
-
 /**
- * 读取会话完整原文用于 UI 预览与 MCP read_item（不受增量提炼 cursor_offset 截断，并应用脱敏保护）。
+ * 读取会话完整原文用于 UI 预览与 MCP read_item（应用脱敏保护）。
  * - 传入 page（>=1）时按时间顺序分页返回（每页 pageSize 轮，默认 30）；
  * - 未传 page 时返回最近 limit 轮（默认 80）。
  */

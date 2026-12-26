@@ -68,7 +68,7 @@ const TAG_COLORS = [
   '#64748b',
 ];
 
-const RIGHT_PANEL_STORAGE_KEY = 'focusflow-right-panel-collapsed';
+const RIGHT_PANEL_STORAGE_KEY = 'newmind-right-panel-collapsed';
 
 export default function Home() {
   const now = useNow();
@@ -167,7 +167,7 @@ export default function Home() {
       const res = await fetch('/api/tasks', { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data?.error || '加载任务失败');
+        throw new Error(data?.error || '加载待办失败');
       }
       setTaskGroups(Array.isArray(data) ? data : []);
     } catch (e) {
@@ -750,10 +750,6 @@ export default function Home() {
     await patchTaskLocalAndRemote(taskId, {
       reminder_time: data.reminder_time,
       reminder_type: data.reminder_type,
-      bot_id: data.bot_id,
-      bot_mentions: data.bot_mentions,
-      bot_mention_all: data.bot_mention_all,
-      bot_custom_message: data.bot_custom_message,
       is_reminded: false,
     });
   };
@@ -924,13 +920,13 @@ export default function Home() {
 
   return (
     <div className="flex-1 flex flex-col w-full h-full min-w-0 min-h-0 bg-[var(--surface-canvas)] relative">
-      {/* 48px 极简顶栏（与 PageShell 统一 px-6 对齐） */}
+      {/* 52px 统一顶栏（与全站 PageShell & Sidebar 严格齐平） */}
       <header
         data-tauri-drag-region
-        className="h-12 shrink-0 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-6"
+        className="h-[52px] shrink-0 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-6"
       >
-        <div className="flex items-center gap-3.5 min-w-0">
-          <h1 className="text-[14.5px] font-semibold tracking-[-0.015em] text-gray-900 shrink-0">
+        <div className="flex items-center gap-4 min-w-0">
+          <h1 className="text-[16px] font-semibold tracking-[-0.018em] text-gray-900 shrink-0">
             今日待办
           </h1>
 
@@ -940,7 +936,7 @@ export default function Home() {
                 key={option.key}
                 type="button"
                 onClick={() => setCompletionFilter(option.key)}
-                className={`rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium transition-all ${
+                className={`rounded-[var(--radius-sm)] px-3 py-1 text-[12px] font-medium transition-all cursor-pointer ${
                   completionFilter === option.key
                     ? 'apple-segment-active'
                     : 'text-gray-500 hover:text-gray-800'
@@ -958,14 +954,14 @@ export default function Home() {
             <button
               type="button"
               onClick={handleToggleAllGroups}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 active:scale-95 transition-all cursor-pointer"
-              title={hasCollapsedDisplayedGroup ? '一键展开全部分组' : '一键折叠全部分组'}
-              aria-label={hasCollapsedDisplayedGroup ? '一键展开全部分组' : '一键折叠全部分组'}
+              className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 active:scale-95 transition-all cursor-pointer"
+              title={hasCollapsedDisplayedGroup ? '展开全部分组' : '折叠全部分组'}
+              aria-label={hasCollapsedDisplayedGroup ? '展开全部分组' : '折叠全部分组'}
             >
               {hasCollapsedDisplayedGroup ? (
-                <ChevronsUpDown className="w-3.5 h-3.5" />
+                <ChevronsUpDown className="w-4 h-4" />
               ) : (
-                <ChevronsDownUp className="w-3.5 h-3.5" />
+                <ChevronsDownUp className="w-4 h-4" />
               )}
             </button>
           )}
@@ -979,17 +975,17 @@ export default function Home() {
                   e.stopPropagation();
                   setShowTagFilterMenu((prev) => !prev);
                 }}
-                className={`relative flex h-7 w-7 items-center justify-center rounded-lg transition-all active:scale-95 ${
+                className={`relative flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-all active:scale-95 cursor-pointer ${
                   filterTag
-                    ? 'bg-emerald-50 text-emerald-600'
+                    ? 'bg-[var(--apple-green-soft)] text-[var(--apple-green)]'
                     : 'text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
                 }`}
                 title={filterTag ? `当前标签筛选：#${filterTag}` : '按标签筛选'}
                 aria-label="按标签筛选"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <SlidersHorizontal className="w-4 h-4" />
                 {filterTag && (
-                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--apple-green)]" />
                 )}
               </button>
 
@@ -1007,7 +1003,7 @@ export default function Home() {
                       setFilterTag('');
                       setShowTagFilterMenu(false);
                     }}
-                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] transition-colors ${
+                    className={`w-full flex items-center justify-between rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
                       !filterTag
                         ? 'bg-[var(--surface-subtle)] font-medium text-gray-900'
                         : 'text-gray-600 hover:bg-[var(--surface-hover)]'
@@ -1023,7 +1019,7 @@ export default function Home() {
                         setFilterTag(filterTag === tag.text ? '' : tag.text);
                         setShowTagFilterMenu(false);
                       }}
-                      className={`w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] transition-colors ${
+                      className={`w-full flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
                         filterTag === tag.text
                           ? 'bg-[var(--surface-subtle)] font-medium text-gray-900'
                           : 'text-gray-600 hover:bg-[var(--surface-hover)]'
@@ -1044,9 +1040,9 @@ export default function Home() {
           <button
             type="button"
             onClick={toggleRightPanel}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 active:scale-95 transition-all"
-            title={rightPanelCollapsed ? '展开日历与小组件栏' : '收起日历与小组件栏'}
-            aria-label={rightPanelCollapsed ? '展开日历与小组件栏' : '收起日历与小组件栏'}
+            className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 active:scale-95 transition-all cursor-pointer"
+            title={rightPanelCollapsed ? '展开右侧栏' : '收起右侧栏'}
+            aria-label={rightPanelCollapsed ? '展开右侧栏' : '收起右侧栏'}
           >
             {rightPanelCollapsed ? (
               <PanelRightOpen className="w-4 h-4" />
@@ -1065,10 +1061,10 @@ export default function Home() {
             onScroll={handleListScroll}
             className="flex-1 overflow-y-auto min-h-0"
           >
-            <div className="w-full max-w-3xl mx-auto px-7 sm:px-10 pb-16 flex flex-col min-h-full">
+            <div className="w-full max-w-[720px] mx-auto px-6 sm:px-8 pb-16 flex flex-col min-h-full">
               {/* Sticky 吸顶 Spotlight 质感输入条 */}
               <div
-                className={`sticky top-0 z-20 pt-5 pb-4 -mx-3 px-3 transition-all ${
+                className={`sticky top-0 z-20 pt-6 pb-4 -mx-3 px-3 transition-all ${
                   isScrolled
                     ? 'bg-[var(--surface-canvas)]/88 backdrop-blur-xl border-b border-[var(--border-hairline)]'
                     : 'bg-[var(--surface-canvas)]'
@@ -1076,8 +1072,8 @@ export default function Home() {
                 ref={inputContainerRef}
               >
                 <div
-                  className={`flex items-center gap-2.5 bg-[var(--surface-subtle)] border border-transparent hover:border-[var(--border-hairline)] px-4 py-2.5 focus-within:bg-[var(--surface-elevated)] focus-within:border-[var(--border-control)] focus-within:shadow-[var(--ring-focus)] transition-all rounded-2xl ${
-                    isScrolled ? 'shadow-[0_2px_10px_rgba(15,23,42,0.04)]' : ''
+                  className={`flex items-center gap-2.5 h-11 bg-[var(--surface-subtle)] border border-transparent hover:border-[var(--border-hairline)] px-4 focus-within:bg-[var(--surface-elevated)] focus-within:border-[var(--border-control)] focus-within:shadow-[var(--ring-focus)] transition-all rounded-[var(--radius-lg)] ${
+                    isScrolled ? 'shadow-[var(--shadow-card)]' : ''
                   }`}
                 >
                   <Plus className="w-4 h-4 text-gray-400 shrink-0" />
@@ -1085,7 +1081,7 @@ export default function Home() {
                     ref={newTaskInputRef}
                     type="text"
                     placeholder="需要做些什么？按回车添加"
-                    className="flex-1 min-w-0 text-[13.5px] bg-transparent focus:outline-none placeholder:text-gray-400 text-gray-900"
+                    className="flex-1 min-w-0 text-[14px] bg-transparent focus:outline-none placeholder:text-gray-400 text-gray-900"
                     value={newTaskText}
                     onChange={handleInputChange}
                     onKeyDown={handleInputKeyDown}
@@ -1096,11 +1092,11 @@ export default function Home() {
                   <button
                     type="button"
                     onClick={() => setIsAiExtractOpen(true)}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-elevated)] hover:text-amber-600 active:scale-95 transition-all shrink-0"
-                    title="AI 从会议纪要/聊天记录智能提取待办"
+                    className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-elevated)] hover:text-[var(--apple-orange)] active:scale-95 transition-all shrink-0 cursor-pointer"
+                    title="AI 提取待办"
                     aria-label="AI 提取待办"
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
+                    <Sparkles className="w-4 h-4" />
                   </button>
 
                   <div className="relative shrink-0">
@@ -1110,12 +1106,12 @@ export default function Home() {
                         e.stopPropagation();
                         setShowDatePicker((prev) => !prev);
                       }}
-                      className={`relative flex items-center gap-1.5 h-7 px-2 rounded-lg text-[11.5px] font-medium border transition-all active:scale-95 ${
+                      className={`relative flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] text-[12px] font-medium border transition-all active:scale-95 cursor-pointer ${
                         showDatePicker
                           ? 'border-[var(--border-control)] bg-[var(--surface-elevated)] text-gray-900 shadow-2xs'
                           : followTodayForNewTask
                           ? 'border-transparent text-gray-500 hover:bg-[var(--surface-elevated)] hover:text-gray-900'
-                          : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          : 'border-transparent bg-[var(--apple-green-soft)] text-[var(--apple-green)]'
                       }`}
                       title={`新增到 ${selectedTaskDateLabel}`}
                       aria-label="选择新增待办日期"
@@ -1130,34 +1126,34 @@ export default function Home() {
 
                     {showDatePicker && (
                       <div
-                        className="apple-popover animate-apple-pop absolute right-0 top-full z-30 mt-2 w-56 p-3.5"
+                        className="apple-popover animate-apple-pop absolute right-0 top-full z-30 mt-2 w-60 p-4"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="mb-2 text-[12px] font-semibold text-gray-900">
+                        <div className="mb-2 text-[13px] font-semibold text-gray-900">
                           选择新增日期
                         </div>
                         <input
                           type="date"
                           value={selectedDateInput}
                           onChange={(e) => handleNewTaskDateChange(e.target.value)}
-                          className="apple-input py-1.5 text-[12.5px]"
+                          className="apple-input h-8 py-0 text-[13px]"
                           aria-label="新增待办日期"
                         />
-                        <div className="mt-2 text-[11px] text-gray-400">
-                          目标分组：{selectedTaskDateLabel}
+                        <div className="mt-2 text-[12px] text-gray-400">
+                          将添加到：{selectedTaskDateLabel}
                         </div>
                         <div className="mt-3 flex items-center justify-between">
                           <button
                             type="button"
                             onClick={() => handleNewTaskDateChange(todayDateInput)}
-                            className="text-[11.5px] font-medium text-emerald-600 hover:text-emerald-700"
+                            className="text-[12px] font-medium text-[var(--apple-green)] hover:opacity-80 cursor-pointer"
                           >
-                            恢复今天
+                            回到今天
                           </button>
                           <button
                             type="button"
                             onClick={() => setShowDatePicker(false)}
-                            className="text-[11.5px] text-gray-400 hover:text-gray-700"
+                            className="text-[12px] text-gray-400 hover:text-gray-700 cursor-pointer"
                           >
                             关闭
                           </button>
@@ -1176,27 +1172,27 @@ export default function Home() {
 
               {/* 激活中的筛选条件 Chips */}
               {hasActiveFilters && (
-                <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-3.5 py-2 text-[12px]">
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-3.5 py-2 text-[12px]">
                   <div className="flex flex-wrap items-center gap-1.5 text-gray-600">
                     <span className="text-gray-400">当前筛选：</span>
                     {filterDate && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-elevated)] border border-[var(--border-hairline)] px-2.5 py-0.5 text-[11.5px] text-gray-800">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-elevated)] border border-[var(--border-hairline)] px-2.5 py-0.5 text-[12px] text-gray-800">
                         {completionFilter === 'completed' ? '完成于 ' : ''}
                         {formatTaskGroupDate(filterDate)}
                         <button
                           onClick={() => setFilterDate(null)}
-                          className="text-gray-400 hover:text-gray-800"
+                          className="text-gray-400 hover:text-gray-800 cursor-pointer"
                         >
                           <X className="w-3 h-3" />
                         </button>
                       </span>
                     )}
                     {filterTag && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-elevated)] border border-[var(--border-hairline)] px-2.5 py-0.5 text-[11.5px] text-gray-800">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-elevated)] border border-[var(--border-hairline)] px-2.5 py-0.5 text-[12px] text-gray-800">
                         #{filterTag}
                         <button
                           onClick={() => setFilterTag('')}
-                          className="text-gray-400 hover:text-gray-800"
+                          className="text-gray-400 hover:text-gray-800 cursor-pointer"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -1206,7 +1202,7 @@ export default function Home() {
                   <button
                     type="button"
                     onClick={clearAllFilters}
-                    className="text-[11.5px] font-medium text-emerald-600 hover:text-emerald-700 shrink-0"
+                    className="text-[12px] font-medium text-[var(--apple-green)] hover:opacity-80 shrink-0 cursor-pointer"
                   >
                     清空筛选
                   </button>
@@ -1216,25 +1212,25 @@ export default function Home() {
               {/* 任务分组列表 */}
               <div className="flex-1 space-y-6 mt-1">
                 {displayedTaskGroups.length === 0 ? (
-                  <div className="text-center py-20 space-y-2">
-                    <p className="text-gray-400 text-[13px]">
+                  <div className="text-center py-20 space-y-2.5">
+                    <p className="text-gray-400 text-[14px]">
                       {hasActiveFilters
-                        ? '当前筛选条件下没有待办'
+                        ? '没有符合条件的待办'
                         : completionFilter === 'today'
-                        ? '今天还没有安排待办，在上方记下第一件事吧'
+                        ? '今天还没有待办，在上方添加一条吧'
                         : completionFilter === 'active'
-                        ? '太棒了，目前没有未完成的待办'
+                        ? '当前没有未完成的待办'
                         : completionFilter === 'completed'
-                        ? '还没有已完成的待办'
-                        : '还没有待办，在上方输入框记下今天的第一件事吧'}
+                        ? '暂无已完成的待办'
+                        : '还没有待办，在上方添加第一条吧'}
                     </p>
                     {completionFilter === 'today' && !hasActiveFilters && allTasksFlat.length > 0 && (
                       <button
                         type="button"
                         onClick={() => setCompletionFilter('all')}
-                        className="text-[12px] text-gray-500 hover:text-gray-900 underline underline-offset-4 cursor-pointer"
+                        className="text-[13px] text-gray-500 hover:text-gray-900 underline underline-offset-4 cursor-pointer"
                       >
-                        查看全部日期的任务
+                        查看全部待办
                       </button>
                     )}
                   </div>
@@ -1252,13 +1248,13 @@ export default function Home() {
                           if (!isCompletedView) e.preventDefault();
                         }}
                         onDrop={(e) => void handleGroupDrop(e, group.date)}
-                        className={`rounded-2xl transition-colors duration-500 ${
+                        className={`rounded-[var(--radius-lg)] transition-colors duration-500 ${
                           highlightGroupDate === group.date
-                            ? 'bg-amber-50/80 ring-1 ring-amber-200 px-3 py-2 -mx-3'
+                            ? 'bg-[var(--apple-orange-soft)] ring-1 ring-[var(--apple-orange)]/30 px-3 py-2 -mx-3'
                             : ''
                         }`}
                       >
-                        <div className="flex items-center justify-between pb-2 mb-1 border-b border-[var(--border-hairline)]">
+                        <div className="flex items-center justify-between pb-2 mb-1.5 border-b border-[var(--border-hairline)]">
                           <button
                             type="button"
                             onClick={() => {
@@ -1275,11 +1271,11 @@ export default function Home() {
                               }`}
                             />
                             <h3
-                              className={`text-[12px] font-semibold tracking-[-0.01em] ${
+                              className={`text-[13px] font-semibold tracking-[-0.01em] ${
                                 isPinnedGroup
-                                  ? 'text-orange-500'
+                                  ? 'text-[var(--apple-orange)]'
                                   : isCompletedView
-                                  ? 'text-emerald-600'
+                                  ? 'text-[var(--apple-green)]'
                                   : 'text-gray-500'
                               }`}
                             >
@@ -1288,7 +1284,7 @@ export default function Home() {
                                 : formatFriendlyGroupDate(group.date, now)}
                             </h3>
                           </button>
-                          <span className="text-[11px] text-gray-400 tabular-nums">
+                          <span className="text-[12px] text-gray-400 tabular-nums">
                             {group.tasks.length} 项
                           </span>
                         </div>
@@ -1318,7 +1314,7 @@ export default function Home() {
                                   key={task.id}
                                   className={`relative transition-all ${
                                     isExpanded
-                                      ? 'my-2.5 -mx-3 rounded-2xl border border-[var(--border-control)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card-float)]'
+                                      ? 'my-2.5 -mx-3 rounded-[var(--radius-lg)] border border-[var(--border-control)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card-float)]'
                                       : ''
                                   } ${hasOpenPopover ? 'z-30' : ''}`}
                                 >
@@ -1335,8 +1331,8 @@ export default function Home() {
                                     onContextMenu={(e) => handleContextMenu(e, task.id)}
                                     className={`relative flex items-center justify-between gap-3 group transition-colors ${
                                       isExpanded
-                                        ? 'px-3.5 py-2.5 rounded-t-2xl'
-                                        : 'rounded-xl py-2 px-2.5 -mx-2.5 hover:bg-[var(--surface-hover)]'
+                                        ? 'px-4 py-3 rounded-t-[var(--radius-lg)]'
+                                        : 'rounded-[var(--radius-md)] py-2.5 px-3 -mx-3 hover:bg-[var(--surface-hover)]'
                                     } ${
                                       draggedItem?.groupDate === group.date &&
                                       draggedItem?.taskId === task.id
@@ -1362,7 +1358,7 @@ export default function Home() {
                                             openInlineTagPopover(task);
                                           }}
                                           title="点击更改标签"
-                                          className="inline-flex items-center gap-1.5 px-2 py-[3px] text-[10.5px] font-medium rounded-full whitespace-nowrap shrink-0 leading-none text-gray-700 hover:opacity-80 transition-opacity cursor-pointer"
+                                          className="inline-flex items-center gap-1.5 px-2 py-[3px] text-[11px] font-medium rounded-full whitespace-nowrap shrink-0 leading-none text-gray-700 hover:opacity-80 transition-opacity cursor-pointer"
                                           style={{
                                             backgroundColor: `color-mix(in oklab, ${
                                               task.tag_color || '#64748b'
@@ -1391,7 +1387,7 @@ export default function Home() {
                                             if (e.key === 'Enter') void saveEdit(task.id);
                                             if (e.key === 'Escape') setEditingTaskId(null);
                                           }}
-                                          className="apple-input flex-1 py-0.5 px-2 text-[13.5px]"
+                                          className="apple-input flex-1 py-1 px-2.5 text-[14px]"
                                         />
                                       ) : (
                                         <span
@@ -1400,7 +1396,7 @@ export default function Home() {
                                             startEditing(task.id, task.text);
                                           }}
                                           title="双击修改文字"
-                                          className={`text-[13.5px] transition-colors flex-1 min-w-0 truncate cursor-text ${
+                                          className={`text-[14px] leading-[1.45] tracking-[-0.006em] transition-colors flex-1 min-w-0 truncate cursor-text ${
                                             task.completed
                                               ? 'text-gray-400 line-through'
                                               : isExpanded
@@ -1430,10 +1426,10 @@ export default function Home() {
                                             e.stopPropagation();
                                             startFocusForTask({ id: task.id, text: task.text });
                                           }}
-                                          className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 cursor-pointer"
-                                          title="正在专注，点击返回沉浸专注视图"
+                                          className="inline-flex items-center gap-1 rounded-full bg-[var(--apple-green-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--apple-green)] cursor-pointer"
+                                          title="专注中，点击返回专注界面"
                                         >
-                                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--apple-green)] animate-pulse" />
                                           专注中
                                         </button>
                                       )}
@@ -1448,7 +1444,7 @@ export default function Home() {
                                               e.stopPropagation();
                                               setActiveReminderTaskId(task.id);
                                             }}
-                                            className="inline-flex items-center gap-1 rounded-md bg-blue-50/90 dark:bg-blue-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-blue-600 dark:text-blue-400 tabular-nums cursor-pointer"
+                                            className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--apple-blue-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--apple-blue)] tabular-nums cursor-pointer"
                                             title="点击修改提醒时间"
                                           >
                                             <Monitor className="w-3 h-3 shrink-0" />
@@ -1475,9 +1471,9 @@ export default function Home() {
                                               cur === task.id ? null : task.id
                                             );
                                           }}
-                                          className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] tabular-nums transition-colors cursor-pointer ${
+                                          className={`inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-0.5 text-[11px] tabular-nums transition-colors cursor-pointer ${
                                             isExpanded
-                                              ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                                              ? 'bg-gray-900 text-white'
                                               : 'bg-[var(--surface-subtle)] text-gray-500 hover:text-gray-900'
                                           }`}
                                           title="展开 / 收起子任务"
@@ -1489,20 +1485,20 @@ export default function Home() {
 
                                       {isCompletedView && task.is_pinned && (
                                         <span
-                                          className="inline-flex items-center gap-0.5 text-[10.5px] text-orange-500"
+                                          className="inline-flex items-center gap-0.5 text-[11px] text-[var(--apple-orange)]"
                                           title="来自置顶待办"
                                         >
                                           <Pin className="w-3 h-3" />
                                         </span>
                                       )}
                                       {showOriginalDate && (
-                                        <span className="text-[10.5px] text-gray-400 bg-[var(--surface-subtle)] rounded-md px-1.5 py-0.5 tabular-nums">
+                                        <span className="text-[11px] text-gray-400 bg-[var(--surface-subtle)] rounded-[var(--radius-xs)] px-1.5 py-0.5 tabular-nums">
                                           原定 {formatShortMonthDay(task.date, now)}
                                         </span>
                                       )}
                                       {completedClock && (
                                         <span
-                                          className="text-[11px] font-medium text-emerald-600 tabular-nums"
+                                          className="text-[12px] font-medium text-[var(--apple-green)] tabular-nums"
                                           title={`完成时间：${new Date(task.completed_at!).toLocaleString('zh-CN', { hour12: false })}`}
                                         >
                                           {completedClock}
@@ -1510,11 +1506,11 @@ export default function Home() {
                                       )}
                                     </div>
 
-                                    {/* 悬浮态一体化毛玻璃操作胶囊：绝对贴右浮现，不占位、不挤压、不晃动 */}
+                                    {/* 悬浮态一体化毛玻璃操作胶囊：严格同心圆角 (10px - 4px = 6px) */}
                                     {!isCompletedView && editingTaskId !== task.id && (
                                       <div
                                         onClick={(e) => e.stopPropagation()}
-                                        className={`absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/95 backdrop-blur-md px-1 py-0.5 shadow-[0_2px_10px_rgba(15,23,42,0.06)] transition-all duration-150 ${
+                                        className={`absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-popover)] backdrop-blur-xl p-1 shadow-[var(--shadow-card)] transition-all duration-150 ${
                                           hasOpenPopover
                                             ? 'opacity-100 pointer-events-auto'
                                             : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
@@ -1526,13 +1522,13 @@ export default function Home() {
                                             onClick={() =>
                                               startFocusForTask({ id: task.id, text: task.text })
                                             }
-                                            className={`flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                            className={`flex h-7 w-7 items-center justify-center rounded-[var(--radius-xs)] transition-colors cursor-pointer ${
                                               focusedTask?.id === task.id && timerStatus !== 'idle'
-                                                ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400'
+                                                ? 'bg-[var(--apple-green-soft)] text-[var(--apple-green)]'
                                                 : 'text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
                                             }`}
-                                            title="开始沉浸专注"
-                                            aria-label="沉浸专注"
+                                            title="开始专注"
+                                            aria-label="开始专注"
                                           >
                                             <Timer className="w-3.5 h-3.5" />
                                           </button>
@@ -1545,9 +1541,9 @@ export default function Home() {
                                               cur === task.id ? null : task.id
                                             )
                                           }
-                                          className={`flex h-6.5 items-center justify-center gap-1 rounded-lg px-1.5 transition-colors cursor-pointer ${
+                                          className={`flex h-7 items-center justify-center gap-1 rounded-[var(--radius-xs)] px-1.5 transition-colors cursor-pointer ${
                                             isExpanded
-                                              ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                                              ? 'bg-gray-900 text-white'
                                               : 'text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
                                           }`}
                                           title={
@@ -1559,7 +1555,7 @@ export default function Home() {
                                         >
                                           <ListChecks className="w-3.5 h-3.5" />
                                           {subtasks.length > 0 && (
-                                            <span className="text-[10.5px] font-medium tabular-nums">
+                                            <span className="text-[11px] font-medium tabular-nums">
                                               {completedSubs}/{subtasks.length}
                                             </span>
                                           )}
@@ -1570,7 +1566,7 @@ export default function Home() {
                                           <button
                                             type="button"
                                             onClick={() => openInlineDatePopover(task.id)}
-                                            className={`flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                            className={`flex h-7 w-7 items-center justify-center rounded-[var(--radius-xs)] transition-colors cursor-pointer ${
                                               inlinePopover?.kind === 'date' &&
                                               inlinePopover.taskId === task.id
                                                 ? 'bg-[var(--surface-subtle)] text-gray-900'
@@ -1602,10 +1598,10 @@ export default function Home() {
                                                           option.value
                                                         )
                                                       }
-                                                      className={`px-2.5 py-1.5 text-[11.5px] font-medium rounded-lg transition-colors cursor-pointer ${
+                                                      className={`px-2.5 py-1.5 text-[12px] font-medium rounded-[var(--radius-sm)] transition-colors cursor-pointer ${
                                                         taskDateInput === option.value &&
                                                         !task.is_pinned
-                                                          ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                                                          ? 'bg-gray-900 text-white'
                                                           : 'bg-[var(--surface-subtle)] text-gray-700 hover:text-gray-900'
                                                       }`}
                                                     >
@@ -1636,7 +1632,7 @@ export default function Home() {
                                           <button
                                             type="button"
                                             onClick={() => openInlineTagPopover(task)}
-                                            className={`flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                            className={`flex h-7 w-7 items-center justify-center rounded-[var(--radius-xs)] transition-colors cursor-pointer ${
                                               inlinePopover?.kind === 'tag' &&
                                               inlinePopover.taskId === task.id
                                                 ? 'bg-[var(--surface-subtle)] text-gray-900'
@@ -1664,7 +1660,7 @@ export default function Home() {
                                                       onClick={() =>
                                                         void handleSaveTag(task.id, '', '')
                                                       }
-                                                      className="text-[11px] text-gray-400 hover:text-red-500 cursor-pointer"
+                                                      className="text-[11px] text-gray-400 hover:text-[var(--apple-red)] cursor-pointer"
                                                     >
                                                       清除标签
                                                     </button>
@@ -1672,7 +1668,7 @@ export default function Home() {
                                                 </div>
 
                                                 {availableTags.length > 0 && (
-                                                  <div className="flex flex-wrap gap-1">
+                                                  <div className="flex flex-wrap gap-1.5">
                                                     {availableTags.slice(0, 8).map((t) => (
                                                       <button
                                                         key={t.text}
@@ -1686,7 +1682,7 @@ export default function Home() {
                                                         }
                                                         className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer ${
                                                           task.tag_text === t.text
-                                                            ? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900'
+                                                            ? 'border-gray-900 bg-gray-900 text-white'
                                                             : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-700 hover:text-gray-900'
                                                         }`}
                                                       >
@@ -1717,8 +1713,8 @@ export default function Home() {
                                                         );
                                                       }
                                                     }}
-                                                    placeholder="新建标签回车保存..."
-                                                    className="apple-input h-7.5 flex-1 text-[12px]"
+                                                    placeholder="输入标签名，按回车保存"
+                                                    className="apple-input h-8 flex-1 text-[12px]"
                                                   />
                                                   <button
                                                     type="button"
@@ -1729,7 +1725,7 @@ export default function Home() {
                                                         tagDraftColor
                                                       )
                                                     }
-                                                    className="apple-btn-primary h-7.5 px-2.5 text-[11.5px] shrink-0"
+                                                    className="apple-btn-primary h-8 px-2.5 text-[12px] shrink-0 cursor-pointer"
                                                   >
                                                     确定
                                                   </button>
@@ -1741,7 +1737,7 @@ export default function Home() {
                                                       key={color}
                                                       type="button"
                                                       onClick={() => setTagDraftColor(color)}
-                                                      className={`w-4.5 h-4.5 rounded-full transition-all cursor-pointer ${
+                                                      className={`w-4 h-4 rounded-full transition-all cursor-pointer ${
                                                         tagDraftColor === color
                                                           ? 'ring-2 ring-offset-1 ring-gray-900 scale-110'
                                                           : 'hover:scale-110'
@@ -1765,7 +1761,7 @@ export default function Home() {
                                                   : { kind: 'more', taskId: task.id }
                                               )
                                             }
-                                            className={`flex h-6.5 w-6.5 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                            className={`flex h-7 w-7 items-center justify-center rounded-[var(--radius-xs)] transition-colors cursor-pointer ${
                                               inlinePopover?.kind === 'more' &&
                                               inlinePopover.taskId === task.id
                                                 ? 'bg-[var(--surface-subtle)] text-gray-900'
@@ -1789,13 +1785,13 @@ export default function Home() {
                                                     setInlinePopover(null);
                                                     setActiveReminderTaskId(task.id);
                                                   }}
-                                                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                                                  className="w-full flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                                                 >
                                                   <Bell
                                                     className={`w-3.5 h-3.5 ${
                                                       task.reminder_type &&
                                                       task.reminder_type !== 'none'
-                                                        ? 'text-blue-500'
+                                                        ? 'text-[var(--apple-blue)]'
                                                         : 'text-gray-400'
                                                     }`}
                                                   />
@@ -1812,19 +1808,19 @@ export default function Home() {
                                                     void togglePin(task.id);
                                                     setInlinePopover(null);
                                                   }}
-                                                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                                                  className="w-full flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                                                 >
                                                   <Pin
                                                     className={`w-3.5 h-3.5 ${
                                                       task.is_pinned
-                                                        ? 'text-orange-500'
+                                                        ? 'text-[var(--apple-orange)]'
                                                         : 'text-gray-400'
                                                     }`}
                                                   />
                                                   <span
                                                     className={
                                                       task.is_pinned
-                                                        ? 'text-orange-600 font-medium'
+                                                        ? 'text-[var(--apple-orange)] font-medium'
                                                         : 'text-gray-700'
                                                     }
                                                   >
@@ -1837,7 +1833,7 @@ export default function Home() {
                                                     startEditing(task.id, task.text);
                                                     setInlinePopover(null);
                                                   }}
-                                                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                                                  className="w-full flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                                                 >
                                                   <Edit2 className="w-3.5 h-3.5 text-gray-400" />
                                                   修改文字
@@ -1849,7 +1845,7 @@ export default function Home() {
                                                     void handleDeleteTask(task.id);
                                                     setInlinePopover(null);
                                                   }}
-                                                  className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                                  className="w-full flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] text-[var(--apple-red)] hover:bg-[var(--apple-red-soft)] transition-colors cursor-pointer"
                                                 >
                                                   <Trash2 className="w-3.5 h-3.5" />
                                                   删除待办
@@ -1887,8 +1883,8 @@ export default function Home() {
             <button
               type="button"
               onClick={scrollToTop}
-              className="apple-popover animate-apple-pop absolute bottom-5 right-5 z-20 flex h-9 w-9 items-center justify-center !rounded-full text-gray-600 hover:bg-gray-900 hover:text-white active:scale-95 transition-all"
-              title="回到顶部并聚焦输入框"
+              className="apple-popover animate-apple-pop absolute bottom-5 right-5 z-20 flex h-9 w-9 items-center justify-center !rounded-full text-gray-600 hover:bg-gray-900 hover:text-white active:scale-95 transition-all cursor-pointer"
+              title="回到顶部"
               aria-label="回到顶部"
             >
               <ChevronUp className="w-4 h-4" />
@@ -1896,14 +1892,14 @@ export default function Home() {
           )}
 
           {undoSnapshot && (
-            <div className="animate-apple-toast absolute bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 rounded-2xl bg-gray-900/95 backdrop-blur-xl text-white px-4 py-2.5 text-[12.5px] shadow-[var(--shadow-popover)]">
+            <div className="animate-apple-toast absolute bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 rounded-[var(--radius-lg)] bg-gray-900/95 backdrop-blur-xl text-white px-4 py-2.5 text-[13px] shadow-[var(--shadow-popover)]">
               <span className="max-w-[240px] truncate">已删除「{undoSnapshot.text}」</span>
               <button
                 type="button"
                 onClick={() => void handleUndoDelete()}
-                className="inline-flex items-center gap-1 rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[11.5px] font-medium text-white transition-colors"
+                className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[12px] font-medium text-white transition-colors cursor-pointer"
               >
-                <RotateCcw className="w-3 h-3" />
+                <RotateCcw className="w-3.5 h-3.5" />
                 撤销
               </button>
             </div>
@@ -1932,14 +1928,14 @@ export default function Home() {
               void togglePin(contextTask.id);
               setContextMenu(null);
             }}
-            className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] hover:bg-[var(--surface-hover)] transition-colors"
+            className="w-full flex items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
           >
             <Pin
               className={`w-3.5 h-3.5 ${
-                contextTask.is_pinned ? 'text-orange-500' : 'text-gray-400'
+                contextTask.is_pinned ? 'text-[var(--apple-orange)]' : 'text-gray-400'
               }`}
             />
-            <span className={contextTask.is_pinned ? 'text-orange-600 font-medium' : 'text-gray-700'}>
+            <span className={contextTask.is_pinned ? 'text-[var(--apple-orange)] font-medium' : 'text-gray-700'}>
               {contextTask.is_pinned ? '取消置顶' : '置顶待办'}
             </span>
           </button>
@@ -1949,7 +1945,7 @@ export default function Home() {
               openInlineTagPopover(contextTask);
               setContextMenu(null);
             }}
-            className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors"
+            className="w-full flex items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
           >
             <Tag className="w-3.5 h-3.5 text-gray-400" />
             更改标签
@@ -1960,7 +1956,7 @@ export default function Home() {
               openInlineDatePopover(contextTask.id);
               setContextMenu(null);
             }}
-            className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors"
+            className="w-full flex items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
           >
             <CalendarDays className="w-3.5 h-3.5 text-gray-400" />
             更改日期
@@ -1973,7 +1969,7 @@ export default function Home() {
               startEditing(contextTask.id, contextTask.text);
               setContextMenu(null);
             }}
-            className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors"
+            className="w-full flex items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] text-gray-700 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
           >
             <Edit2 className="w-3.5 h-3.5 text-gray-400" />
             修改文字
@@ -1983,7 +1979,7 @@ export default function Home() {
               void handleDeleteTask(contextTask.id);
               setContextMenu(null);
             }}
-            className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-red-600 hover:bg-red-50 transition-colors"
+            className="w-full flex items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] text-[var(--apple-red)] hover:bg-[var(--apple-red-soft)] transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             删除待办

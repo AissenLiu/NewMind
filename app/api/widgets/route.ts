@@ -27,7 +27,7 @@ export async function GET() {
     return NextResponse.json(config);
   } catch (error) {
     console.error('Failed to read widget config:', error);
-    return NextResponse.json({ error: '读取小组件配置失败' }, { status: 500 });
+    return NextResponse.json({ error: '读取小组件设置失败，请稍后重试' }, { status: 500 });
   }
 }
 
@@ -73,6 +73,6 @@ export async function PUT(request: Request) {
     return NextResponse.json(next);
   } catch (error) {
     console.error('Failed to update widget config:', error);
-    return NextResponse.json({ error: '保存小组件配置失败' }, { status: 500 });
+    return NextResponse.json({ error: '保存小组件设置失败，请稍后重试' }, { status: 500 });
   }
 }

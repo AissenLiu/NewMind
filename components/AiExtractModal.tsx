@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { Check, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react';
 import AppleCheckbox from '@/components/AppleCheckbox';
+import { openSettingsModal } from '@/components/settings/SettingsModal';
 import { formatTaskGroupDate, parseTaskGroupDate } from '@/lib/taskDates';
 
 export type DraftExtractedTask = {
@@ -127,7 +128,7 @@ export default function AiExtractModal({
       );
       setImages((prev) => [...prev, ...processed].slice(0, MAX_IMAGES));
       if (imageFiles.length > remaining) {
-        setError(`最多支持 ${MAX_IMAGES} 张图片，已自动截取前 ${remaining} 张`);
+        setError(`最多支持 ${MAX_IMAGES} 张图片，已保留前 ${remaining} 张`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取图片失败');
@@ -193,11 +194,11 @@ export default function AiExtractModal({
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data?.error || '提取失败');
+        throw new Error(data?.error || '提取失败，请稍后重试');
       }
       const list = Array.isArray(data?.tasks) ? data.tasks : [];
       if (list.length === 0) {
-        setError('未能识别出明确的待办事项，请补充文字说明或更换更清晰的图片重试');
+        setError('未识别到待办，请补充说明或换一张清晰图片重试');
         return;
       }
       setDrafts(
@@ -211,7 +212,7 @@ export default function AiExtractModal({
         }))
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : '提取失败');
+      setError(err instanceof Error ? err.message : '提取失败，请稍后重试');
     } finally {
       setIsExtracting(false);
     }
@@ -258,7 +259,7 @@ export default function AiExtractModal({
       setDrafts([]);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '批量入库失败');
+      setError(err instanceof Error ? err.message : '添加失败，请稍后重试');
     } finally {
       setIsSaving(false);
     }
@@ -318,7 +319,7 @@ export default function AiExtractModal({
           >
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-[12px] font-medium text-gray-500">
-                粘贴文本，或上传 / 粘贴 / 拖入聊天截图、会议白板等图片
+                输入或粘贴文本，也可上传、拖入截图或白板照片
               </label>
               {isDraggingImage && (
                 <span className="text-[11px] font-medium text-gray-700">松开即可添加图片</span>
@@ -329,7 +330,7 @@ export default function AiExtractModal({
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
               rows={drafts.length > 0 ? 3 : 4}
-              placeholder="例如：今天下午3点前把登录页联调完；或直接 Cmd+V 粘贴群聊截图、上传会议纪要图片（可补充筛选要求，如“只提取分配给我的任务”）"
+              placeholder="粘贴会议纪要、聊天记录，或直接粘贴截图（可补充要求，如「只提取需要我跟进的待办」）"
               className="apple-input px-3.5 py-2.5 leading-relaxed resize-y"
             />
 
@@ -402,7 +403,7 @@ export default function AiExtractModal({
                   <span>{images.length > 0 ? `已选 ${images.length} 张图` : '上传图片'}</span>
                 </button>
                 <span className="text-[11px] text-gray-400 truncate">
-                  支持多模态模型识图，可粘贴或拖入最多 {MAX_IMAGES} 张截图
+                  支持识图，最多添加 {MAX_IMAGES} 张图片
                 </span>
               </div>
               <button
@@ -424,10 +425,17 @@ export default function AiExtractModal({
           {error && (
             <div className="rounded-xl border border-red-100 bg-red-50 px-3.5 py-2.5 text-[12px] text-red-600 flex items-center justify-between gap-2">
               <span>{error}</span>
-              {(error.includes('API') || error.includes('多模态模型')) && (
-                <a href="/settings#model-settings" className="underline font-medium shrink-0">
-                  去配置模型
-                </a>
+              {(error.includes('API') || error.includes('模型') || error.includes('识图')) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openSettingsModal('models');
+                  }}
+                  className="underline font-medium shrink-0 cursor-pointer"
+                >
+                  去设置模型
+                </button>
               )}
             </div>
           )}
@@ -436,7 +444,7 @@ export default function AiExtractModal({
             <div className="space-y-2.5 pt-1">
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-semibold text-gray-700">
-                  已识别 {drafts.length} 条待办（可编辑后再入库）
+                  已识别 {drafts.length} 条待办（确认后添加）
                 </span>
                 <span className="text-[11px] text-gray-400 tabular-nums">
                   已选 {selectedDrafts.length} 条
@@ -530,7 +538,7 @@ export default function AiExtractModal({
             ) : (
               <Check className="w-3.5 h-3.5" />
             )}
-            {isSaving ? '写入中...' : `批量添加到待办 (${selectedDrafts.length})`}
+            {isSaving ? '添加中...' : `添加到待办 (${selectedDrafts.length})`}
           </button>
         </div>
       </div>

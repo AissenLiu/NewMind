@@ -87,7 +87,7 @@ function parseClaudeExport(items: unknown[]): ParsedWebConversation[] {
       title:
         typeof conv.name === 'string' && conv.name.trim()
           ? conv.name.trim()
-          : `Claude 网页导入 #${i + 1}`,
+          : `Claude 导入对话 #${i + 1}`,
       turns,
       updatedAt:
         typeof conv.updated_at === 'string' ? conv.updated_at : new Date().toISOString(),

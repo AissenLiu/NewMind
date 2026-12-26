@@ -250,7 +250,7 @@ export default function AppUpdater() {
               onClick={handleSkipVersion}
               className="h-7 px-2.5 rounded-lg text-[11.5px] text-gray-400 hover:text-gray-700 transition-colors"
             >
-              跳过此版
+              跳过此版本
             </button>
             <button
               type="button"
@@ -311,7 +311,7 @@ export default function AppUpdater() {
             <div className="p-5 space-y-4">
               {!desktop ? (
                 <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-4 text-[12.5px] text-gray-600 leading-relaxed">
-                  当前运行在浏览器开发模式（v{currentVersion}）。应用内自动更新仅在 macOS / Windows 桌面客户端内生效。
+                  当前为网页版（v{currentVersion}），应用内自动更新仅在桌面客户端可用。
                 </div>
               ) : status === 'checking' ? (
                 <div className="flex flex-col items-center justify-center py-8 gap-2.5 text-gray-500">
@@ -325,7 +325,7 @@ export default function AppUpdater() {
                     当前已是最新版本
                   </div>
                   <p className="text-[12px] text-gray-500">
-                    NewMind v{currentVersion} 已是最新可用版本。
+                    NewMind v{currentVersion}
                   </p>
                 </div>
               ) : status === 'error' ? (
@@ -369,10 +369,10 @@ export default function AppUpdater() {
                         <span className="flex items-center gap-1.5">
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           {status === 'downloading'
-                            ? '正在下载更新包...'
+                            ? '正在下载安装包...'
                             : status === 'verifying'
-                            ? '正在校验数字签名...'
-                            : '正在安装并准备重启应用...'}
+                            ? '正在校验安装包...'
+                            : '正在安装并准备重启...'}
                         </span>
                         <span className="font-mono text-[11px] text-gray-400 tabular-nums">
                           {progress?.total
@@ -395,7 +395,7 @@ export default function AppUpdater() {
                         />
                       </div>
                       <p className="text-[11px] text-gray-400">
-                        安装前会自动安全关闭本地服务并释放端口，完成后将自动重启，你的本地数据不会受影响。
+                        安装完成后将自动重启应用，你的本地数据不会受影响。
                       </p>
                     </div>
                   )}
@@ -445,7 +445,7 @@ export default function AppUpdater() {
                     className="apple-btn-primary h-8 px-4 text-[12px]"
                   >
                     <ArrowDownToLine className="h-3.5 w-3.5" />
-                    立即下载并重启更新
+                    立即更新
                   </button>
                 )}
               </div>

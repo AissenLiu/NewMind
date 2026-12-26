@@ -10,8 +10,7 @@ type PendingReminderRow = {
   text: string;
   completed: number | boolean;
   reminder_time: string;
-  reminder_type: 'popup' | 'robot';
-  bot_id: string | null;
+  reminder_type: 'popup';
   is_reminded: number | boolean;
 };
 
@@ -28,7 +27,7 @@ export async function GET() {
       loader: async () => {
         const db = await getDb();
         const rows = (await db.all(
-          `SELECT id, text, completed, reminder_time, reminder_type, bot_id, is_reminded
+          `SELECT id, text, completed, reminder_time, reminder_type, is_reminded
            FROM tasks
            WHERE completed = 0
              AND is_reminded = 0
@@ -46,7 +45,6 @@ export async function GET() {
           completed: Boolean(r.completed),
           reminder_time: String(r.reminder_time),
           reminder_type: r.reminder_type,
-          bot_id: r.bot_id ? String(r.bot_id) : null,
           is_reminded: Boolean(r.is_reminded),
         }));
       },
@@ -55,6 +53,6 @@ export async function GET() {
     return NextResponse.json({ reminders });
   } catch (error) {
     console.error('Failed to fetch pending reminders:', error);
-    return NextResponse.json({ error: 'Failed to fetch pending reminders' }, { status: 500 });
+    return NextResponse.json({ error: '加载待办提醒失败，请稍后重试' }, { status: 500 });
   }
 }

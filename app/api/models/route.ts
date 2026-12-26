@@ -13,7 +13,6 @@ import {
   type AiProviderKind,
   type AiScene,
 } from '@/lib/models/registry';
-import { getTokenLedgerSummary } from '@/lib/brain/ledger';
 import { getEngineStatus } from '@/lib/weknora/runtime';
 import { syncModelsToWeKnora } from '@/lib/weknora/service';
 
@@ -22,10 +21,9 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    const [providers, bindings, ledger] = await Promise.all([
+    const [providers, bindings] = await Promise.all([
       listAiProviders(),
       listSceneBindings(),
-      getTokenLedgerSummary(7),
     ]);
 
     return NextResponse.json({
@@ -38,11 +36,11 @@ export async function GET() {
       bindings,
       presets: PROVIDER_PRESETS,
       scenes: AI_SCENE_META,
-      ledger,
     });
   } catch (err) {
+    console.error('[models GET] failed:', err);
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '读取模型池配置失败' },
+      { error: '读取模型设置失败，请稍后重试' },
       { status: 500 }
     );
   }
@@ -107,7 +105,7 @@ export async function POST(request: Request) {
       });
 
       // 当影响 WeKnora 的 4 个场景变化时，立即单向同步凭据（若引擎正在运行）
-      const wkScenes = new Set(['kb_wiki_chat', 'embedding', 'rerank', 'vlm', 'chat_main']);
+      const wkScenes = new Set(['embedding', 'rerank', 'vlm', 'chat_main']);
       if (wkScenes.has(String(body?.scene || ''))) {
         void syncWeKnoraIfRunning();
       }
@@ -122,8 +120,11 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: '不支持的操作类型' }, { status: 400 });
   } catch (err) {
+    console.error('[models POST] failed:', err);
+    const raw = err instanceof Error ? err.message : '';
+    const isFriendlyZh = /[\u4e00-\u9fa5]/.test(raw) && raw.length <= 120;
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '更新模型池配置失败' },
+      { error: isFriendlyZh ? raw : '保存模型设置失败，请稍后重试' },
       { status: 400 }
     );
   }
@@ -134,13 +135,14 @@ export async function DELETE(request: Request) {
     const url = new URL(request.url);
     const id = url.searchParams.get('id')?.trim();
     if (!id) {
-      return NextResponse.json({ error: '缺少供应商 ID' }, { status: 400 });
+      return NextResponse.json({ error: '未指定要删除的服务商' }, { status: 400 });
     }
     const deleted = await deleteAiProvider(id);
     return NextResponse.json({ deleted });
   } catch (err) {
+    console.error('[models DELETE] failed:', err);
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '删除供应商失败' },
+      { error: '删除服务商失败，请稍后重试' },
       { status: 500 }
     );
   }

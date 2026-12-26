@@ -38,12 +38,14 @@ import {
   wkSearchWikiPages,
   wkUpdateChunk,
   wkUpdateKnowledgeTagsBatch,
+  wkUpdateManualKnowledge,
   wkUpdateModel,
   wkUpdateModelCredentials,
   wkUpdateWikiPage,
   wkUploadKnowledgeFile,
   type WeKnoraParserRule,
 } from '@/lib/weknora/client';
+import { ensureStarterKnowledgeBaseSeeded } from '@/lib/starter-seed';
 import { readWeKnoraManifest, resolveWeKnoraRuntimeDir } from '@/lib/weknora/runtime';
 import {
   deleteDocumentMeta,
@@ -74,20 +76,6 @@ import type {
   WeKnoraWikiPageRevision,
   WeKnoraWikiStats,
 } from '@/lib/weknora/types';
-
-async function loadCoreLlmRow(): Promise<{ apiBase: string; apiKey: string; model: string }> {
-  const db = await getDb();
-  const row = (await db.get('SELECT api_base, api_key, model FROM settings WHERE id = 1')) as
-    | { api_base?: string; api_key?: string; model?: string }
-    | undefined;
-  return {
-    apiBase: String(row?.api_base || 'https://api.openai.com/v1')
-      .trim()
-      .replace(/\/+$/, ''),
-    apiKey: String(row?.api_key || '').trim(),
-    model: String(row?.model || 'gpt-4o').trim(),
-  };
-}
 
 async function upsertWeKnoraModel(
   existingModels: WeKnoraModel[],
@@ -151,7 +139,7 @@ export async function syncModelsToWeKnora(): Promise<{
     getKbSettings(),
     wkListModels(),
     resolveModelForScene('embedding'),
-    resolveModelForScene('kb_wiki_chat'),
+    resolveModelForScene('chat_main'),
     resolveModelForScene('rerank'),
     resolveModelForScene('vlm'),
   ]);
@@ -253,7 +241,52 @@ export async function syncModelsToWeKnora(): Promise<{
     weknoraVlmModelId: vlmModelId,
   });
 
+  // 若此前在未配置语义模型时创建了示例知识库（embedding_model_id 为空），
+  // 配置好模型后自动补齐绑定并发布其中的草稿示例文档，使其立刻支持混合搜索。
+  if (embeddingModelId) {
+    void upgradeUnboundStarterKnowledgeBases(embeddingModelId, chatModelId).catch(() => {});
+  }
+
   return { embeddingModelId, chatModelId, rerankModelId, vlmModelId };
+}
+
+async function upgradeUnboundStarterKnowledgeBases(
+  embeddingModelId: string,
+  chatModelId: string
+): Promise<void> {
+  const [kbs, perms] = await Promise.all([wkListKnowledgeBases(), getAllKbPermissions()]);
+  const unbound = kbs.filter((kb) => {
+    const perm = perms.get(kb.id);
+    const isUserKb = (perm?.kbRole ?? 'user') === 'user' && !perm?.isHiddenInUi;
+    return isUserKb && !kb.embedding_model_id;
+  });
+  if (unbound.length === 0) return;
+
+  for (const kb of unbound) {
+    try {
+      await wkPatchKnowledgeBase(kb.id, {
+        embedding_model_id: embeddingModelId,
+        summary_model_id: chatModelId || undefined,
+      });
+      const docs = await wkListKnowledge(kb.id, { page: 1, pageSize: 50 });
+      for (const doc of docs.data) {
+        const isDraftManual =
+          doc.type === 'manual' &&
+          (doc.parse_status || '').toLowerCase() === 'draft' &&
+          typeof doc.metadata?.content === 'string' &&
+          doc.metadata.content.trim().length > 0;
+        if (isDraftManual) {
+          await wkUpdateManualKnowledge(doc.id, {
+            title: doc.title,
+            content: doc.metadata!.content!,
+          }).catch(() => {});
+        }
+      }
+      bumpDomainVersion('kb');
+    } catch {
+      // 忽略单个知识库升级失败，不阻断主流程
+    }
+  }
 }
 
 async function listKnowledgeBasesCached() {
@@ -268,6 +301,10 @@ async function listKnowledgeBasesCached() {
 export async function listEnrichedKnowledgeBases(options?: {
   includeSystem?: boolean;
 }): Promise<EnrichedKnowledgeBase[]> {
+  if (!options?.includeSystem) {
+    await ensureStarterKnowledgeBaseSeeded();
+  }
+
   const [kbs, perms] = await Promise.all([
     listKnowledgeBasesCached(),
     getAllKbPermissions(),
@@ -332,13 +369,6 @@ async function buildLocalParserEngineRules(): Promise<WeKnoraParserRule[] | unde
     return undefined;
   }
 
-  if (kbSettings.cloudParserProvider === 'mineru_cloud' && kbSettings.cloudParserApiKey) {
-    return [{ file_types: ['pdf'], engine: 'mineru_cloud' }];
-  }
-  if (kbSettings.cloudParserProvider === 'weknora_cloud' && kbSettings.cloudParserApiKey) {
-    return [{ file_types: ['pdf', 'docx', 'pptx', 'xlsx'], engine: 'weknoracloud' }];
-  }
-
   const manifest = readWeKnoraManifest(resolveWeKnoraRuntimeDir());
   if (manifest.anydoc) {
     return [{ file_types: ANYDOC_LOCAL_FILE_TYPES, engine: 'anydoc' }];
@@ -361,7 +391,7 @@ export async function createKnowledgeBaseWithMeta(params: {
   ]);
   if (!synced.embeddingModelId) {
     throw new Error(
-      '创建知识库前需要先配置向量模型（Embedding）。请前往「设置 → 大模型与知识库设置」填写 Embedding 模型。'
+      '创建知识库前，请先到「设置 → AI 模型」配置语义搜索模型。'
     );
   }
 
@@ -403,7 +433,7 @@ export async function updateKnowledgeBaseWithMeta(
 ): Promise<EnrichedKnowledgeBase> {
   const existingPerm = await getKbPermission(kbId);
   if (existingPerm.kbRole !== 'user') {
-    throw new Error('系统内部索引库不允许手动修改');
+    throw new Error('系统默认数据不支持手动修改');
   }
 
   const hasUpstreamChange =
@@ -446,7 +476,7 @@ export async function deleteKnowledgeBaseWithMeta(
 ): Promise<void> {
   const perm = await getKbPermission(kbId);
   if (perm.kbRole !== 'user' && !options?.allowSystem) {
-    throw new Error('系统内部索引库不允许手动删除');
+    throw new Error('系统默认数据不支持删除');
   }
   await wkDeleteKnowledgeBase(kbId);
   await deleteKbPermission(kbId);
@@ -679,7 +709,7 @@ export async function moveDocumentsBatchToKnowledgeBase(params: {
   ]);
 
   if (sourcePerm.kbRole !== 'user' || targetPerm.kbRole !== 'user') {
-    throw new Error('系统内部索引库不支持跨库移动文档');
+    throw new Error('系统默认数据不支持跨库移动');
   }
 
   let effectiveMode: 'reuse_vectors' | 'reparse' = params.mode || 'reuse_vectors';
@@ -712,7 +742,7 @@ export async function moveDocumentsBatchToKnowledgeBase(params: {
         break;
       }
       if (status === 'failed' || status === 'error') {
-        throw new Error(prog.error || prog.message || '移动文档任务执行失败');
+        throw new Error(prog.error || prog.message || '移动文档失败，请稍后重试');
       }
     } catch (err) {
       if (err instanceof Error && err.message.includes('失败')) throw err;
@@ -793,7 +823,7 @@ export async function moveDocumentToKnowledgeBase(params: {
 
   const sourcePerm = await getKbPermission(sourceKbId);
   if (sourcePerm.kbRole !== 'user' || targetPerm.kbRole !== 'user') {
-    throw new Error('系统内部索引库不支持跨库移动文档');
+    throw new Error('系统默认数据不支持跨库移动');
   }
 
   if ((doc.parse_status || '').toLowerCase() !== 'completed') {
@@ -832,7 +862,7 @@ export async function moveDocumentToKnowledgeBase(params: {
         break;
       }
       if (status === 'failed' || status === 'error') {
-        throw new Error(prog.error || prog.message || '移动文档任务执行失败');
+        throw new Error(prog.error || prog.message || '移动文档失败，请稍后重试');
       }
     } catch (err) {
       if (err instanceof Error && err.message.includes('失败')) throw err;
@@ -1036,7 +1066,7 @@ export async function answerQuestionWithSources(params: {
 
   if (indexedSources.length === 0) {
     return {
-      answer: '在所选知识库中未检索到直接相关的资料片段，请尝试换个关键词或确认文档已完成解析。',
+      answer: '没有找到相关资料，可以换个说法再试，或确认文档已处理完成。',
       sources: [],
     };
   }
@@ -1080,7 +1110,14 @@ export async function answerQuestionWithSources(params: {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`大模型生成回答失败 (${res.status}): ${errText.slice(0, 160)}`);
+      console.error(`[kb/ask] LLM error (${res.status}):`, errText.slice(0, 300));
+      if (res.status === 401 || res.status === 403) {
+        throw new Error('API 密钥无效或已过期，请在「设置 → AI 模型」中检查');
+      }
+      if (res.status === 429) {
+        throw new Error('AI 请求过于频繁或额度不足，请稍后重试');
+      }
+      throw new Error('AI 回答生成失败，请检查网络或模型设置后重试');
     }
 
     const data = (await res.json()) as {
@@ -1119,7 +1156,7 @@ export async function enableWikiForKnowledgeBase(
   const synced = await syncModelsToWeKnora();
   if (!synced.chatModelId) {
     throw new Error(
-      '启用自动 Wiki 需要配置对话大模型（用于自动归纳和编写 Wiki 词条）。请先前往「设置 → 大模型设置」填写 API 密钥与模型。'
+      '开启自动 Wiki 需要先在「设置 → AI 模型」中配置 AI 对话模型。'
     );
   }
 
@@ -1143,7 +1180,7 @@ export async function enableWikiForKnowledgeBase(
       const msg = err instanceof Error ? err.message : '';
       // 空知识库没有文档时忽略，后续上传文档会自动生成 Wiki
       if (!msg.toLowerCase().includes('no documents')) {
-        rebuildWarning = msg || '触发存量文档编译 Wiki 失败';
+        rebuildWarning = msg || '整理现有文档失败，请稍后重试';
       }
     }
   }
@@ -1203,7 +1240,7 @@ export async function updateWikiConfigForKnowledgeBase(
 export async function triggerWikiCompileForKnowledgeBase(kbId: string): Promise<void> {
   const synced = await syncModelsToWeKnora();
   if (!synced.chatModelId) {
-    throw new Error('编译 Wiki 需要先在「设置 → 大模型设置」配置对话大模型');
+    throw new Error('整理 Wiki 需要先在「设置 → AI 模型」中配置 AI 对话模型');
   }
   await wkPatchKnowledgeBase(kbId, {
     summary_model_id: synced.chatModelId,

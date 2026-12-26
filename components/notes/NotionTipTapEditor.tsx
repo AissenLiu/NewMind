@@ -97,7 +97,7 @@ type LightboxState = {
   alt: string;
 };
 
-type SlashGroup = '基础块' | '列表' | '媒体与结构';
+type SlashGroup = '常用' | '列表' | '插入';
 
 type SlashItem = {
   id: string;
@@ -346,7 +346,7 @@ export default function NotionTipTapEditor({
     () => [
       {
         id: 'text',
-        group: '基础块',
+        group: '常用',
         label: '正文',
         keywords: ['text', 'p', 'paragraph', 'zhengwen', '正文', '段落'],
         icon: Pilcrow,
@@ -354,7 +354,7 @@ export default function NotionTipTapEditor({
       },
       {
         id: 'h1',
-        group: '基础块',
+        group: '常用',
         label: '一级标题',
         shortcut: '#',
         keywords: ['h1', 'heading1', 'biaoti', '标题', '1'],
@@ -363,7 +363,7 @@ export default function NotionTipTapEditor({
       },
       {
         id: 'h2',
-        group: '基础块',
+        group: '常用',
         label: '二级标题',
         shortcut: '##',
         keywords: ['h2', 'heading2', 'biaoti', '标题', '2'],
@@ -372,7 +372,7 @@ export default function NotionTipTapEditor({
       },
       {
         id: 'h3',
-        group: '基础块',
+        group: '常用',
         label: '三级标题',
         shortcut: '###',
         keywords: ['h3', 'heading3', 'biaoti', '标题', '3'],
@@ -381,7 +381,7 @@ export default function NotionTipTapEditor({
       },
       {
         id: 'quote',
-        group: '基础块',
+        group: '常用',
         label: '引用',
         shortcut: '>',
         keywords: ['quote', 'blockquote', 'yinyong', '引用'],
@@ -390,7 +390,7 @@ export default function NotionTipTapEditor({
       },
       {
         id: 'hr',
-        group: '基础块',
+        group: '常用',
         label: '分割线',
         shortcut: '---',
         keywords: ['hr', 'divider', 'line', 'fengexian', '分割线'],
@@ -426,7 +426,7 @@ export default function NotionTipTapEditor({
       },
       {
         id: 'image',
-        group: '媒体与结构',
+        group: '插入',
         label: '图片',
         keywords: ['image', 'img', 'pic', 'photo', 'tupian', '图片'],
         icon: ImagePlus,
@@ -436,7 +436,7 @@ export default function NotionTipTapEditor({
       },
       {
         id: 'table',
-        group: '媒体与结构',
+        group: '插入',
         label: '表格',
         keywords: ['table', 'grid', 'biaoge', '表格'],
         icon: Table2,
@@ -445,7 +445,7 @@ export default function NotionTipTapEditor({
       },
       {
         id: 'code',
-        group: '媒体与结构',
+        group: '插入',
         label: '代码块',
         shortcut: '```',
         keywords: ['code', 'codeblock', 'daima', '代码'],
@@ -572,7 +572,7 @@ export default function NotionTipTapEditor({
     for (const file of imageFiles) {
       const url = await onUploadImageRef.current(file);
       if (url) {
-        const alt = file.name.replace(/\.[^.]+$/, '') || 'image';
+        const alt = file.name.replace(/\.[^.]+$/, '') || '笔记图片';
         ed.chain().focus().setImage({ src: url, alt }).run();
       }
     }
@@ -599,7 +599,7 @@ export default function NotionTipTapEditor({
       }),
       NotionCodeBlock,
       Placeholder.configure({
-        placeholder: '输入正文，或键入 / 插入标题、待办、图片、表格...',
+        placeholder: '输入正文，或键入 / 插入内容...',
       }),
       Highlight.configure({ multicolor: false }),
       TaskList,
@@ -1076,7 +1076,7 @@ export default function NotionTipTapEditor({
                         href={linkPopover.href}
                         target="_blank"
                         rel="noopener noreferrer"
-                        title="新标签打开 (⌘+点击)"
+                        title="打开链接"
                         className="flex h-6 w-6 items-center justify-center rounded-md text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
@@ -1245,7 +1245,7 @@ export default function NotionTipTapEditor({
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => editor.chain().focus().toggleCode().run()}
-                        title="行内代码"
+                        title="代码样式"
                         className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
                           editor.isActive('code')
                             ? 'bg-[var(--surface-sidebar-active)] text-gray-900'
@@ -1309,7 +1309,7 @@ export default function NotionTipTapEditor({
                   <div ref={menuListRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
                     {groupedSlashItems.length === 0 ? (
                       <div className="px-3 py-6 text-center text-[12.5px] text-gray-400">
-                        没有匹配的块类型
+                        没有找到相关选项
                       </div>
                     ) : (
                       groupedSlashItems.map((section, sectionIdx) => (
@@ -1363,7 +1363,7 @@ export default function NotionTipTapEditor({
                   </div>
 
                   <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-3 py-1.5 text-[10.5px] text-gray-400">
-                    <span>↑↓ 选择 · ↵ 插入</span>
+                    <span>↑↓ 选择 · 回车插入</span>
                     <span>ESC 关闭</span>
                   </div>
                 </div>

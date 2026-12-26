@@ -210,7 +210,7 @@ export function getWeKnoraDataDir(): string {
   return path.join(path.dirname(getDbPath()), 'weknora-data');
 }
 
-const SCHEMA_VERSION_KEY = 'schema_v6_autopilot_defaults';
+const SCHEMA_VERSION_KEY = 'schema_v7_clean_v3';
 
 async function ensureColumns(
   currentDb: NewMindDb,
@@ -257,14 +257,21 @@ async function ensureSchema(currentDb: NewMindDb) {
   }
 
   await currentDb.exec(`
-    -- ==================== L1 日常效率工作台（免费） ====================
+    -- 清理已移除的遗留表
+    DROP TABLE IF EXISTS commands;
+    DROP TABLE IF EXISTS reports;
+    DROP TABLE IF EXISTS bots;
+    DROP TABLE IF EXISTS clipboard_history;
+    DROP TABLE IF EXISTS note_links;
+    DROP TABLE IF EXISTS brain_memories;
+    DROP TABLE IF EXISTS brain_dismissed;
+    DROP TABLE IF EXISTS brain_dream_logs;
+    DROP TABLE IF EXISTS brain_ingest_items;
+    DROP TABLE IF EXISTS brain_ingest_logs;
+    DROP TABLE IF EXISTS brain_token_ledger;
+    DROP TABLE IF EXISTS fts_brain_memories;
 
-    CREATE TABLE IF NOT EXISTS commands (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      description TEXT,
-      tasks TEXT NOT NULL
-    );
+    -- ==================== 今日待办与日常工具 ====================
 
     CREATE TABLE IF NOT EXISTS tasks (
       id TEXT PRIMARY KEY,
@@ -275,11 +282,7 @@ async function ensureSchema(currentDb: NewMindDb) {
       created_at TEXT NOT NULL DEFAULT '',
       reminder_time TEXT,
       reminder_type TEXT,
-      bot_id TEXT,
       is_reminded BOOLEAN NOT NULL DEFAULT 0,
-      bot_mentions TEXT,
-      bot_mention_all BOOLEAN NOT NULL DEFAULT 0,
-      bot_custom_message TEXT,
       is_pinned BOOLEAN NOT NULL DEFAULT 0,
       tag_text TEXT,
       tag_color TEXT,
@@ -291,29 +294,10 @@ async function ensureSchema(currentDb: NewMindDb) {
 
     CREATE TABLE IF NOT EXISTS settings (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      api_base TEXT NOT NULL DEFAULT 'https://api.openai.com/v1',
-      api_key TEXT NOT NULL DEFAULT '',
-      model TEXT NOT NULL DEFAULT 'gpt-4o',
-      app_icon TEXT NOT NULL DEFAULT 'graphite',
       license_key TEXT NOT NULL DEFAULT '',
       license_activated_at TEXT,
       trial_started_at TEXT,
       trial_last_seen_at TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS reports (
-      id TEXT PRIMARY KEY,
-      content TEXT NOT NULL,
-      report_type TEXT NOT NULL DEFAULT 'daily',
-      report_date TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS bots (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      webhook TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS countdowns (
@@ -349,14 +333,6 @@ async function ensureSchema(currentDb: NewMindDb) {
       status TEXT NOT NULL DEFAULT 'completed'
     );
 
-    CREATE TABLE IF NOT EXISTS clipboard_history (
-      id TEXT PRIMARY KEY,
-      content TEXT NOT NULL,
-      content_hash TEXT NOT NULL,
-      source TEXT NOT NULL DEFAULT 'system',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
     CREATE TABLE IF NOT EXISTS widget_state (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       config_json TEXT NOT NULL,
@@ -390,7 +366,7 @@ async function ensureSchema(currentDb: NewMindDb) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    -- ==================== L2 双链笔记（Pro） ====================
+    -- ==================== 笔记 ====================
 
     CREATE TABLE IF NOT EXISTS note_folders (
       id TEXT PRIMARY KEY,
@@ -408,18 +384,9 @@ async function ensureSchema(currentDb: NewMindDb) {
       content TEXT NOT NULL DEFAULT '',
       folder_id TEXT,
       is_pinned BOOLEAN NOT NULL DEFAULT 0,
-      is_daily BOOLEAN NOT NULL DEFAULT 0,
-      daily_date TEXT,
       word_count INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS note_links (
-      source_id TEXT NOT NULL,
-      target_id TEXT,
-      target_title TEXT NOT NULL,
-      context_snippet TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS note_tags (
@@ -428,7 +395,7 @@ async function ensureSchema(currentDb: NewMindDb) {
       PRIMARY KEY (note_id, tag)
     );
 
-    -- ==================== L3 外部资料知识库 & WeKnora 底座（Pro） ====================
+    -- ==================== 知识库与内嵌检索底座 ====================
 
     CREATE TABLE IF NOT EXISTS kb_settings (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -449,13 +416,9 @@ async function ensureSchema(currentDb: NewMindDb) {
       vlm_api_base TEXT NOT NULL DEFAULT '',
       vlm_api_key TEXT NOT NULL DEFAULT '',
       vlm_model TEXT NOT NULL DEFAULT '',
-      cloud_parser_provider TEXT NOT NULL DEFAULT 'none',
-      cloud_parser_api_key TEXT NOT NULL DEFAULT '',
       ollama_base_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:11434',
-      sys_memories_kb_id TEXT NOT NULL DEFAULT '',
       sys_notes_kb_id TEXT NOT NULL DEFAULT '',
       sys_sessions_kb_id TEXT NOT NULL DEFAULT '',
-      sys_wiki_kb_id TEXT NOT NULL DEFAULT '',
       weknora_embedding_model_id TEXT NOT NULL DEFAULT '',
       weknora_chat_model_id TEXT NOT NULL DEFAULT '',
       weknora_rerank_model_id TEXT NOT NULL DEFAULT '',
@@ -483,46 +446,7 @@ async function ensureSchema(currentDb: NewMindDb) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    -- ==================== L4 & L5 One Brain Context Lake（Pro） ====================
-
-    CREATE TABLE IF NOT EXISTS brain_memories (
-      id TEXT PRIMARY KEY,
-      project_key TEXT NOT NULL DEFAULT '',
-      project_name TEXT NOT NULL DEFAULT '',
-      project_root TEXT NOT NULL DEFAULT '',
-      kind TEXT NOT NULL DEFAULT 'fact',
-      scope TEXT NOT NULL DEFAULT 'global',
-      agent_id TEXT,
-      text TEXT NOT NULL,
-      why TEXT NOT NULL DEFAULT '',
-      tags_json TEXT NOT NULL DEFAULT '[]',
-      origin TEXT NOT NULL DEFAULT 'user',
-      status TEXT NOT NULL DEFAULT 'active',
-      privacy_level TEXT NOT NULL DEFAULT 'normal',
-      content_hash TEXT NOT NULL DEFAULT '',
-      is_pinned BOOLEAN NOT NULL DEFAULT 0,
-      is_user_edited BOOLEAN NOT NULL DEFAULT 0,
-      source_layer TEXT NOT NULL DEFAULT 'manual',
-      source_ref_id TEXT,
-      source_title TEXT NOT NULL DEFAULT '',
-      source_session_id TEXT,
-      source_excerpt TEXT NOT NULL DEFAULT '',
-      superseded_by TEXT,
-      promoted_note_id TEXT,
-      use_count INTEGER NOT NULL DEFAULT 0,
-      last_used_at TEXT,
-      reinforced_days_json TEXT NOT NULL DEFAULT '[]',
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS brain_dismissed (
-      id TEXT PRIMARY KEY,
-      project_key TEXT NOT NULL DEFAULT '',
-      text TEXT NOT NULL,
-      norm_text TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
+    -- ==================== AI 连接、多端对话与访问审计 ====================
 
     CREATE TABLE IF NOT EXISTS agent_sessions (
       id TEXT PRIMARY KEY,
@@ -535,9 +459,6 @@ async function ensureSchema(currentDb: NewMindDb) {
       title TEXT NOT NULL DEFAULT '',
       summary_text TEXT NOT NULL DEFAULT '',
       message_count INTEGER NOT NULL DEFAULT 0,
-      cursor_offset INTEGER NOT NULL DEFAULT 0,
-      cursor_hash TEXT NOT NULL DEFAULT '',
-      last_distilled_at TEXT,
       session_updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       status TEXT NOT NULL DEFAULT 'discovered',
       last_error TEXT,
@@ -549,63 +470,11 @@ async function ensureSchema(currentDb: NewMindDb) {
 
     CREATE TABLE IF NOT EXISTS brain_settings (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      enabled_agents_json TEXT NOT NULL DEFAULT '{"antigravity":true,"claude_code":true,"workbuddy":true,"codebuddy":true,"codex":true,"cursor":true,"opencode":true,"cline":true,"web_import":true}',
-      auto_distill_enabled BOOLEAN NOT NULL DEFAULT 1,
-      distill_interval_minutes INTEGER NOT NULL DEFAULT 30,
-      distill_lookback_days INTEGER NOT NULL DEFAULT 7,
-      distill_model_override TEXT NOT NULL DEFAULT '',
-      dream_enabled BOOLEAN NOT NULL DEFAULT 1,
-      dream_last_run_at TEXT,
-      digest_enabled BOOLEAN NOT NULL DEFAULT 0,
-      digest_budget_chars INTEGER NOT NULL DEFAULT 6000,
-      digest_include_why BOOLEAN NOT NULL DEFAULT 1,
-      digest_targets_json TEXT NOT NULL DEFAULT '[]',
-      digest_last_published_at TEXT,
+      enabled_agents_json TEXT NOT NULL DEFAULT '{"claude_code":true,"claude_desktop":true,"codex":true,"antigravity":true,"antigravity_cli":true,"workbuddy":true,"workbuddy_ai":true,"codebuddy":true,"zcode":true,"t3_code":true,"deepseek_harness":true,"cursor":true,"opencode":true,"cline":true,"web_import":true}',
       privacy_redact_enabled BOOLEAN NOT NULL DEFAULT 1,
       privacy_rules_json TEXT NOT NULL DEFAULT '{"redactPii":true,"blockedPaths":[],"blockedTags":["private","机密","no-ai"],"customTerms":[]}',
-      access_policy_json TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"brain":true,"notes":true,"kb":true,"tasks":true,"sessions":true},"project_scope_mode":"all","project_keys":[],"allow_local_only_memories":false,"egress_redact_enabled":true}',
-      wiki_synthesis_mode TEXT NOT NULL DEFAULT 'manual',
-      weknora_idle_minutes INTEGER NOT NULL DEFAULT 30,
-      daily_llm_token_budget INTEGER NOT NULL DEFAULT 200000,
-      daily_embed_char_budget INTEGER NOT NULL DEFAULT 500000,
+      access_policy_json TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"notes":true,"kb":true,"tasks":true,"sessions":true},"project_scope_mode":"all","project_keys":[],"egress_redact_enabled":true}',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS brain_dream_logs (
-      id TEXT PRIMARY KEY,
-      summary TEXT NOT NULL DEFAULT '',
-      changes_json TEXT NOT NULL DEFAULT '[]',
-      undone BOOLEAN NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS brain_ingest_items (
-      id TEXT PRIMARY KEY,
-      source_layer TEXT NOT NULL,
-      source_ref_id TEXT NOT NULL,
-      title TEXT NOT NULL DEFAULT '',
-      project_key TEXT NOT NULL DEFAULT '',
-      content_hash TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'synced',
-      memories_created INTEGER NOT NULL DEFAULT 0,
-      last_error TEXT,
-      last_ingested_at TEXT NOT NULL DEFAULT (datetime('now')),
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      UNIQUE(source_layer, source_ref_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS brain_ingest_logs (
-      id TEXT PRIMARY KEY,
-      source_layer TEXT NOT NULL,
-      items_scanned INTEGER NOT NULL DEFAULT 0,
-      items_ingested INTEGER NOT NULL DEFAULT 0,
-      memories_created INTEGER NOT NULL DEFAULT 0,
-      candidates_created INTEGER NOT NULL DEFAULT 0,
-      ok BOOLEAN NOT NULL DEFAULT 1,
-      summary TEXT NOT NULL DEFAULT '',
-      duration_ms INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS brain_index_bindings (
@@ -649,19 +518,6 @@ async function ensureSchema(currentDb: NewMindDb) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    CREATE TABLE IF NOT EXISTS brain_token_ledger (
-      id TEXT PRIMARY KEY,
-      day_key TEXT NOT NULL,
-      category TEXT NOT NULL,
-      model_name TEXT NOT NULL DEFAULT '',
-      is_local_model BOOLEAN NOT NULL DEFAULT 0,
-      prompt_tokens INTEGER NOT NULL DEFAULT 0,
-      completion_tokens INTEGER NOT NULL DEFAULT 0,
-      embed_chars INTEGER NOT NULL DEFAULT 0,
-      saved_by_cache INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
     CREATE TABLE IF NOT EXISTS mcp_audit_logs (
       id TEXT PRIMARY KEY,
       tool_name TEXT NOT NULL,
@@ -674,17 +530,7 @@ async function ensureSchema(currentDb: NewMindDb) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    -- ==================== 原生双语 FTS5 降级索引虚表 ====================
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS fts_brain_memories USING fts5(
-      entity_id UNINDEXED,
-      project_key UNINDEXED,
-      kind UNINDEXED,
-      title_text,
-      body_text,
-      search_tokens,
-      tokenize = 'unicode61 remove_diacritics 2'
-    );
+    -- ==================== 原生双语 FTS5 全文检索虚表 ====================
 
     CREATE VIRTUAL TABLE IF NOT EXISTS fts_notes USING fts5(
       entity_id UNINDEXED,
@@ -716,16 +562,14 @@ async function ensureSchema(currentDb: NewMindDb) {
     );
   `);
 
-  // 基于 PRAGMA table_info 的按需补列，仅执行缺失列的 ALTER TABLE
+  // 基于 PRAGMA table_info 的按需补列
   await ensureColumns(currentDb, 'settings', [
     ['trial_started_at', 'TEXT'],
     ['trial_last_seen_at', 'TEXT'],
   ]);
   await ensureColumns(currentDb, 'kb_settings', [
-    ['sys_memories_kb_id', "TEXT NOT NULL DEFAULT ''"],
     ['sys_notes_kb_id', "TEXT NOT NULL DEFAULT ''"],
     ['sys_sessions_kb_id', "TEXT NOT NULL DEFAULT ''"],
-    ['sys_wiki_kb_id', "TEXT NOT NULL DEFAULT ''"],
   ]);
   await ensureColumns(currentDb, 'kb_permissions', [
     ['kb_role', "TEXT NOT NULL DEFAULT 'user'"],
@@ -738,23 +582,10 @@ async function ensureSchema(currentDb: NewMindDb) {
     ['content_hash', "TEXT NOT NULL DEFAULT ''"],
     ['updated_at', "TEXT NOT NULL DEFAULT ''"],
   ]);
-  await ensureColumns(currentDb, 'brain_memories', [
-    ['project_key', "TEXT NOT NULL DEFAULT ''"],
-    ['project_name', "TEXT NOT NULL DEFAULT ''"],
-    ['project_root', "TEXT NOT NULL DEFAULT ''"],
-    ['privacy_level', "TEXT NOT NULL DEFAULT 'normal'"],
-    ['content_hash', "TEXT NOT NULL DEFAULT ''"],
-  ]);
-  await ensureColumns(currentDb, 'brain_dismissed', [
-    ['project_key', "TEXT NOT NULL DEFAULT ''"],
-  ]);
   await ensureColumns(currentDb, 'agent_sessions', [
     ['project_key', "TEXT NOT NULL DEFAULT ''"],
     ['project_name', "TEXT NOT NULL DEFAULT ''"],
     ['summary_text', "TEXT NOT NULL DEFAULT ''"],
-  ]);
-  await ensureColumns(currentDb, 'brain_ingest_items', [
-    ['project_key', "TEXT NOT NULL DEFAULT ''"],
   ]);
   await ensureColumns(currentDb, 'brain_settings', [
     ['privacy_redact_enabled', 'BOOLEAN NOT NULL DEFAULT 1'],
@@ -764,18 +595,13 @@ async function ensureSchema(currentDb: NewMindDb) {
     ],
     [
       'access_policy_json',
-      `TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"brain":true,"notes":true,"kb":true,"tasks":true,"sessions":true},"project_scope_mode":"all","project_keys":[],"allow_local_only_memories":false,"egress_redact_enabled":true}'`,
+      `TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"notes":true,"kb":true,"tasks":true,"sessions":true},"project_scope_mode":"all","project_keys":[],"egress_redact_enabled":true}'`,
     ],
-    ['wiki_synthesis_mode', "TEXT NOT NULL DEFAULT 'manual'"],
-    ['weknora_idle_minutes', 'INTEGER NOT NULL DEFAULT 30'],
-    ['daily_llm_token_budget', 'INTEGER NOT NULL DEFAULT 200000'],
-    ['daily_embed_char_budget', 'INTEGER NOT NULL DEFAULT 500000'],
   ]);
 
   // 单例默认行
   await currentDb.run(
-    `INSERT OR IGNORE INTO settings (id, api_base, api_key, model, app_icon, license_key)
-     VALUES (1, 'https://api.openai.com/v1', '', 'gpt-4o', 'graphite', '')`
+    `INSERT OR IGNORE INTO settings (id, license_key) VALUES (1, '')`
   );
   await currentDb.run(`INSERT OR IGNORE INTO kb_settings (id) VALUES (1)`);
   await currentDb.run(`INSERT OR IGNORE INTO brain_settings (id) VALUES (1)`);
@@ -789,8 +615,6 @@ async function ensureSchema(currentDb: NewMindDb) {
   await currentDb.exec(`
     CREATE INDEX IF NOT EXISTS idx_countdowns_active ON countdowns(is_active, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_pomodoro_sessions_started_at ON pomodoro_sessions(started_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_clipboard_history_created_at ON clipboard_history(created_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_clipboard_history_hash ON clipboard_history(content_hash);
     CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_created_at ON mcp_audit_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_tasks_completed_at ON tasks(completed, completed_at DESC);
     CREATE INDEX IF NOT EXISTS idx_tasks_due_reminders ON tasks(completed, is_reminded, reminder_time);
@@ -798,60 +622,17 @@ async function ensureSchema(currentDb: NewMindDb) {
     CREATE INDEX IF NOT EXISTS idx_note_folders_parent ON note_folders(parent_id, sort_order ASC);
     CREATE INDEX IF NOT EXISTS idx_notes_folder ON notes(folder_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_notes_title ON notes(title COLLATE NOCASE);
-    CREATE INDEX IF NOT EXISTS idx_notes_daily_date ON notes(daily_date);
     CREATE INDEX IF NOT EXISTS idx_notes_pinned_updated ON notes(is_pinned DESC, updated_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_note_links_source ON note_links(source_id);
-    CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_id);
-    CREATE INDEX IF NOT EXISTS idx_note_links_target_title ON note_links(target_title COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);
     CREATE INDEX IF NOT EXISTS idx_kb_permissions_role ON kb_permissions(kb_role, is_hidden_in_ui);
     CREATE INDEX IF NOT EXISTS idx_kb_document_meta_kb_updated ON kb_document_meta(kb_id, updated_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_brain_memories_project_status ON brain_memories(project_key, status, updated_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_brain_memories_status_kind ON brain_memories(status, kind);
-    CREATE INDEX IF NOT EXISTS idx_brain_memories_status_updated ON brain_memories(status, updated_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_brain_memories_source_session ON brain_memories(source_session_id);
-    CREATE INDEX IF NOT EXISTS idx_brain_memories_source_ref ON brain_memories(source_layer, source_ref_id);
-    CREATE INDEX IF NOT EXISTS idx_brain_dismissed_project ON brain_dismissed(project_key, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_agent_sessions_agent_updated ON agent_sessions(agent_type, session_updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_agent_sessions_project ON agent_sessions(project_key, session_updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_agent_sessions_updated ON agent_sessions(session_updated_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_brain_dream_logs_created ON brain_dream_logs(created_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_brain_ingest_items_layer_at ON brain_ingest_items(source_layer, last_ingested_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_brain_ingest_logs_layer_at ON brain_ingest_logs(source_layer, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_brain_index_bindings_wk ON brain_index_bindings(weknora_knowledge_id);
     CREATE INDEX IF NOT EXISTS idx_brain_index_bindings_soft_del ON brain_index_bindings(sync_state, soft_deleted_at);
     CREATE INDEX IF NOT EXISTS idx_brain_sync_queue_sched ON brain_sync_queue(status, priority ASC, debounce_until ASC);
-    CREATE INDEX IF NOT EXISTS idx_brain_token_ledger_day ON brain_token_ledger(day_key, category);
   `);
-
-  // 一次性迁移：将旧版默认的「全部历史 (-1)」提炼窗口收敛为「近 7 天 (7)」，消除陈年旧对话造成的待提炼焦虑
-  // （扫描仍覆盖全量历史可供检索；用户仍可随时在页面手动切换 7天/30天/全部历史）
-  const migratedWindow = await currentDb.get<{ key: string }>(
-    `SELECT key FROM app_migrations WHERE key = 'migrate_extract_window_7d'`
-  );
-  if (!migratedWindow) {
-    await currentDb.run(
-      `UPDATE brain_settings SET distill_lookback_days = 7 WHERE id = 1 AND distill_lookback_days = -1`
-    );
-    await currentDb.run(
-      `INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES ('migrate_extract_window_7d', datetime('now'))`
-    );
-  }
-
-  // 一次性迁移：默认开启后台自动驾驶（增量提炼 + 每日静默整理），受每日 Token 预算与模型检测保护
-  const migratedAutopilot = await currentDb.get<{ key: string }>(
-    `SELECT key FROM app_migrations WHERE key = 'migrate_autopilot_defaults_v1'`
-  );
-  if (!migratedAutopilot) {
-    await currentDb.run(
-      `UPDATE brain_settings
-       SET auto_distill_enabled = 1, dream_enabled = 1
-       WHERE id = 1 AND auto_distill_enabled = 0 AND dream_enabled = 0`
-    );
-    await currentDb.run(
-      `INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES ('migrate_autopilot_defaults_v1', datetime('now'))`
-    );
-  }
 
   await currentDb.run(
     `INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, datetime('now'))`,
@@ -875,5 +656,9 @@ export async function getDb(): Promise<NewMindDb> {
   }
 
   await globalForDb.__newmindSchemaReady;
+
+  const { ensureStarterWorkspaceSeeded } = await import('@/lib/starter-seed');
+  await ensureStarterWorkspaceSeeded(globalForDb.__newmindDb);
+
   return globalForDb.__newmindDb;
 }

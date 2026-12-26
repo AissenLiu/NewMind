@@ -14,7 +14,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as Record<string, unknown>;
-    const name = typeof body.name === 'string' ? body.name : '新建文件夹';
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name : '新建文件夹';
     const parentId = typeof body.parent_id === 'string' ? body.parent_id : null;
     const folder = await createNoteFolder({ name, parent_id: parentId });
     return NextResponse.json(folder, { status: 201 });

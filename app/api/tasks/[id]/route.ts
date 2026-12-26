@@ -82,22 +82,6 @@ export async function PUT(
       sets.push('reminder_type = ?');
       values.push(updates.reminder_type || null);
     }
-    if ('bot_id' in updates) {
-      sets.push('bot_id = ?');
-      values.push(updates.bot_id || null);
-    }
-    if ('bot_mentions' in updates) {
-      sets.push('bot_mentions = ?');
-      values.push(updates.bot_mentions || null);
-    }
-    if ('bot_mention_all' in updates) {
-      sets.push('bot_mention_all = ?');
-      values.push(updates.bot_mention_all ? 1 : 0);
-    }
-    if ('bot_custom_message' in updates) {
-      sets.push('bot_custom_message = ?');
-      values.push(updates.bot_custom_message || null);
-    }
     if ('is_reminded' in updates) {
       sets.push('is_reminded = ?');
       values.push(updates.is_reminded ? 1 : 0);
@@ -116,7 +100,7 @@ export async function PUT(
     return NextResponse.json(responsePatch, { status: 200 });
   } catch (error) {
     console.error('Failed to update task:', error);
-    return NextResponse.json({ error: 'Failed to update task' }, { status: 500 });
+    return NextResponse.json({ error: '更新待办失败，请稍后重试' }, { status: 500 });
   }
 }
 
@@ -133,6 +117,6 @@ export async function DELETE(
     return new NextResponse(null, { status: 204 });
   } catch (error) {
     console.error('Failed to delete task:', error);
-    return NextResponse.json({ error: 'Failed to delete task' }, { status: 500 });
+    return NextResponse.json({ error: '删除待办失败，请稍后重试' }, { status: 500 });
   }
 }

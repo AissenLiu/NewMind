@@ -7,22 +7,14 @@ import {
   buildFolderPathMap,
   countNoteWords,
   extractNoteTags,
-  extractWikilinks,
-  formatLocalDateYmd,
   normalizeFolderName,
   normalizeNoteTitle,
   sortNotes,
-  type NoteBacklink,
   type NoteDetail,
   type NoteFolder,
-  type NoteGraphData,
-  type NoteGraphEdge,
-  type NoteGraphNode,
-  type NoteOutgoingLink,
   type NoteRecord,
   type NoteTagCount,
 } from '@/lib/notes';
-import { formatTaskGroupDate, parseTaskGroupDate } from '@/lib/taskDates';
 import { deleteFtsNote, upsertFtsNote } from '@/lib/brain/fts';
 import { enqueueLakeSync } from '@/lib/brain/lake-sync';
 
@@ -42,8 +34,6 @@ type NoteRow = {
   content: string;
   folder_id: string | null;
   is_pinned: number | boolean;
-  is_daily: number | boolean;
-  daily_date: string | null;
   word_count: number;
   created_at: string;
   updated_at: string;
@@ -68,8 +58,6 @@ function mapNoteRow(row: NoteRow, tags: string[] = []): NoteRecord {
     content: String(row.content ?? ''),
     folder_id: row.folder_id ? String(row.folder_id) : null,
     is_pinned: Boolean(row.is_pinned),
-    is_daily: Boolean(row.is_daily),
-    daily_date: row.daily_date ? String(row.daily_date) : null,
     word_count: Number(row.word_count ?? countNoteWords(String(row.content ?? ''))),
     tags,
     created_at: String(row.created_at ?? ''),
@@ -98,88 +86,13 @@ async function getTagsMapForNotes(noteIds: string[]): Promise<Map<string, string
 async function syncNoteIndexes(noteId: string, content: string): Promise<string[]> {
   const db = await getDb();
   const tags = extractNoteTags(content);
-  const wikilinks = extractWikilinks(content);
 
   await db.run('DELETE FROM note_tags WHERE note_id = ?', [noteId]);
   for (const tag of tags) {
     await db.run('INSERT OR IGNORE INTO note_tags (note_id, tag) VALUES (?, ?)', [noteId, tag]);
   }
 
-  await db.run('DELETE FROM note_links WHERE source_id = ?', [noteId]);
-  if (wikilinks.length > 0) {
-    const allNotes = (await db.all('SELECT id, title FROM notes')) as Array<{
-      id: string;
-      title: string;
-    }>;
-    const titleToId = new Map<string, string>();
-    for (const row of allNotes) {
-      titleToId.set(row.title.toLowerCase(), row.id);
-    }
-
-    for (const link of wikilinks) {
-      const targetId = titleToId.get(link.targetTitle.toLowerCase()) ?? null;
-      if (targetId === noteId) continue;
-      await db.run(
-        `INSERT INTO note_links (source_id, target_id, target_title, context_snippet)
-         VALUES (?, ?, ?, ?)`,
-        [noteId, targetId, link.targetTitle, link.contextSnippet]
-      );
-    }
-  }
-
   return tags;
-}
-
-async function resolveIncomingLinksForTitle(noteId: string, title: string) {
-  const db = await getDb();
-  await db.run(
-    `UPDATE note_links
-     SET target_id = ?
-     WHERE target_id IS NULL AND LOWER(target_title) = LOWER(?) AND source_id != ?`,
-    [noteId, title, noteId]
-  );
-}
-
-/**
- * When a note is renamed, update `[[OldTitle]]` references across other notes
- * so backlinks never silently break (Obsidian auto-update internal links).
- */
-async function rewriteWikilinksOnRename(noteId: string, oldTitle: string, newTitle: string) {
-  if (!oldTitle || !newTitle || oldTitle.toLowerCase() === newTitle.toLowerCase()) return;
-  const db = await getDb();
-  const referencing = (await db.all(
-    `SELECT DISTINCT n.id, n.content
-     FROM note_links l
-     JOIN notes n ON n.id = l.source_id
-     WHERE l.target_id = ? OR LOWER(l.target_title) = LOWER(?)`,
-    [noteId, oldTitle]
-  )) as Array<{ id: string; content: string }>;
-
-  const escaped = oldTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?<!!)\\[\\[${escaped}((?:#[^[\\]|]+)?(?:\\|[^[\\]]+)?)\\]\\]`, 'gi');
-  const now = new Date().toISOString();
-
-  for (const row of referencing) {
-    if (row.id === noteId) continue;
-    const updatedContent = row.content.replace(re, `[[${newTitle}$1]]`);
-    if (updatedContent !== row.content) {
-      await db.run('UPDATE notes SET content = ?, word_count = ?, updated_at = ? WHERE id = ?', [
-        updatedContent,
-        countNoteWords(updatedContent),
-        now,
-        row.id,
-      ]);
-      await syncNoteIndexes(row.id, updatedContent);
-    }
-  }
-
-  // Also re-resolve any remaining unresolved links pointing to newTitle
-  await db.run(
-    `UPDATE note_links
-     SET target_id = ?
-     WHERE LOWER(target_title) = LOWER(?) AND source_id != ?`,
-    [noteId, newTitle, noteId]
-  );
 }
 
 // ==================== Folders ====================
@@ -436,7 +349,7 @@ export async function listNotes(
   }
 
   const sql = `
-    SELECT n.id, n.title, n.content, n.folder_id, n.is_pinned, n.is_daily, n.daily_date, n.word_count, n.created_at, n.updated_at
+    SELECT n.id, n.title, n.content, n.folder_id, n.is_pinned, n.word_count, n.created_at, n.updated_at
     FROM notes n
     ${clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''}
     ORDER BY n.is_pinned DESC, n.updated_at DESC
@@ -449,97 +362,17 @@ export async function listNotes(
   return sortNotes(mapped).slice(0, limit);
 }
 
-export async function getNoteBacklinks(noteId: string, title?: string): Promise<NoteBacklink[]> {
-  const db = await getDb();
-  let resolvedTitle = title;
-  if (!resolvedTitle) {
-    const row = (await db.get('SELECT title FROM notes WHERE id = ?', [noteId])) as
-      | { title: string }
-      | undefined;
-    resolvedTitle = row?.title ?? '';
-  }
-
-  const rows = (await db.all(
-    `SELECT l.source_id, n.title AS source_title, n.folder_id AS source_folder_id, l.context_snippet, n.updated_at
-     FROM note_links l
-     JOIN notes n ON n.id = l.source_id
-     WHERE (l.target_id = ? OR (l.target_id IS NULL AND LOWER(l.target_title) = LOWER(?)))
-       AND l.source_id != ?
-     ORDER BY n.updated_at DESC`,
-    [noteId, resolvedTitle, noteId]
-  )) as Array<{
-    source_id: string;
-    source_title: string;
-    source_folder_id: string | null;
-    context_snippet: string;
-    updated_at: string;
-  }>;
-
-  const seen = new Set<string>();
-  const unique: NoteBacklink[] = [];
-  for (const row of rows) {
-    if (seen.has(row.source_id)) continue;
-    seen.add(row.source_id);
-    unique.push({
-      source_id: row.source_id,
-      source_title: row.source_title,
-      source_folder_id: row.source_folder_id ? String(row.source_folder_id) : null,
-      context_snippet: row.context_snippet || '',
-      updated_at: row.updated_at,
-    });
-  }
-  return unique;
-}
-
-export async function getNoteOutgoingLinks(noteId: string): Promise<NoteOutgoingLink[]> {
-  const db = await getDb();
-  const rows = (await db.all(
-    `SELECT l.target_id, l.target_title, n.title AS resolved_title
-     FROM note_links l
-     LEFT JOIN notes n ON n.id = l.target_id
-     WHERE l.source_id = ?
-     ORDER BY l.target_title COLLATE NOCASE ASC`,
-    [noteId]
-  )) as Array<{ target_id: string | null; target_title: string; resolved_title: string | null }>;
-
-  return rows.map((row) => ({
-    target_id: row.target_id ? String(row.target_id) : null,
-    target_title: row.resolved_title || row.target_title,
-    exists: Boolean(row.target_id && row.resolved_title),
-  }));
-}
-
 export async function getNote(id: string): Promise<NoteDetail | null> {
   const db = await getDb();
   const row = (await db.get(
-    `SELECT id, title, content, folder_id, is_pinned, is_daily, daily_date, word_count, created_at, updated_at
+    `SELECT id, title, content, folder_id, is_pinned, word_count, created_at, updated_at
      FROM notes WHERE id = ?`,
     [id]
   )) as NoteRow | undefined;
   if (!row) return null;
 
   const tagsMap = await getTagsMapForNotes([id]);
-  const [backlinks, outgoingLinks] = await Promise.all([
-    getNoteBacklinks(id, row.title),
-    getNoteOutgoingLinks(id),
-  ]);
-
-  return {
-    ...mapNoteRow(row, tagsMap.get(id) ?? []),
-    backlinks,
-    outgoing_links: outgoingLinks,
-  };
-}
-
-export async function findNoteByTitle(title: string): Promise<NoteDetail | null> {
-  const db = await getDb();
-  const cleaned = title.trim();
-  if (!cleaned) return null;
-  const row = (await db.get(
-    `SELECT id FROM notes WHERE LOWER(title) = LOWER(?) ORDER BY updated_at DESC LIMIT 1`,
-    [cleaned]
-  )) as { id: string } | undefined;
-  return row ? getNote(row.id) : null;
+  return mapNoteRow(row, tagsMap.get(id) ?? []);
 }
 
 export async function createNote(input: {
@@ -548,8 +381,6 @@ export async function createNote(input: {
   content?: string;
   folder_id?: string | null;
   is_pinned?: boolean;
-  is_daily?: boolean;
-  daily_date?: string | null;
 }): Promise<NoteDetail> {
   const db = await getDb();
   const now = new Date().toISOString();
@@ -562,36 +393,22 @@ export async function createNote(input: {
     if (!folder) folderId = null;
   }
   const isPinned = Boolean(input.is_pinned);
-  const isDaily = Boolean(input.is_daily);
-  const dailyDate = input.daily_date ? String(input.daily_date).slice(0, 10) : null;
   const wordCount = countNoteWords(content);
 
   await db.run(
     `INSERT INTO notes
-     (id, title, content, folder_id, is_pinned, is_daily, daily_date, word_count, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      id,
-      title,
-      content,
-      folderId,
-      isPinned ? 1 : 0,
-      isDaily ? 1 : 0,
-      dailyDate,
-      wordCount,
-      now,
-      now,
-    ]
+     (id, title, content, folder_id, is_pinned, word_count, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, title, content, folderId, isPinned ? 1 : 0, wordCount, now, now]
   );
 
-  await syncNoteIndexes(id, content);
-  await resolveIncomingLinksForTitle(id, title);
+  const tags = await syncNoteIndexes(id, content);
   await upsertFtsNote({
     id,
     folder_id: folderId,
     title,
     content,
-    tags: extractNoteTags(content),
+    tags,
   }).catch(() => {});
   void enqueueLakeSync({ entityType: 'note', entityId: id, op: 'upsert', priority: 2, debounceSec: 15 });
   bumpDomainVersion('notes');
@@ -607,12 +424,11 @@ export async function updateNote(
     content?: string;
     folder_id?: string | null;
     is_pinned?: boolean;
-    rename_links?: boolean;
   }
 ): Promise<NoteDetail | null> {
   const db = await getDb();
   const existing = (await db.get(
-    `SELECT id, title, content, folder_id, is_pinned, is_daily, daily_date, word_count, created_at, updated_at
+    `SELECT id, title, content, folder_id, is_pinned, word_count, created_at, updated_at
      FROM notes WHERE id = ?`,
     [id]
   )) as NoteRow | undefined;
@@ -642,23 +458,14 @@ export async function updateNote(
     [title, content, folderId, isPinned ? 1 : 0, wordCount, updatedAt, id]
   );
 
-  if (patch.content !== undefined) {
-    await syncNoteIndexes(id, content);
-  }
-
-  if (title !== existing.title) {
-    if (patch.rename_links !== false) {
-      await rewriteWikilinksOnRename(id, existing.title, title);
-    }
-    await resolveIncomingLinksForTitle(id, title);
-  }
+  const tags = patch.content !== undefined ? await syncNoteIndexes(id, content) : extractNoteTags(content);
 
   await upsertFtsNote({
     id,
     folder_id: folderId,
     title,
     content,
-    tags: extractNoteTags(content),
+    tags,
   }).catch(() => {});
   void enqueueLakeSync({ entityType: 'note', entityId: id, op: 'upsert', priority: 2, debounceSec: 15 });
   bumpDomainVersion('notes');
@@ -668,8 +475,6 @@ export async function updateNote(
 export async function deleteNote(id: string): Promise<boolean> {
   const db = await getDb();
   await db.run('DELETE FROM note_tags WHERE note_id = ?', [id]);
-  await db.run('DELETE FROM note_links WHERE source_id = ?', [id]);
-  await db.run('UPDATE note_links SET target_id = NULL WHERE target_id = ?', [id]);
   const res = await db.run('DELETE FROM notes WHERE id = ?', [id]);
   if ((res.changes ?? 0) > 0) {
     await deleteFtsNote(id).catch(() => {});
@@ -692,176 +497,6 @@ export async function listNoteTags(): Promise<NoteTagCount[]> {
   )) as Array<{ tag: string; count: number }>;
 
   return rows.map((r) => ({ tag: r.tag, count: Number(r.count) }));
-}
-
-// ==================== Graph View ====================
-
-export async function getNoteGraph(options: { centerId?: string | null; depth?: number } = {}): Promise<NoteGraphData> {
-  const db = await getDb();
-  const noteRows = (await db.all(
-    `SELECT id, title, folder_id, is_pinned, is_daily FROM notes`
-  )) as Array<{
-    id: string;
-    title: string;
-    folder_id: string | null;
-    is_pinned: number | boolean;
-    is_daily: number | boolean;
-  }>;
-
-  const tagsMap = await getTagsMapForNotes(noteRows.map((n) => n.id));
-  const linkRows = (await db.all(
-    `SELECT source_id, target_id, target_title FROM note_links`
-  )) as Array<{ source_id: string; target_id: string | null; target_title: string }>;
-
-  const nodesMap = new Map<string, NoteGraphNode>();
-  for (const row of noteRows) {
-    nodesMap.set(row.id, {
-      id: row.id,
-      title: row.title,
-      folder_id: row.folder_id ? String(row.folder_id) : null,
-      is_daily: Boolean(row.is_daily),
-      is_pinned: Boolean(row.is_pinned),
-      exists: true,
-      tags: tagsMap.get(row.id) ?? [],
-      link_count: 0,
-    });
-  }
-
-  const edges: NoteGraphEdge[] = [];
-  const edgeKeys = new Set<string>();
-
-  for (const link of linkRows) {
-    if (!nodesMap.has(link.source_id)) continue;
-    let targetNodeId = link.target_id;
-    if (!targetNodeId || !nodesMap.has(targetNodeId)) {
-      targetNodeId = `ghost:${link.target_title.toLowerCase()}`;
-      if (!nodesMap.has(targetNodeId)) {
-        nodesMap.set(targetNodeId, {
-          id: targetNodeId,
-          title: link.target_title,
-          folder_id: null,
-          is_daily: false,
-          is_pinned: false,
-          exists: false,
-          tags: [],
-          link_count: 0,
-        });
-      }
-    }
-
-    if (targetNodeId === link.source_id) continue;
-    const key = `${link.source_id}->${targetNodeId}`;
-    if (edgeKeys.has(key)) continue;
-    edgeKeys.add(key);
-
-    edges.push({ source: link.source_id, target: targetNodeId });
-    nodesMap.get(link.source_id)!.link_count += 1;
-    nodesMap.get(targetNodeId)!.link_count += 1;
-  }
-
-  // Optional local graph BFS filter around centerId
-  if (options.centerId && nodesMap.has(options.centerId)) {
-    const maxDepth = Math.max(1, Math.min(3, options.depth ?? 1));
-    const adjacency = new Map<string, Set<string>>();
-    for (const edge of edges) {
-      if (!adjacency.has(edge.source)) adjacency.set(edge.source, new Set());
-      if (!adjacency.has(edge.target)) adjacency.set(edge.target, new Set());
-      adjacency.get(edge.source)!.add(edge.target);
-      adjacency.get(edge.target)!.add(edge.source);
-    }
-
-    const visited = new Set<string>([options.centerId]);
-    let frontier = [options.centerId];
-    for (let d = 0; d < maxDepth; d++) {
-      const nextFrontier: string[] = [];
-      for (const nodeId of frontier) {
-        for (const neighbor of adjacency.get(nodeId) ?? []) {
-          if (!visited.has(neighbor)) {
-            visited.add(neighbor);
-            nextFrontier.push(neighbor);
-          }
-        }
-      }
-      frontier = nextFrontier;
-    }
-
-    return {
-      nodes: Array.from(visited)
-        .map((id) => nodesMap.get(id)!)
-        .filter(Boolean),
-      edges: edges.filter((e) => visited.has(e.source) && visited.has(e.target)),
-    };
-  }
-
-  return {
-    nodes: Array.from(nodesMap.values()),
-    edges,
-  };
-}
-
-// ==================== Daily Notes ====================
-
-const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-
-export async function getOrCreateDailyNote(dateInput?: string): Promise<{
-  note: NoteDetail;
-  created: boolean;
-}> {
-  const db = await getDb();
-  const parsed = dateInput ? parseTaskGroupDate(dateInput) ?? new Date() : new Date();
-  const dateYmd = formatLocalDateYmd(parsed);
-
-  const existing = (await db.get(
-    `SELECT id FROM notes WHERE daily_date = ? OR (is_daily = 1 AND title = ?) LIMIT 1`,
-    [dateYmd, dateYmd]
-  )) as { id: string } | undefined;
-
-  if (existing) {
-    const note = await getNote(existing.id);
-    if (note) return { note, created: false };
-  }
-
-  // Ensure "日记" folder exists
-  const dailyFolderId = await ensureFolderPath(['日记']);
-
-  // Fetch today's tasks to include a helpful initial snapshot
-  const dateLabel = formatTaskGroupDate(parsed);
-  const taskRows = (await db.all(
-    `SELECT text, completed FROM tasks WHERE date = ? ORDER BY is_pinned DESC, sort_order ASC`,
-    [dateLabel]
-  )) as Array<{ text: string; completed: number | boolean }>;
-
-  const weekday = WEEKDAYS_ZH[parsed.getDay()];
-  const taskLines =
-    taskRows.length > 0
-      ? taskRows.map((t) => `- [${t.completed ? 'x' : ' '}] ${t.text}`).join('\n')
-      : '- [ ] ';
-
-  const template = [
-    `# ${dateYmd} ${weekday}`,
-    '',
-    '#日记',
-    '',
-    '## 今日聚焦',
-    taskLines,
-    '',
-    '## 随记与思考',
-    '',
-    '',
-    '## 复盘',
-    '- 今日收获：',
-    '- 明日计划：',
-  ].join('\n');
-
-  const note = await createNote({
-    title: dateYmd,
-    content: template,
-    folder_id: dailyFolderId,
-    is_daily: true,
-    daily_date: dateYmd,
-  });
-
-  return { note, created: true };
 }
 
 // ==================== Vault Export & Import ====================
@@ -1008,26 +643,12 @@ export async function importVaultEntries(input: {
       });
     }
 
-    const isDaily = /^\d{4}-\d{2}-\d{2}$/.test(rawTitle);
     const created = await createNote({
       title: rawTitle,
       content,
       folder_id: folderId,
-      is_daily: isDaily,
-      daily_date: isDaily ? rawTitle : null,
     });
     createdIds.push(created.id);
-  }
-
-  // Re-index wikilinks across all newly imported notes now that every target exists
-  const db = await getDb();
-  for (const id of createdIds) {
-    const row = (await db.get('SELECT content FROM notes WHERE id = ?', [id])) as
-      | { content: string }
-      | undefined;
-    if (row) {
-      await syncNoteIndexes(id, row.content);
-    }
   }
 
   const foldersAfter = (await listNoteFolders()).length;

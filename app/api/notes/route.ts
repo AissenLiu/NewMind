@@ -47,8 +47,6 @@ export async function POST(req: NextRequest) {
           ? null
           : undefined,
       is_pinned: Boolean(body.is_pinned),
-      is_daily: Boolean(body.is_daily),
-      daily_date: typeof body.daily_date === 'string' ? body.daily_date : null,
     });
     return NextResponse.json(note, { status: 201 });
   } catch (error) {

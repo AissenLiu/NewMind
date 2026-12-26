@@ -40,57 +40,57 @@ const HARD_SECRET_PATTERNS: Array<{ type: string; regex: RegExp; placeholder: st
   {
     type: 'private_key_block',
     regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    placeholder: '[REDACTED:PRIVATE_KEY]',
+    placeholder: '[已隐藏:私钥]',
   },
   {
     type: 'newmind_license',
     regex: /\bNMPRO-[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g,
-    placeholder: '[REDACTED:LICENSE_KEY]',
+    placeholder: '[已隐藏:授权密钥]',
   },
   {
     type: 'anthropic_key',
     regex: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
-    placeholder: '[REDACTED:ANTHROPIC_KEY]',
+    placeholder: '[已隐藏:Anthropic密钥]',
   },
   {
     type: 'openai_key',
     regex: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b/g,
-    placeholder: '[REDACTED:API_KEY]',
+    placeholder: '[已隐藏:API密钥]',
   },
   {
     type: 'github_token',
     regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{24,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b/g,
-    placeholder: '[REDACTED:GITHUB_TOKEN]',
+    placeholder: '[已隐藏:GitHub令牌]',
   },
   {
     type: 'aws_access_key',
     regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-    placeholder: '[REDACTED:AWS_KEY]',
+    placeholder: '[已隐藏:AWS密钥]',
   },
   {
     type: 'google_api_key',
     regex: /\bAIza[0-9A-Za-z_-]{35}\b/g,
-    placeholder: '[REDACTED:GOOGLE_KEY]',
+    placeholder: '[已隐藏:Google密钥]',
   },
   {
     type: 'slack_token',
     regex: /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g,
-    placeholder: '[REDACTED:SLACK_TOKEN]',
+    placeholder: '[已隐藏:Slack令牌]',
   },
   {
     type: 'db_connection_url',
     regex: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?):\/\/[^:\s/]+:[^@\s/]+@[^\s"'`]+/gi,
-    placeholder: '[REDACTED:DB_URL]',
+    placeholder: '[已隐藏:数据库地址]',
   },
   {
     type: 'jwt_token',
     regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-    placeholder: '[REDACTED:JWT]',
+    placeholder: '[已隐藏:JWT令牌]',
   },
   {
     type: 'bearer_token',
     regex: /(Authorization\s*:\s*Bearer\s+)([A-Za-z0-9._~+/=-]{16,})/gi,
-    placeholder: '$1[REDACTED:BEARER_TOKEN]',
+    placeholder: '$1[已隐藏:认证令牌]',
   },
 ];
 
@@ -119,7 +119,7 @@ function redactEnvBlocks(text: string): { text: string; count: number } {
         j++;
       }
       if (sensitiveLines >= 2 && j - i >= 3) {
-        out.push('[REDACTED:ENV_BLOCK]');
+        out.push('[已隐藏:环境变量]');
         count += sensitiveLines;
         i = j;
         continue;
@@ -163,12 +163,12 @@ export function redactHardSecrets(input: string): RedactionResult {
   text = text.replace(
     HIGH_ENTROPY_ASSIGNMENT_RE,
     (full, prefix: string, value: string, suffix: string) => {
-      if (value.startsWith('[REDACTED:')) return full;
+      if (value.startsWith('[已隐藏:') || value.startsWith('[REDACTED:')) return full;
       if (value.startsWith('http://') || value.startsWith('https://')) return full;
       if (shannonEntropy(value) >= 3.6 || value.length >= 28) {
         redactedCount++;
         matched.add('high_entropy_secret');
-        return `${prefix}[REDACTED:SECRET]${suffix}`;
+        return `${prefix}[已隐藏:密钥]${suffix}`;
       }
       return full;
     }
@@ -216,7 +216,7 @@ export function redactForExternalLlm(
     text = text.replace(/(?<![A-Za-z0-9_])1[3-9]\d{9}(?![A-Za-z0-9_])/g, () => {
       redactedCount++;
       matched.add('phone');
-      return '[REDACTED:PHONE]';
+      return '[已隐藏:手机号]';
     });
 
     // 18 位身份证号
@@ -225,7 +225,7 @@ export function redactForExternalLlm(
       () => {
         redactedCount++;
         matched.add('id_card');
-        return '[REDACTED:ID_CARD]';
+        return '[已隐藏:身份证号]';
       }
     );
 
@@ -233,7 +233,7 @@ export function redactForExternalLlm(
     text = text.replace(/(?<![A-Za-z0-9_])(?:62|4\d|5[1-5])\d{14,17}(?![A-Za-z0-9_])/g, () => {
       redactedCount++;
       matched.add('bank_card');
-      return '[REDACTED:CARD]';
+      return '[已隐藏:银行卡号]';
     });
   }
 
@@ -247,7 +247,7 @@ export function redactForExternalLlm(
       text = text.replace(re, () => {
         redactedCount++;
         matched.add('custom_term');
-        return '[REDACTED:CUSTOM]';
+        return '[已隐藏:敏感词]';
       });
     }
   }

@@ -27,6 +27,6 @@ export async function GET() {
     });
   } catch (error) {
     console.error('Failed to export notes vault:', error);
-    return NextResponse.json({ error: '导出笔记库失败' }, { status: 500 });
+    return NextResponse.json({ error: '导出笔记失败，请稍后重试' }, { status: 500 });
   }
 }

@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -30,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import ConfirmDialog from '@/components/ConfirmDialog';
+import { openSettingsModal } from '@/components/settings/SettingsModal';
 import WikiGraphCanvas, { getWikiTypeMeta } from '@/components/knowledge/WikiGraphCanvas';
 import type {
   EnrichedKnowledgeBase,
@@ -54,7 +54,14 @@ const EMPTY_GRAPH: WeKnoraWikiGraphData = {
   meta: { mode: 'overview', total: 0, returned: 0, truncated: false },
 };
 
-const WIKI_LINK_PREFIX = '#focusflow-wiki:';
+const WIKI_LINK_PREFIX = '#newmind-wiki:';
+
+function formatRevisionSource(source?: string): string {
+  const s = (source || '').toLowerCase();
+  if (s === 'user' || s === 'manual') return '手动编辑';
+  if (s === 'revert' || s === 'rollback') return '历史版本恢复';
+  return 'AI 自动整理';
+}
 
 /**
  * 将 Markdown 正文中的 [[词条]] / [[slug|标题]] 转为可拦截的站内链接（跳过代码块）
@@ -401,8 +408,8 @@ export default function WikiWorkspacePanel({
       if (!res.ok) throw new Error(data.error || '启用自动 Wiki 失败');
       onToast(
         data.rebuildTriggered
-          ? '已开启自动 Wiki，正在后台将知识库文档归纳编译为 Wiki 词条与图谱'
-          : '已开启自动 Wiki（后续上传或同步的文档将自动生成 Wiki 与图谱）'
+          ? '已开启自动 Wiki，正在后台整理文档并生成词条与图谱'
+          : '已开启自动 Wiki，后续新增文档将自动生成词条与图谱'
       );
       if (data.rebuildWarning) onError(data.rebuildWarning);
       onKbUpdated();
@@ -451,14 +458,14 @@ export default function WikiWorkspacePanel({
       });
       if (!res.ok) {
         const d = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || '更新提取粒度失败');
+        throw new Error(d.error || '更新词条细致程度失败');
       }
       const label =
-        granularity === 'coarse' ? '粗粒度' : granularity === 'fine' ? '细粒度' : '均衡模式';
-      onToast(`已切换 Wiki 提取粒度为「${label}」（下次编译生效）`);
+        granularity === 'coarse' ? '精简' : granularity === 'fine' ? '详细' : '均衡';
+      onToast(`已将词条细致程度设为「${label}」（下次整理生效）`);
       onKbUpdated();
     } catch (err) {
-      onError(err instanceof Error ? err.message : '更新提取粒度失败');
+      onError(err instanceof Error ? err.message : '更新词条细致程度失败');
     } finally {
       setUpdatingConfig(false);
     }
@@ -473,11 +480,11 @@ export default function WikiWorkspacePanel({
         body: JSON.stringify({ action: 'compile' }),
       });
       const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error || '触发编译失败');
-      onToast('已触发后台重新归纳编译 Wiki 与知识图谱，请稍候自动刷新');
+      if (!res.ok) throw new Error(data.error || '触发 AI 整理失败');
+      onToast('已开始在后台整理 Wiki 与知识图谱，完成后将自动刷新');
       await loadWikiPagesAndStats({ silent: true, includeGraph: true });
     } catch (err) {
-      onError(err instanceof Error ? err.message : '触发编译失败');
+      onError(err instanceof Error ? err.message : '触发 AI 整理失败');
     } finally {
       setCompiling(false);
     }
@@ -493,12 +500,12 @@ export default function WikiWorkspacePanel({
       });
       if (!res.ok) {
         const d = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || '重建双链失败');
+        throw new Error(d.error || '重新整理词条关联失败');
       }
-      onToast('Wiki 词条关联链接与知识图谱已重建');
+      onToast('词条关联与知识图谱已更新');
       await loadWikiPagesAndStats({ silent: true, includeGraph: true });
     } catch (err) {
-      onError(err instanceof Error ? err.message : '重建双链失败');
+      onError(err instanceof Error ? err.message : '重新整理词条关联失败');
     } finally {
       setRebuildingLinks(false);
     }
@@ -522,7 +529,7 @@ export default function WikiWorkspacePanel({
       if (!res.ok) throw new Error(data.error || '保存词条失败');
       if (data.page) setPageDetail(data.page);
       setIsEditing(false);
-      onToast('Wiki 词条已保存并生成新版本快照');
+      onToast('词条已保存');
       void loadPageDetail(pageDetail.slug);
       void loadWikiPagesAndStats({ silent: true, includeGraph: true });
     } catch (err) {
@@ -537,7 +544,7 @@ export default function WikiWorkspacePanel({
     setSavingToNote(true);
     try {
       const summaryBlock = pageDetail.summary ? `> ${pageDetail.summary}\n\n` : '';
-      const content = `${summaryBlock}${pageDetail.content || ''}\n\n---\n来源：知识库「${kb.name}」Wiki 词条 \`${pageDetail.slug}\``;
+      const content = `${summaryBlock}${pageDetail.content || ''}\n\n---\n来源：知识库「${kb.name}」Wiki 词条《${pageDetail.title}》`;
       const res = await fetch('/api/notes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -630,13 +637,13 @@ export default function WikiWorkspacePanel({
         body: JSON.stringify({ slug: pageDetail.slug, version }),
       });
       const data = (await res.json()) as { page?: WeKnoraWikiPage; error?: string };
-      if (!res.ok) throw new Error(data.error || '回滚失败');
-      onToast(`已回滚至历史版本 v${version}`);
+      if (!res.ok) throw new Error(data.error || '恢复历史版本失败');
+      onToast(`已恢复至历史版本 v${version}`);
       setPreviewRevision(null);
       await loadPageDetail(pageDetail.slug);
       await loadWikiPagesAndStats({ silent: true, includeGraph: true });
     } catch (err) {
-      onError(err instanceof Error ? err.message : '回滚失败');
+      onError(err instanceof Error ? err.message : '恢复历史版本失败');
     } finally {
       setRevertingVersion(null);
     }
@@ -672,7 +679,7 @@ export default function WikiWorkspacePanel({
               为「{kb.name}」开启自动 Wiki 与知识图谱
             </h2>
             <p className="text-[12.5px] leading-6 text-gray-500">
-              NewMind 会用大模型将知识库中的零散文档自动归纳为带双向链接的结构化 Markdown Wiki 词条（概念、实体、综述、对比），生成交互式知识图谱，支持手工编辑与任意版本回滚，并可被已连接的外部 AI 检索。
+              AI 会自动将知识库中的文档整理为结构化 Wiki 词条与知识图谱，方便系统回顾、随时编辑，也可供已连接的 AI 助手查阅。
             </p>
           </div>
 
@@ -680,14 +687,15 @@ export default function WikiWorkspacePanel({
             <div className="rounded-xl border border-amber-200/80 bg-amber-50 px-3.5 py-2.5 text-left text-[12px] text-amber-800 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>自动生成 Wiki 需要先配置对话大模型（用于总结和编撰词条）。</span>
+                <span>开启自动 Wiki 需要先在「设置 → AI 模型」中配置对话模型。</span>
               </div>
-              <Link
-                href="/settings#model-settings"
-                className="shrink-0 font-semibold underline hover:text-amber-950"
+              <button
+                type="button"
+                onClick={() => openSettingsModal('models')}
+                className="shrink-0 font-semibold underline hover:text-amber-950 cursor-pointer"
               >
                 去配置
-              </Link>
+              </button>
             </div>
           )}
 
@@ -703,7 +711,7 @@ export default function WikiWorkspacePanel({
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              开启自动 Wiki 并编译现有文档
+              开启并整理现有文档
             </button>
             <button
               type="button"
@@ -711,7 +719,7 @@ export default function WikiWorkspacePanel({
               onClick={() => void handleEnableWiki(false)}
               className="apple-btn-secondary h-9.5 px-4 text-[12.5px]"
             >
-              仅开启（新文档入库时自动编译）
+              仅开启（仅整理后续新增文档）
             </button>
           </div>
         </div>
@@ -863,12 +871,12 @@ export default function WikiWorkspacePanel({
                 </button>
                 <div className="my-1 border-t border-[var(--border-hairline)]" />
                 <div className="px-2.5 py-1 text-[10.5px] font-medium text-gray-400">
-                  词条提取粒度
+                  词条细致程度
                 </div>
                 {[
-                  { value: 'coarse', label: '粗粒度（宏观主题）' },
+                  { value: 'coarse', label: '精简（聚焦核心主题）' },
                   { value: 'balanced', label: '均衡（默认推荐）' },
-                  { value: 'fine', label: '细粒度（详尽概念）' },
+                  { value: 'fine', label: '详细（拆解更多细节）' },
                 ].map((opt) => (
                   <button
                     key={opt.value}
@@ -952,7 +960,7 @@ export default function WikiWorkspacePanel({
                 <div className="rounded-xl border border-dashed border-[var(--border-control)] p-4 text-center text-[12px] text-gray-400 space-y-2">
                   <div>
                     {isCompilingActive
-                      ? '正在编译首批 Wiki 词条，请稍候...'
+                      ? '正在整理首批 Wiki 词条，请稍候...'
                       : '暂无匹配 Wiki 词条'}
                   </div>
                   {!isCompilingActive && !debouncedQuery && !typeFilter && (
@@ -961,7 +969,7 @@ export default function WikiWorkspacePanel({
                       onClick={() => void handleCompileWiki()}
                       className="apple-btn-secondary h-7 px-2.5 text-[11px]"
                     >
-                      立即编译现有文档
+                      立即整理现有文档
                     </button>
                   )}
                 </div>
@@ -1037,8 +1045,8 @@ export default function WikiWorkspacePanel({
                 <BookOpenText className="h-7 w-7 opacity-40" />
                 <div>
                   {pages.length > 0
-                    ? '点击知识图谱节点或展开左上角「目录」查看词条内容'
-                    : '点击上方「编译更新」从知识库文档自动归纳生成 Wiki，或手动「新建」'}
+                    ? '点击知识图谱中的词条或展开左上角「目录」查看内容'
+                    : '点击上方「AI 整理更新」从知识库文档自动生成 Wiki，或手动「新建」'}
                 </div>
               </div>
             ) : (
@@ -1061,14 +1069,11 @@ export default function WikiWorkspacePanel({
                         v{pageDetail.version || currentVersion}
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono text-gray-400 truncate">
-                      {pageDetail.slug}
-                      {pageDetail.aliases && pageDetail.aliases.length > 0 && (
-                        <span className="ml-2 font-sans">
-                          · 别名：{pageDetail.aliases.join(' / ')}
-                        </span>
-                      )}
-                    </div>
+                    {pageDetail.aliases && pageDetail.aliases.length > 0 && (
+                      <div className="text-[11px] text-gray-400 truncate">
+                        别名：{pageDetail.aliases.join(' / ')}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -1080,10 +1085,10 @@ export default function WikiWorkspacePanel({
                         if (viewMode === 'reader') switchViewMode('split');
                       }}
                       className="apple-btn-secondary h-7.5 px-2 text-[11.5px]"
-                      title="在知识图谱中聚焦此词条"
+                      title="在知识图谱中只看相关词条"
                     >
                       <Focus className="h-3.5 w-3.5" />
-                      聚焦
+                      只看相关
                     </button>
                     <button
                       type="button"
@@ -1151,7 +1156,7 @@ export default function WikiWorkspacePanel({
                           ) : (
                             <RotateCcw className="h-3 w-3" />
                           )}
-                          回滚到此版本
+                          恢复此版本
                         </button>
                         <button
                           type="button"
@@ -1323,12 +1328,12 @@ export default function WikiWorkspacePanel({
                       v{currentVersion}（当前版本）
                     </div>
                     <div className="text-[10.5px] text-emerald-700/80 mt-0.5">
-                      来源：{pageDetail.last_edit_source === 'user' ? '手动编辑' : 'AI 自动整理'}
+                      来源：{formatRevisionSource(pageDetail.last_edit_source)}
                     </div>
                   </div>
                   {revisions.length === 0 ? (
                     <div className="py-6 text-center text-[11.5px] text-gray-400">
-                      暂无更早的历史快照
+                      暂无更早的历史版本
                     </div>
                   ) : (
                     revisions.map((rev) => (
@@ -1341,7 +1346,7 @@ export default function WikiWorkspacePanel({
                             v{rev.version}
                           </span>
                           <span className="text-[10px] text-gray-400">
-                            {rev.edit_source || 'pipeline'}
+                            {formatRevisionSource(rev.edit_source)}
                           </span>
                         </div>
                         {rev.edited_at && (
@@ -1363,7 +1368,7 @@ export default function WikiWorkspacePanel({
                             onClick={() => void handleRevertVersion(rev.version)}
                             className="apple-btn-secondary h-6 px-2 text-[10.5px]"
                           >
-                            回滚
+                            恢复
                           </button>
                         </div>
                       </div>
@@ -1402,7 +1407,7 @@ export default function WikiWorkspacePanel({
                     autoFocus
                     value={newPageTitle}
                     onChange={(e) => setNewPageTitle(e.target.value)}
-                    placeholder="例如：OpenWrt 双网分流"
+                    placeholder="例如：产品发布流程"
                     className="apple-input h-9 text-[12.5px]"
                   />
                 </div>
@@ -1473,7 +1478,7 @@ export default function WikiWorkspacePanel({
       <ConfirmDialog
         open={Boolean(deletePageTarget)}
         title="确认删除 Wiki 词条"
-        description={`将删除词条「${deletePageTarget?.title || ''}」及其关联关系边，此操作不可撤销。`}
+        description={`将删除词条「${deletePageTarget?.title || ''}」及其词条连线，此操作不可撤销。`}
         confirmLabel="确认删除"
         destructive
         onConfirm={() => void handleDeletePage()}
@@ -1484,7 +1489,7 @@ export default function WikiWorkspacePanel({
       <ConfirmDialog
         open={confirmDisableWiki}
         title="关闭自动 Wiki"
-        description={`关闭后「${kb.name}」新上传的文档将不再自动编译 Wiki 词条（已生成的词条会保留，随时可重新开启）。`}
+        description={`关闭后「${kb.name}」新上传的文档将不再自动整理生成 Wiki 词条（已有词条会保留，随时可重新开启）。`}
         confirmLabel="确认关闭"
         onConfirm={() => void handleDisableWiki()}
         onCancel={() => setConfirmDisableWiki(false)}

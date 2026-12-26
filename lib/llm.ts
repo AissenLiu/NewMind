@@ -1,10 +1,4 @@
 import { resolveModelForScene, type AiScene } from '@/lib/models/registry';
-import {
-  checkDailyBudget,
-  estimateTokensFromText,
-  recordTokenUsage,
-  type TokenLedgerCategory,
-} from '@/lib/brain/ledger';
 
 export type LlmSettings = {
   apiBase: string;
@@ -17,7 +11,7 @@ export type LlmSettings = {
 export async function loadLlmSettings(scene: AiScene = 'chat_main'): Promise<LlmSettings> {
   const resolved = await resolveModelForScene(scene);
   if (!resolved) {
-    throw new Error('请先在「设置 → 模型池与引擎」中配置至少一个模型供应商或本地 Ollama');
+    throw new Error('请先在「设置 → AI 模型」中配置 AI 服务商或本地 Ollama');
   }
   return {
     apiBase: resolved.apiBase,
@@ -26,11 +20,6 @@ export async function loadLlmSettings(scene: AiScene = 'chat_main'): Promise<Llm
     isLocal: resolved.isLocal,
     providerName: resolved.providerName,
   };
-}
-
-export async function isSceneUsingLocalModel(scene: AiScene = 'brain_distill'): Promise<boolean> {
-  const resolved = await resolveModelForScene(scene);
-  return Boolean(resolved?.isLocal);
 }
 
 function extractJsonText(raw: string): string {
@@ -73,8 +62,6 @@ export async function callLlmJson<T>({
   timeoutMs,
   modelOverride,
   scene = 'chat_main',
-  ledgerCategory = 'chat',
-  isManual = true,
 }: {
   systemPrompt: string;
   userPrompt: string;
@@ -83,17 +70,9 @@ export async function callLlmJson<T>({
   timeoutMs?: number;
   modelOverride?: string;
   scene?: AiScene;
-  ledgerCategory?: TokenLedgerCategory;
-  isManual?: boolean;
 }): Promise<T> {
   const { apiBase, apiKey, model: defaultModel, isLocal } = await loadLlmSettings(scene);
   const model = (modelOverride || '').trim() || defaultModel;
-
-  // 后台自动任务受每日云端 Token 预算软上限保护（手动点击或本机 Ollama 不受阻断）
-  const budget = await checkDailyBudget('llm', { isLocalModel: isLocal, isManual });
-  if (!budget.allowed) {
-    throw new Error(budget.reason || '已达今日后台 Token 预算软上限');
-  }
 
   const validImages = Array.isArray(images)
     ? images.filter((url) => typeof url === 'string' && url.startsWith('data:image/'))
@@ -124,55 +103,78 @@ export async function callLlmJson<T>({
   }
 
   try {
-    const response = await fetch(`${apiBase}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model,
-        temperature,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-      }),
-      signal: controller.signal,
-    });
+    let response: Response;
+    try {
+      response = await fetch(`${apiBase}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model,
+          temperature,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userContent },
+          ],
+        }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      console.error('[LLM] Network request failed:', { apiBase, model, err });
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('AI 服务响应超时，请稍后重试');
+      }
+      throw new Error('无法连接到 AI 服务，请检查网络或接口地址');
+    }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
+      console.error('[LLM] API returned error:', {
+        status: response.status,
+        model,
+        apiBase,
+        body: errText.slice(0, 500),
+      });
       if (hasImages && (response.status === 400 || response.status === 422)) {
         throw new Error(
-          `大模型接口错误 (${response.status})：当前模型「${model}」可能不支持图片识别，请在设置页切换为支持视觉的多模态模型。${errText ? ` 详情：${errText.slice(0, 120)}` : ''}`
+          `当前模型「${model}」暂不支持图片识别，请在「设置 → AI 模型」中切换为支持视觉的模型`
         );
       }
-      throw new Error(`大模型接口错误 (${response.status}): ${errText.slice(0, 160)}`);
+      if (response.status === 401 || response.status === 403) {
+        throw new Error('AI 服务认证失败，请检查 API 密钥是否正确或已过期');
+      }
+      if (response.status === 404) {
+        throw new Error(`未找到模型「${model}」或接口地址有误，请检查「设置 → AI 模型」配置`);
+      }
+      if (response.status === 429) {
+        throw new Error('AI 服务请求过于频繁或额度不足，请稍后重试');
+      }
+      if (response.status >= 500) {
+        throw new Error('AI 服务暂时不可用，请稍后重试');
+      }
+      throw new Error(`AI 服务请求失败（状态码 ${response.status}），请检查模型配置后重试`);
     }
 
-    const data = await response.json();
+    let data: {
+      choices?: Array<{ message?: { content?: unknown } }>;
+    };
+    try {
+      data = await response.json();
+    } catch (err) {
+      console.error('[LLM] Failed to decode response body:', { apiBase, model, err });
+      throw new Error('AI 服务返回了无法识别的响应，请检查接口地址');
+    }
+
     const content = extractMessageText(data?.choices?.[0]?.message?.content);
     if (!content.trim()) {
-      throw new Error('大模型返回内容为空');
+      throw new Error('AI 未返回有效内容，请稍后重试');
     }
-
-    const promptTokens =
-      Number(data?.usage?.prompt_tokens) ||
-      estimateTokensFromText(`${systemPrompt}\n${userPrompt}`);
-    const completionTokens =
-      Number(data?.usage?.completion_tokens) || estimateTokensFromText(content);
-
-    void recordTokenUsage({
-      category: ledgerCategory,
-      modelName: model,
-      isLocalModel: isLocal,
-      promptTokens,
-      completionTokens,
-    });
 
     const jsonStr = extractJsonText(content);
     try {
       return JSON.parse(jsonStr) as T;
-    } catch {
-      throw new Error('大模型返回格式非有效 JSON，请稍后重试');
+    } catch (err) {
+      console.error('[LLM] Failed to parse structured output:', { model, err });
+      throw new Error('AI 返回内容格式异常，请稍后重试');
     }
   } finally {
     clearTimeout(timeout);

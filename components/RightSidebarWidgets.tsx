@@ -115,23 +115,23 @@ export default function RightSidebarWidgets() {
           })}`;
 
       return (
-        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 shadow-[0_1px_2px_rgba(15,23,42,0.025)]">
+        <div className="apple-card p-3.5">
           <div className="flex items-center justify-between gap-2">
             <Link
               href="/widgets"
               draggable={false}
-              className="flex items-center gap-1.5 text-[11.5px] font-medium text-gray-500 hover:text-gray-900 transition-colors"
+              className="flex items-center gap-1.5 text-[12px] font-medium text-gray-500 hover:text-gray-900 transition-colors"
             >
-              <Wallet className="w-3.5 h-3.5 text-emerald-600" />
+              <Wallet className="w-3.5 h-3.5 text-[var(--apple-green)]" />
               <span>今日已赚</span>
               {salaryStats.status === 'working' && (
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--apple-green)] animate-pulse" />
               )}
             </Link>
             <button
               type="button"
               onClick={toggleSalaryMask}
-              className="p-1 rounded-md text-gray-400 hover:text-gray-800 hover:bg-[var(--surface-subtle)] transition-colors"
+              className="p-1 rounded-[var(--radius-xs)] text-gray-400 hover:text-gray-800 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
               title={config.salary.masked ? '显示金额' : '隐藏金额'}
               aria-label={config.salary.masked ? '显示金额' : '隐藏金额'}
             >
@@ -143,8 +143,8 @@ export default function RightSidebarWidgets() {
             </button>
           </div>
 
-          <div className="mt-1.5 flex items-baseline justify-between gap-2">
-            <span className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-gray-900">
+          <div className="mt-2 flex items-baseline justify-between gap-2">
+            <span className="text-[20px] font-semibold tracking-[-0.022em] tabular-nums text-gray-900">
               {displayMoney}
             </span>
             <span className="text-[11px] font-medium tabular-nums text-gray-400">
@@ -159,7 +159,7 @@ export default function RightSidebarWidgets() {
             />
           </div>
 
-          <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-gray-400">
+          <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-gray-400">
             <span className="truncate tabular-nums">{salaryStats.subLabel}</span>
           </div>
         </div>
@@ -172,7 +172,7 @@ export default function RightSidebarWidgets() {
       const dashOffset = circumference * (1 - waterPercent / 100);
 
       return (
-        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 shadow-[0_1px_2px_rgba(15,23,42,0.025)]">
+        <div className="apple-card p-3.5">
           <div className="flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="relative flex h-9 w-9 shrink-0 items-center justify-center">
@@ -190,7 +190,7 @@ export default function RightSidebarWidgets() {
                     cy="18"
                     r={r}
                     fill="none"
-                    stroke="#0ea5e9"
+                    stroke="var(--apple-blue)"
                     strokeWidth="3.5"
                     strokeLinecap="round"
                     strokeDasharray={circumference}
@@ -198,14 +198,14 @@ export default function RightSidebarWidgets() {
                     className="transition-all duration-300"
                   />
                 </svg>
-                <Droplets className="absolute h-3.5 w-3.5 text-sky-500" />
+                <Droplets className="absolute h-3.5 w-3.5 text-[var(--apple-blue)]" />
               </div>
 
               <Link href="/widgets" draggable={false} className="min-w-0">
-                <div className="text-[12px] font-semibold text-gray-900 leading-tight">
+                <div className="text-[13px] font-semibold text-gray-900 leading-tight">
                   每日喝水
                 </div>
-                <div className="text-[11px] text-gray-400 tabular-nums mt-0.5">
+                <div className="text-[12px] text-gray-400 tabular-nums mt-0.5">
                   {waterCount}/{config.water.dailyGoal} 杯 · {waterCount * config.water.cupMl} ml
                 </div>
               </Link>
@@ -214,7 +214,7 @@ export default function RightSidebarWidgets() {
             <button
               type="button"
               onClick={addWaterCup}
-              className="apple-btn-primary h-7 px-2.5 text-[11px] shrink-0"
+              className="apple-btn-primary h-7 px-2.5 text-[12px] shrink-0 cursor-pointer"
               title="喝了一杯水"
             >
               <Plus className="w-3 h-3" />1 杯
@@ -229,21 +229,21 @@ export default function RightSidebarWidgets() {
         <Link
           href="/widgets"
           draggable={false}
-          className="block rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 shadow-[0_1px_2px_rgba(15,23,42,0.025)] hover:border-[var(--border-control)] transition-all"
+          className="apple-card block p-3.5 hover:border-[var(--border-control)]"
         >
-          <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-gray-500 mb-2.5">
+          <div className="flex items-center gap-1.5 text-[12px] font-medium text-gray-500 mb-2.5">
             <Clock3 className="w-3.5 h-3.5 text-gray-400" />
             <span>时间进度</span>
           </div>
           {timeProgressItems.length === 0 ? (
-            <div className="text-[11px] text-gray-400">未选择展示维度</div>
+            <div className="text-[12px] text-gray-400">未选择显示项</div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {timeProgressItems.map((item) => (
                 <div key={item.key}>
-                  <div className="flex items-center justify-between text-[11px] mb-1">
+                  <div className="flex items-center justify-between text-[12px] mb-1">
                     <span className="font-medium text-gray-700">{item.label}</span>
-                    <span className="text-gray-400 tabular-nums">
+                    <span className="text-[11px] text-gray-400 tabular-nums">
                       {item.percent.toFixed(1)}% · {item.detail}
                     </span>
                   </div>
@@ -291,7 +291,7 @@ export default function RightSidebarWidgets() {
           href="/widgets"
           className="block rounded-xl border border-dashed border-[var(--border-control)] px-3 py-4 text-center text-[12px] text-gray-400 hover:text-gray-700 hover:border-gray-400 transition-colors"
         >
-          暂无钉选小组件，前往小组件添加
+          暂无固定小组件，点击前往添加
         </Link>
       ) : (
         <div className="space-y-2.5">

@@ -14,7 +14,6 @@ import type { McpTraceLayer, McpTraceSummary } from '@/lib/mcp/audit';
 import { LAYER_SHORT_LABEL } from '@/components/context/ContextFlowCanvas';
 import { openContextConnectModal } from '@/components/context/ContextConnectModal';
 
-export type ObserveTab = 'calls' | 'engine';
 type ObserveRange = 'today' | '7d' | '30d' | 'all';
 
 type ObserveLog = {
@@ -48,6 +47,19 @@ const RANGE_OPTIONS: Array<{ id: ObserveRange; label: string }> = [
   { id: 'all', label: '全部' },
 ];
 
+function formatObserveError(err: string | null): string {
+  if (!err) return '访问已被拦截';
+  const trimmed = err.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'tool returned iserror' || lower.includes('tool returned iserror')) {
+    return '访问未成功';
+  }
+  if (lower.includes('mcp_paused') || lower.includes('mcp 服务已')) {
+    return '外部 AI 访问已暂停';
+  }
+  return trimmed;
+}
+
 function formatTimeLabel(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
@@ -71,7 +83,6 @@ export default function ContextObserveView({
   onClose,
 }: {
   initialClient?: string | null;
-  initialTab?: ObserveTab;
   onClose?: () => void;
 }) {
   const [range, setRange] = useState<ObserveRange>('7d');
@@ -107,12 +118,13 @@ export default function ContextObserveView({
   const filteredLogs = useMemo(() => {
     const list = data?.logs ?? [];
     const q = search.trim().toLowerCase();
-    if (!q) return list;
     return list.filter((log) => {
+      if (clientFilter && log.client_origin !== clientFilter) return false;
+      if (!q) return true;
       const hay = `${log.client_origin} ${log.summary.query || ''} ${log.summary.action_label}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [data, search]);
+  }, [data, search, clientFilter]);
 
   return (
     <div className="flex h-full w-full flex-col bg-[var(--surface-canvas)] overflow-hidden">
@@ -127,7 +139,7 @@ export default function ContextObserveView({
           </h2>
           {data && (
             <span className="hidden sm:inline text-[12px] text-gray-400 tabular-nums">
-              共 {data.stats.totalCalls} 次访问 · 命中 {data.stats.knowledgeHits} 条内容
+              共 {data.stats.totalCalls} 次访问 · 查到 {data.stats.knowledgeHits} 条内容
             </span>
           )}
         </div>
@@ -225,9 +237,9 @@ export default function ContextObserveView({
           </div>
         ) : filteredLogs.length === 0 ? (
           <div className="flex h-64 flex-col items-center justify-center text-center gap-3">
-            <p className="text-[13.5px] font-medium text-gray-700">这段时间还没有 AI 访问记录</p>
-            <p className="text-[12px] text-gray-400 max-w-sm">
-              接入 Claude Code、Cursor 等外部 AI 后，它们每次检索你的待办、笔记和资料都会清晰记录在这里。
+            <p className="text-[13.5px] font-medium text-gray-700">暂无访问记录</p>
+            <p className="text-[12px] text-gray-400 max-w-xs">
+              接入外部 AI 后，它们的每次查询都会记录在这里
             </p>
             <button
               type="button"
@@ -282,7 +294,7 @@ export default function ContextObserveView({
                       <span className="text-[11px] text-gray-400">{log.summary.action_label}</span>
                     ) : (
                       <span className="text-[11px] text-red-500">
-                        {log.error || '访问已被拦截'}
+                        {formatObserveError(log.error)}
                       </span>
                     )}
                   </div>

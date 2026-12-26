@@ -43,7 +43,7 @@ export async function GET() {
     return NextResponse.json(payload);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '获取角标状态失败' },
+      { error: err instanceof Error ? err.message : '获取状态失败' },
       { status: 500 }
     );
   }

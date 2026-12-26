@@ -63,7 +63,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(sessions);
   } catch (error) {
     console.error('Failed to fetch pomodoro sessions:', error);
-    return NextResponse.json({ error: 'Failed to fetch pomodoro sessions' }, { status: 500 });
+    return NextResponse.json({ error: '加载专注记录失败，请稍后重试' }, { status: 500 });
   }
 }
 
@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as Record<string, unknown>;
     if (!isPomodoroSessionType(body.session_type)) {
-      return NextResponse.json({ error: 'Invalid session_type' }, { status: 400 });
+      return NextResponse.json({ error: '专注类型无效' }, { status: 400 });
     }
 
     const status = isPomodoroSessionStatus(body.status) ? body.status : 'completed';
@@ -106,6 +106,6 @@ export async function POST(req: NextRequest) {
     );
   } catch (error) {
     console.error('Failed to create pomodoro session:', error);
-    return NextResponse.json({ error: 'Failed to create pomodoro session' }, { status: 500 });
+    return NextResponse.json({ error: '保存专注记录失败，请稍后重试' }, { status: 500 });
   }
 }

@@ -26,8 +26,10 @@ export async function POST(req: NextRequest) {
     const status = await activateLicenseKey(String(body.licenseKey ?? ''));
     return NextResponse.json(status);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : '操作失败';
-    return NextResponse.json({ error: msg }, { status: 400 });
+    console.error('Failed to process license action:', error);
+    const raw = error instanceof Error ? error.message : '';
+    const isFriendlyZh = /[\u4e00-\u9fa5]/.test(raw) && raw.length <= 120;
+    return NextResponse.json({ error: isFriendlyZh ? raw : '操作失败，请稍后重试' }, { status: 400 });
   }
 }
 

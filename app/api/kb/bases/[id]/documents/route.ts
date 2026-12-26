@@ -120,7 +120,7 @@ export async function POST(
     if (body.mode === 'url' || (body.url && !body.content)) {
       const url = typeof body.url === 'string' ? body.url.trim() : '';
       if (!url) {
-        return NextResponse.json({ error: '请输入有效的网页 URL' }, { status: 400 });
+        return NextResponse.json({ error: '请输入有效的网页链接' }, { status: 400 });
       }
       const doc = await ingestUrlDocument({
         kbId: id,
@@ -135,7 +135,7 @@ export async function POST(
     const content = typeof body.content === 'string' ? body.content.trim() : '';
     const title = typeof body.title === 'string' ? body.title.trim() : '';
     if (!content) {
-      return NextResponse.json({ error: '请输入要入库的文本内容' }, { status: 400 });
+      return NextResponse.json({ error: '请输入文本内容' }, { status: 400 });
     }
 
     const doc = await ingestTextDocument({

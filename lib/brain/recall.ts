@@ -9,15 +9,15 @@ import {
   readDocumentWindow,
   searchKnowledgeBases,
 } from '@/lib/weknora/service';
-import { wkGetWikiPage, wkHybridSearch, wkListKnowledge, wkSearchWikiPages } from '@/lib/weknora/client';
+import { wkHybridSearch, wkListKnowledge } from '@/lib/weknora/client';
 import { getKbSettings } from '@/lib/weknora/settings';
 import { isEngineWarm, resolveWeKnoraRuntimeDir, warmEngineInBackground } from '@/lib/weknora/runtime';
 import { resolveModelForScene } from '@/lib/models/registry';
 import { mapWeKnoraKnowledgeToEntities } from '@/lib/brain/lake-sync';
 import {
+  AGENT_SOURCE_META,
   type AgentSourceType,
   type BrainLayer,
-  type MemoryKind,
   type RecallCitation,
   type RecallContextResponse,
   type RecallEngineTier,
@@ -82,8 +82,7 @@ const LAYER_LABELS: Record<BrainLayer, string> = {
   tasks: '待办',
   notes: '笔记',
   kb: '知识库',
-  sessions: 'AI 会话',
-  brain: '长期记忆',
+  sessions: 'AI 对话',
 };
 
 const ALL_LAYERS: BrainLayer[] = ['sessions', 'notes', 'kb', 'tasks'];
@@ -98,7 +97,7 @@ type IntentHint =
 
 function detectIntentHint(query: string): IntentHint {
   const q = query.toLowerCase();
-  if (/今天|待办|任务|计划|截止|剪切板|todo|clipboard/.test(q)) return 'working_state';
+  if (/今天|待办|任务|计划|截止|todo/.test(q)) return 'working_state';
   if (/怎么|步骤|流程|部署|打包|排错|checklist|sop|命令|脚本/.test(q)) return 'procedural';
   if (/文档|pdf|规范|手册|api|参考|论文|合同|制度/.test(q)) return 'external_doc';
   if (/笔记|复盘|日记|以前写过|双链/.test(q)) return 'personal_note';
@@ -195,11 +194,9 @@ export async function recallContext(params: {
   query?: string;
   project?: string;
   layers?: BrainLayer[];
-  kinds?: MemoryKind[];
   dateFrom?: string;
   dateTo?: string;
   agentType?: AgentSourceType;
-  includeWiki?: boolean;
   mode?: 'fast' | 'compact' | 'deep';
   limit?: number;
   origin?: string;
@@ -210,11 +207,9 @@ export async function recallContext(params: {
     (params.query || '').trim().toLowerCase(),
     params.project || '',
     params.layers ? [...params.layers].sort() : null,
-    params.kinds ? [...params.kinds].sort() : null,
     params.dateFrom || '',
     params.dateTo || '',
     params.agentType || '',
-    params.includeWiki !== false,
     mode,
     params.limit ?? null,
     params.origin || '',
@@ -233,11 +228,9 @@ async function recallContextUncached(params: {
   query?: string;
   project?: string;
   layers?: BrainLayer[];
-  kinds?: MemoryKind[];
   dateFrom?: string;
   dateTo?: string;
   agentType?: AgentSourceType;
-  includeWiki?: boolean;
   mode: 'fast' | 'compact' | 'deep';
   limit?: number;
   origin?: string;
@@ -303,7 +296,7 @@ async function recallContextUncached(params: {
 
   const upgradeHint =
     !proActive && requestedLayers.some((l) => l !== 'tasks')
-      ? '笔记、本地知识库与本机 AI 会话属于 NewMind Pro 权益，当前仅返回待办结果。开启 14 天试用或激活 Pro 后即可解锁完整跨源检索。'
+      ? '笔记、本地知识库与 AI 对话需要激活 NewMind Pro，当前仅返回待办结果。开启 14 天试用或激活 Pro 后即可解锁完整搜索。'
       : undefined;
 
   const matchedProject = proActive ? await resolveMatchedProject(params.project, query) : null;
@@ -315,7 +308,6 @@ async function recallContextUncached(params: {
   let semanticTimeoutMs = mode === 'deep' ? 8000 : 350;
   let sysNotesKbId = '';
   let sysSessionsKbId = '';
-  let sysWikiKbId = '';
   let degradedReason: string | undefined;
 
   if (needsSemantic) {
@@ -335,7 +327,6 @@ async function recallContextUncached(params: {
       sysNotesKbId = (bindingCounts.note ?? 0) > 0 ? kbSettings.sysNotesKbId || '' : '';
       sysSessionsKbId =
         (bindingCounts.session_summary ?? 0) > 0 ? kbSettings.sysSessionsKbId || '' : '';
-      sysWikiKbId = kbSettings.sysWikiKbId || '';
       if (!isEngineWarm()) {
         // 非阻塞预热，不阻塞主链路；compact 模式下冷启竞速仅等 350ms 立即用 FTS5 返回
         warmEngineInBackground();
@@ -402,7 +393,7 @@ async function recallContextUncached(params: {
               const db = await getDb();
               const placeholders = allIds.map(() => '?').join(', ');
               const rows = (await db.all(
-                `SELECT id, title, content, is_pinned, is_daily, daily_date, word_count, updated_at
+                `SELECT id, title, content, is_pinned, word_count, updated_at
                  FROM notes WHERE id IN (${placeholders})`,
                 allIds
               )) as Array<Record<string, unknown>>;
@@ -436,7 +427,7 @@ async function recallContextUncached(params: {
                     filteredByPolicy++;
                     return null;
                   }
-                  const noteDate = String(n.daily_date || n.updated_at || '');
+                  const noteDate = String(n.updated_at || '');
                   if (!inDateRange(noteDate, dateFrom, dateTo)) return null;
                   const sFts = ftsMap.get(id);
                   const wkInfo = wkMap.get(id);
@@ -475,8 +466,6 @@ async function recallContextUncached(params: {
                     engine: wkInfo ? 'weknora_hybrid' : 'sqlite_fts5',
                   },
                   meta: {
-                    is_daily: Boolean(n.is_daily),
-                    daily_date: n.daily_date ?? null,
                     word_count: Number(n.word_count || 0),
                   },
                   updated_at: String(n.updated_at || ''),
@@ -494,7 +483,7 @@ async function recallContextUncached(params: {
                 filteredByPolicy++;
                 continue;
               }
-              if (!inDateRange(n.daily_date || n.updated_at, dateFrom, dateTo)) continue;
+              if (!inDateRange(n.updated_at, dateFrom, dateTo)) continue;
               items.push({
                 layer: 'notes',
                 layer_label: LAYER_LABELS.notes,
@@ -510,7 +499,7 @@ async function recallContextUncached(params: {
                   origin_title: n.title,
                   engine: 'hot_sqlite',
                 },
-                meta: { tags: n.tags, is_daily: n.is_daily, word_count: n.word_count },
+                meta: { tags: n.tags, word_count: n.word_count },
                 updated_at: n.updated_at,
               });
               if (items.filter((i) => i.layer === 'notes').length >= limit) break;
@@ -526,19 +515,15 @@ async function recallContextUncached(params: {
                   .filter((kb) => kb.mcp_access !== 'private')
                   .map((kb) => kb.id);
 
-                const [docHits, wikiPages] = await Promise.all([
+                const docHits =
                   visibleIds.length > 0
-                    ? searchKnowledgeBases({
+                    ? await searchKnowledgeBases({
                         query,
                         kbIds: visibleIds,
                         matchCount: Math.min(limit, 8),
                       }).catch(() => [])
-                    : Promise.resolve([]),
-                  params.includeWiki !== false && sysWikiKbId
-                    ? wkSearchWikiPages(sysWikiKbId, query, 4).catch(() => [])
-                    : Promise.resolve([]),
-                ]);
-                return { docHits, wikiPages };
+                    : [];
+                return { docHits };
               })(),
               semanticTimeoutMs
             );
@@ -547,9 +532,8 @@ async function recallContextUncached(params: {
               if (!degradedReason) degradedReason = 'semantic_engine_warming';
             } else {
               const hits = kbRace.value?.docHits ?? [];
-              const wikiPages = kbRace.value?.wikiPages ?? [];
 
-              if (hits.length > 0 || wikiPages.length > 0) usedWeKnora = true;
+              if (hits.length > 0) usedWeKnora = true;
               const perDocCount = new Map<string, number>();
 
               for (const h of hits) {
@@ -590,32 +574,6 @@ async function recallContextUncached(params: {
                     kb_name: h.knowledge_base_name,
                     chunk_index: h.chunk_index,
                   },
-                });
-                kbAdded++;
-              }
-
-              for (const wp of wikiPages) {
-                const authority = 0.9;
-                const finalScore = 0.7 * 0.76 + 0.22 * authority + 0.08 * 0.7;
-                items.push({
-                  layer: 'kb',
-                  layer_label: '个人百科',
-                  id: `wiki:${sysWikiKbId}:${wp.slug}`,
-                  title: `【个人百科】${wp.title}`,
-                  snippet: String(wp.summary || wp.content || '').slice(0, maxSnippetLen),
-                  score: Math.round(finalScore * 1000) / 1000,
-                  authority,
-                  open_url: buildOpenUrl('/context', origin),
-                  citation: {
-                    cite_key: `[WIKI-${items.length + 1}]`,
-                    source_layer: 'kb',
-                    origin_title: wp.title,
-                    kb_id: sysWikiKbId,
-                    kb_name: '个人百科',
-                    wiki_slug: wp.slug,
-                    engine: 'weknora_hybrid',
-                  },
-                  meta: { wiki_slug: wp.slug, version: wp.version },
                 });
                 kbAdded++;
               }
@@ -664,7 +622,7 @@ async function recallContextUncached(params: {
                   layer_label: LAYER_LABELS.kb,
                   id: `${doc.knowledge_id}:0`,
                   title: docTitle,
-                  snippet: `知识库文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(docDate)}（调用 read_item 可读取文档正文）`,
+                  snippet: `知识库文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(docDate)}`,
                   score: query ? 0.68 : 0.48,
                   authority: 0.88,
                   open_url: buildOpenUrl(
@@ -718,7 +676,7 @@ async function recallContextUncached(params: {
                     layer_label: LAYER_LABELS.kb,
                     id: `${doc.id}:0`,
                     title: `${docTitle} · ${kb.name}`,
-                    snippet: `知识库「${kb.name}」文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(docDate)}（调用 read_item 可读取文档正文）`,
+                    snippet: `知识库「${kb.name}」文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(docDate)}`,
                     score: query ? 0.68 : 0.48,
                     authority: 0.88,
                     open_url: buildOpenUrl(
@@ -995,11 +953,14 @@ async function recallContextUncached(params: {
                   0.08 * recencyFactor(String(s.session_updated_at || ''), 45);
                 const matchedSnippet = ftsSnippetMap.get(id) || '';
                 const summary = String(s.summary_text || '');
+                const agentLabel =
+                  AGENT_SOURCE_META[String(s.agent_type || '') as AgentSourceType]?.label ||
+                  String(s.agent_type || 'AI');
                 items.push({
                   layer: 'sessions',
                   layer_label: LAYER_LABELS.sessions,
                   id: String(s.id),
-                  title: `[${String(s.agent_type)}] ${String(s.title || '')}`,
+                  title: `[${agentLabel}] ${String(s.title || '')}`,
                   snippet: (
                     matchedSnippet ||
                     summary ||
@@ -1051,7 +1012,7 @@ async function recallContextUncached(params: {
                 layer: 'sessions',
                 layer_label: LAYER_LABELS.sessions,
                 id: s.id,
-                title: `[${s.agent_type}] ${s.title}`,
+                title: `[${AGENT_SOURCE_META[s.agent_type]?.label || s.agent_type}] ${s.title}`,
                 snippet: (
                   s.summary_text ||
                   `时间：${normalizeDatePrefix(s.session_updated_at)} · 项目：${s.project_name || '通用'} · 共 ${s.message_count} 轮对话`
@@ -1148,7 +1109,7 @@ async function recallContextUncached(params: {
       const dt = kbDateMap.get(String(item.meta.knowledge_id));
       if (dt) item.updated_at = dt;
     }
-    if (!item.freshness && item.layer !== 'brain') {
+    if (!item.freshness) {
       item.freshness = evaluateLayerFreshness({
         layer: item.layer,
         updatedAt: item.updated_at,
@@ -1210,7 +1171,7 @@ export async function readContextItem(params: {
 }): Promise<Record<string, unknown>> {
   const license = await getLicenseStatus();
   if (!license.active && params.layer !== 'tasks') {
-    throw new Error('读取笔记、知识库、会话与长期记忆详情需要激活 NewMind Pro 专业版授权');
+    throw new Error('查看笔记、知识库和 AI 对话详情需要激活 NewMind Pro');
   }
 
   const enforcePolicy = Boolean(params.enforceAccessPolicy);
@@ -1219,10 +1180,10 @@ export async function readContextItem(params: {
 
   if (enforcePolicy && policy) {
     if (!policy.mcp_enabled) {
-      throw new Error('权限拦截：NewMind MCP 服务已暂停');
+      throw new Error('外部 AI 访问已在「AI 连接 → 访问权限」中暂停');
     }
     if (!isLayerAllowed(params.layer, policy)) {
-      throw new Error(`权限拦截：来源「${LAYER_DISPLAY_NAME[params.layer]}」已禁止外部 AI 访问`);
+      throw new Error(`「${LAYER_DISPLAY_NAME[params.layer]}」已禁止外部 AI 访问`);
     }
   }
 
@@ -1243,7 +1204,7 @@ export async function readContextItem(params: {
       brainSettings &&
       isNotePrivate({ tags: note.tags, content: note.content }, brainSettings.privacy_rules)
     ) {
-      throw new Error('权限拦截：该笔记包含隐私标签，禁止外部 AI 读取');
+      throw new Error('该笔记带有屏蔽标签，已禁止外部 AI 查看');
     }
     return {
       layer: 'notes',
@@ -1255,28 +1216,6 @@ export async function readContextItem(params: {
   }
 
   if (params.layer === 'kb') {
-    if (params.id.startsWith('wiki:')) {
-      const rest = params.id.slice('wiki:'.length);
-      const sepIdx = rest.indexOf(':');
-      if (sepIdx > 0) {
-        const kbId = rest.slice(0, sepIdx);
-        const slug = rest.slice(sepIdx + 1);
-        const wikiPage = await wkGetWikiPage(kbId, slug);
-        return {
-          layer: 'kb',
-          kind: 'wiki',
-          open_url: buildOpenUrl('/context', params.origin),
-          item:
-            enforcePolicy && wikiPage
-              ? {
-                  ...wikiPage,
-                  summary: wikiPage.summary ? redactOut(wikiPage.summary) : wikiPage.summary,
-                  content: wikiPage.content ? redactOut(wikiPage.content) : wikiPage.content,
-                }
-              : wikiPage,
-        };
-      }
-    }
     const [knowledgeId, chunkStr] = params.id.split(':');
     const chunkIndex = Number(chunkStr || 0);
     const page = params.page && params.page > 0 ? params.page : Math.max(1, Math.floor(chunkIndex / 8) + 1);
@@ -1286,7 +1225,7 @@ export async function readContextItem(params: {
       const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
       const kb = allKbs.find((k) => k.id === kbId);
       if (kb?.mcp_access === 'private') {
-        throw new Error('权限拦截：该知识库已设为私有，禁止外部 AI 读取');
+        throw new Error('该知识库未开放给外部 AI，无法查看');
       }
     }
     return {
@@ -1333,7 +1272,7 @@ export async function readContextItem(params: {
         !isProjectAllowed(preview.session.project_key, policy) ||
         isPathBlocked(preview.session.project_cwd, brainSettings.privacy_rules)
       ) {
-        throw new Error('权限拦截：该会话所属项目或目录在隐私/权限屏蔽范围内');
+        throw new Error('该对话所属项目或目录已被屏蔽，禁止外部 AI 查看');
       }
     }
     return {
@@ -1364,10 +1303,10 @@ export async function readContextItem(params: {
     };
   }
 
-  throw new Error(`不支持的层级：${params.layer}`);
+  throw new Error(`不支持的内容类型：${params.layer}`);
 }
 
-/** 一键获取实时工作态（今日及近期未完成待办 + 最近剪切板 + 置顶笔记 + 最近 AI 会话） */
+/** 一键获取当前工作状态（今日及近期未完成待办 + 置顶笔记 + 最近 AI 对话） */
 export async function getWorkingState(options?: {
   project?: string;
   enforceAccessPolicy?: boolean;
@@ -1398,7 +1337,7 @@ export async function getWorkingState(options?: {
   const policy = brainSettings?.access_policy ?? null;
 
   if (enforcePolicy && policy && !policy.mcp_enabled) {
-    throw new Error('权限拦截：NewMind MCP 服务已暂停');
+    throw new Error('外部 AI 访问已在「AI 连接 → 访问权限」中暂停');
   }
 
   const allowTasks = !enforcePolicy || !policy || isLayerAllowed('tasks', policy);

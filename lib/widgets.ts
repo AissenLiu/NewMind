@@ -12,19 +12,19 @@ export const ALL_WIDGET_IDS: WidgetId[] = [
 export const WIDGET_META: Record<WidgetId, { title: string; subtitle: string }> = {
   salary: {
     title: '今日已赚',
-    subtitle: '上班实时薪资跳动与下班进度',
+    subtitle: '实时薪资与下班进度',
   },
   countdowns: {
     title: '倒计时',
-    subtitle: '重要节点、固定周期与法定节假日',
+    subtitle: '重要日期、周期提醒与节假日',
   },
   water: {
     title: '每日喝水',
-    subtitle: '一键记录饮水杯数与今日目标圆环',
+    subtitle: '记录饮水杯数与每日目标',
   },
   time_progress: {
     title: '时间进度',
-    subtitle: '直观感受今年、本月与本周流逝进度',
+    subtitle: '今年、本月与本周进度',
   },
 };
 
@@ -302,7 +302,7 @@ export function calculateSalaryStats(
     return {
       status: 'holiday',
       statusLabel: holidayName === '周末' ? '周末充电中' : `${holidayName}休假中`,
-      subLabel: '今天不搬砖，好好放松',
+      subLabel: '今日休息，好好放松',
       isNaturalWorkday: false,
       holidayName,
       earnedToday: 0,
@@ -375,7 +375,7 @@ export function calculateSalaryStats(
 
   return {
     status: 'working',
-    statusLabel: '搬砖创收中',
+    statusLabel: '工作中',
     subLabel: `距离下班还有 ${formatDurationHMS(endSec - nowSec)}`,
     isNaturalWorkday: isWorkday,
     holidayName,
@@ -458,7 +458,7 @@ export function calculateTimeProgress(
       key: 'day',
       label: '今日',
       percent,
-      detail: `余 ${hoursLeft}h`,
+      detail: `余 ${hoursLeft} 小时`,
     });
   }
 

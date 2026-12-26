@@ -135,7 +135,7 @@ export async function GET(request: Request) {
     }> = [];
 
     for (const log of recentMcpLogs) {
-      const client = (log.client_origin || 'MCP Client').trim() || 'MCP Client';
+      const client = (log.client_origin || '外部 AI').trim() || '外部 AI';
       const iso = sqliteUtcToIso(log.created_at);
       const parsedMs = Date.parse(iso);
       const isToday = !Number.isNaN(parsedMs) && parsedMs >= todayStartMs;
@@ -278,7 +278,7 @@ export async function GET(request: Request) {
     return NextResponse.json(payload);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '获取 Context 状态失败' },
+      { error: err instanceof Error ? err.message : '加载 AI 连接状态失败' },
       { status: 500 }
     );
   }

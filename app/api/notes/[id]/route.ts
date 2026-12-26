@@ -35,7 +35,6 @@ export async function PUT(
             : null
           : undefined,
       is_pinned: body.is_pinned !== undefined ? Boolean(body.is_pinned) : undefined,
-      rename_links: body.rename_links !== undefined ? Boolean(body.rename_links) : true,
     });
 
     if (!updated) {

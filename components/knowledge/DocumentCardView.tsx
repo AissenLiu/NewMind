@@ -18,6 +18,7 @@ import DocumentTagPopover from '@/components/knowledge/DocumentTagPopover';
 import {
   formatDocBytes,
   formatDocShortTime,
+  formatFriendlyDocError,
   getDocSourceMeta,
   getDocStatusPresentation,
 } from '@/components/knowledge/DocumentListView';
@@ -67,7 +68,7 @@ export default function DocumentCardView({
   const selectedSet = new Set(selectedDocIds);
 
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))] gap-2.5 pb-20 pt-3">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(268px,100%),1fr))] gap-3.5 pb-20 pt-4">
       {docs.map((doc) => {
         const isSelected = selectedSet.has(doc.id);
         const isChunkOpen = activeChunkDocId === doc.id;
@@ -97,16 +98,16 @@ export default function DocumentCardView({
                 else onOpenPreview(doc);
               }
             }}
-            className={`group relative flex min-h-[126px] flex-col rounded-xl border p-3 text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-900/30 ${
+            className={`apple-card group relative flex min-h-[132px] flex-col p-4 text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-900/30 ${
               isSelected
-                ? 'border-gray-900/50 bg-[var(--surface-sidebar-active)]'
+                ? '!border-gray-900/50 !bg-[var(--surface-sidebar-active)]'
                 : isChunkOpen
-                ? 'border-[var(--border-control)] bg-[var(--surface-subtle)]'
-                : 'border-[var(--border-hairline)] bg-[var(--surface-elevated)] hover:border-[var(--border-control)] hover:bg-[var(--surface-subtle)]/40'
+                ? '!border-[var(--border-control)] !bg-[var(--surface-subtle)]'
+                : 'hover:border-[var(--border-control)] hover:shadow-[var(--shadow-card-float)]'
             }`}
           >
             {/* 顶部行：文件图标 + 两行标题 + 批量勾选或更多菜单 */}
-            <div className="mb-1.5 flex items-start gap-2">
+            <div className="mb-2 flex items-start gap-2.5">
               <DocumentFileIcon
                 size="sm"
                 sourceType={doc.type}
@@ -116,7 +117,7 @@ export default function DocumentCardView({
 
               <div className="min-w-0 flex-1">
                 <div
-                  className="line-clamp-2 text-[13px] font-semibold leading-[18px] text-gray-900 break-words"
+                  className="line-clamp-2 text-[14px] font-semibold leading-5 tracking-[-0.012em] text-gray-900 break-words"
                   title={doc.title || doc.file_name || doc.id}
                 >
                   {doc.title || doc.file_name || doc.id}
@@ -183,7 +184,7 @@ export default function DocumentCardView({
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
                       >
                         <Layers className="h-3.5 w-3.5 text-gray-400" />
-                        查看分块段落
+                        查看提取段落
                       </button>
                       {doc.type === 'file' && (
                         <>
@@ -246,7 +247,7 @@ export default function DocumentCardView({
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
                       >
                         <RefreshCw className="h-3.5 w-3.5 text-gray-400" />
-                        重新解析与索引
+                        重新解析
                       </button>
                       <div className="my-1 border-t border-[var(--border-hairline)]" />
                       <button
@@ -276,14 +277,17 @@ export default function DocumentCardView({
               ) : status.kind === 'failed' ? (
                 <div className="flex items-start gap-1.5 pt-0.5 text-[11.5px] text-red-600">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span className="line-clamp-2" title={doc.error_message || '解析失败'}>
-                    {doc.error_message || '解析失败'}
+                  <span
+                    className="line-clamp-2"
+                    title={formatFriendlyDocError(doc.error_message)}
+                  >
+                    {formatFriendlyDocError(doc.error_message)}
                   </span>
                 </div>
               ) : status.kind === 'draft' ? (
                 <div className="inline-flex items-center gap-1.5 pt-1 text-[11.5px] text-amber-600">
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                  草稿（未索引）
+                  草稿（待处理）
                 </div>
               ) : summaryText ? (
                 <p className="line-clamp-2 text-[12px] leading-[17px] text-gray-500">

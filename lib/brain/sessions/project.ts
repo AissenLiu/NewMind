@@ -180,8 +180,6 @@ export async function listBrainProjects(): Promise<BrainProjectSummary[]> {
             project_key: key,
             name: deriveProjectDisplayName(key, r.project_name),
             root_paths: r.project_cwd ? [r.project_cwd] : [],
-            memory_count: 0,
-            candidate_count: 0,
             session_count: Number(r.session_count || 0),
           });
         }

@@ -24,9 +24,12 @@ export async function PUT(
     }
     return NextResponse.json(updated);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : '更新文件夹失败';
-    const status = msg.includes('自身或子文件夹') || msg.includes('不存在') ? 400 : 500;
-    return NextResponse.json({ error: msg }, { status });
+    const rawMsg = error instanceof Error ? error.message : '';
+    if (rawMsg.includes('自身或子文件夹') || rawMsg.includes('不存在')) {
+      return NextResponse.json({ error: rawMsg }, { status: 400 });
+    }
+    console.error('Failed to update note folder:', error);
+    return NextResponse.json({ error: '更新文件夹失败，请稍后重试' }, { status: 500 });
   }
 }
 
@@ -41,6 +44,6 @@ export async function DELETE(
     return new NextResponse(null, { status: 204 });
   } catch (error) {
     console.error('Failed to delete note folder:', error);
-    return NextResponse.json({ error: '删除文件夹失败' }, { status: 500 });
+    return NextResponse.json({ error: '删除文件夹失败，请稍后重试' }, { status: 500 });
   }
 }

@@ -8,44 +8,73 @@
   --font-apple-mono:
     ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --app-bg: #f3f3f5;
-  --app-fg: var(--color-gray-900);
-  --surface-shell: #f3f3f5;
+  /* Apple Concentric Radius Scale (6-step golden system) */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-full: 9999px;
+
+  /* Apple 4-tier Label Hierarchy */
+  --text-primary: #1d1d1f;
+  --text-secondary: rgba(29, 29, 31, 0.64);
+  --text-tertiary: rgba(29, 29, 31, 0.44);
+  --text-quaternary: rgba(29, 29, 31, 0.28);
+
+  /* Apple System Semantic Palette (Light) */
+  --apple-blue: #007aff;
+  --apple-blue-soft: rgba(0, 122, 255, 0.1);
+  --apple-green: #28a745;
+  --apple-green-soft: rgba(52, 199, 89, 0.12);
+  --apple-orange: #e67e00;
+  --apple-orange-soft: rgba(255, 149, 0, 0.12);
+  --apple-red: #ff3b30;
+  --apple-red-soft: rgba(255, 59, 48, 0.1);
+
+  /* 5-tier Surface Elevation Ladder (Light) */
+  --app-bg: #f2f2f5;
+  --app-fg: var(--text-primary);
+  --surface-shell: #f2f2f5;
   --surface-canvas: #ffffff;
   --surface-elevated: #ffffff;
   --surface-subtle: rgba(15, 23, 42, 0.045);
-  --surface-hover: rgba(15, 23, 42, 0.04);
-  --surface-sidebar-hover: rgba(15, 23, 42, 0.048);
-  --surface-sidebar-active: rgba(15, 23, 42, 0.082);
-  --surface-popover: rgba(255, 255, 255, 0.86);
-  --surface-inspector: rgba(248, 248, 250, 0.72);
+  --surface-hover: rgba(15, 23, 42, 0.038);
+  --surface-sidebar-hover: rgba(15, 23, 42, 0.05);
+  --surface-sidebar-active: rgba(15, 23, 42, 0.088);
+  --surface-popover: rgba(255, 255, 255, 0.84);
+  --surface-inspector: #f8f8fa;
 
   --border-canvas: rgba(15, 23, 42, 0.075);
-  --border-hairline: rgba(15, 23, 42, 0.07);
-  --border-control: rgba(15, 23, 42, 0.11);
+  --border-hairline: rgba(15, 23, 42, 0.068);
+  --border-control: rgba(15, 23, 42, 0.12);
 
   --shadow-canvas:
-    0 0.5px 1px rgba(0, 0, 0, 0.04),
-    0 2px 10px rgba(0, 0, 0, 0.035);
+    0 0.5px 1px rgba(0, 0, 0, 0.035),
+    0 2px 12px rgba(0, 0, 0, 0.035);
+  --shadow-card:
+    0 0.5px 1px rgba(15, 23, 42, 0.03),
+    0 1px 3px rgba(15, 23, 42, 0.025);
   --shadow-card-float:
     0 1px 2px rgba(15, 23, 42, 0.04),
     0 8px 24px -6px rgba(15, 23, 42, 0.09);
   --shadow-popover:
     0 0 0 0.5px rgba(15, 23, 42, 0.06),
-    0 8px 28px -6px rgba(15, 23, 42, 0.14),
+    0 10px 30px -6px rgba(15, 23, 42, 0.14),
     0 2px 6px rgba(15, 23, 42, 0.05);
   --shadow-sheet:
     0 0 0 0.5px rgba(15, 23, 42, 0.06),
-    0 22px 54px -12px rgba(15, 23, 42, 0.22),
-    0 4px 12px rgba(15, 23, 42, 0.06);
-  --ring-focus: 0 0 0 3px rgba(15, 23, 42, 0.075);
-  --scrollbar-thumb: rgba(15, 23, 42, 0.22);
-  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.4);
+    0 24px 60px -12px rgba(15, 23, 42, 0.22),
+    0 4px 14px rgba(15, 23, 42, 0.06);
+  --ring-focus: 0 0 0 3px rgba(29, 29, 31, 0.085);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.2);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
 }
 
 html {
   background-color: var(--surface-shell);
   font-family: var(--font-apple-sans);
+  font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -55,24 +84,34 @@ body {
   background-color: var(--surface-shell);
   color: var(--app-fg);
   font-family: var(--font-apple-sans);
+  font-size: 14px;
+  line-height: 1.5;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
-.theme-shell,
-body,
-aside,
-main,
-input,
-textarea,
-select,
-button {
-  transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
-    box-shadow 160ms ease,
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 150ms ease;
+/* SF Symbols 级图标光学线宽：自动将默认 2px 降为精致的 1.65px，同时尊重显式指定的自定义线宽 */
+svg.lucide[stroke-width="2"] {
+  stroke-width: 1.65;
+}
+
+.icon-active svg.lucide,
+svg.lucide.icon-active {
+  stroke-width: 2.05;
+}
+
+.icon-thin svg.lucide,
+svg.lucide.icon-thin {
+  stroke-width: 1.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 ::selection {
@@ -270,23 +309,27 @@ button {
 
 @layer components {
   .apple-card {
-    border-radius: 1rem;
+    border-radius: var(--radius-lg);
     border: 1px solid var(--border-hairline);
     background-color: var(--surface-elevated);
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.025);
+    box-shadow: var(--shadow-card);
+    transition:
+      border-color 150ms ease,
+      box-shadow 180ms ease,
+      background-color 150ms ease;
   }
 
   .apple-popover {
-    border-radius: 0.875rem;
+    border-radius: var(--radius-lg);
     border: 1px solid var(--border-control);
     background-color: var(--surface-popover);
-    backdrop-filter: blur(24px) saturate(160%);
-    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
     box-shadow: var(--shadow-popover);
   }
 
   .apple-sheet {
-    border-radius: 1.125rem;
+    border-radius: var(--radius-xl);
     border: 1px solid var(--border-control);
     background-color: var(--surface-elevated);
     box-shadow: var(--shadow-sheet);
@@ -294,13 +337,18 @@ button {
 
   .apple-input {
     width: 100%;
-    border-radius: 0.75rem;
+    border-radius: var(--radius-md);
     border: 1px solid transparent;
     background-color: var(--surface-subtle);
     padding: 0.5rem 0.75rem;
     font-size: 13px;
+    line-height: 1.45;
     color: var(--color-gray-900);
     outline: none;
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease,
+      box-shadow 150ms ease;
   }
 
   .apple-input::placeholder {
@@ -320,7 +368,7 @@ button {
   .apple-segment {
     display: inline-flex;
     align-items: center;
-    border-radius: 0.625rem;
+    border-radius: var(--radius-md);
     background-color: var(--surface-subtle);
     padding: 2px;
   }
@@ -328,7 +376,9 @@ button {
   .apple-segment-active {
     background-color: var(--surface-elevated);
     color: var(--color-gray-900);
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(15, 23, 42, 0.05);
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.08),
+      0 0 0 0.5px rgba(15, 23, 42, 0.05);
   }
 
   .apple-btn-primary {
@@ -336,10 +386,14 @@ button {
     align-items: center;
     justify-content: center;
     gap: 0.375rem;
-    border-radius: 0.6875rem;
+    border-radius: var(--radius-sm);
     background-color: var(--color-gray-900);
     color: var(--color-white);
     font-weight: 500;
+    transition:
+      background-color 140ms ease,
+      transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 140ms ease;
   }
 
   .apple-btn-primary:hover:not(:disabled) {
@@ -347,7 +401,7 @@ button {
   }
 
   .apple-btn-primary:active:not(:disabled) {
-    transform: scale(0.98);
+    transform: scale(0.975);
   }
 
   .apple-btn-primary:disabled {
@@ -360,11 +414,17 @@ button {
     align-items: center;
     justify-content: center;
     gap: 0.375rem;
-    border-radius: 0.6875rem;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border-control);
     background-color: var(--surface-elevated);
     color: var(--color-gray-700);
     font-weight: 500;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease,
+      transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 140ms ease;
   }
 
   .apple-btn-secondary:hover:not(:disabled) {
@@ -373,10 +433,38 @@ button {
   }
 
   .apple-btn-secondary:active:not(:disabled) {
-    transform: scale(0.98);
+    transform: scale(0.975);
   }
 
   .apple-btn-secondary:disabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+
+  .apple-btn-destructive {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--apple-red);
+    color: #ffffff;
+    font-weight: 500;
+    transition:
+      filter 140ms ease,
+      transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 140ms ease;
+  }
+
+  .apple-btn-destructive:hover:not(:disabled) {
+    filter: brightness(0.92);
+  }
+
+  .apple-btn-destructive:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+
+  .apple-btn-destructive:disabled {
     opacity: 0.45;
     pointer-events: none;
   }
@@ -388,35 +476,53 @@ button {
 
 [data-theme='dark'] {
   color-scheme: dark;
+
+  --text-primary: #f5f5f7;
+  --text-secondary: rgba(245, 245, 247, 0.68);
+  --text-tertiary: rgba(245, 245, 247, 0.46);
+  --text-quaternary: rgba(245, 245, 247, 0.28);
+
+  --apple-blue: #0a84ff;
+  --apple-blue-soft: rgba(10, 132, 255, 0.16);
+  --apple-green: #30d158;
+  --apple-green-soft: rgba(48, 209, 88, 0.16);
+  --apple-orange: #ff9f0a;
+  --apple-orange-soft: rgba(255, 159, 10, 0.16);
+  --apple-red: #ff453a;
+  --apple-red-soft: rgba(255, 69, 58, 0.16);
+
   --app-bg: oklch(13% 0.007 255);
-  --app-fg: var(--color-gray-900);
+  --app-fg: var(--text-primary);
   --surface-shell: oklch(13% 0.007 255);
   --surface-canvas: oklch(17.5% 0.009 255);
-  --surface-elevated: oklch(20.8% 0.01 255);
-  --surface-subtle: rgba(255, 255, 255, 0.06);
-  --surface-hover: rgba(255, 255, 255, 0.05);
-  --surface-sidebar-hover: rgba(255, 255, 255, 0.055);
-  --surface-sidebar-active: rgba(255, 255, 255, 0.11);
+  --surface-elevated: oklch(21.2% 0.01 255);
+  --surface-subtle: rgba(255, 255, 255, 0.062);
+  --surface-hover: rgba(255, 255, 255, 0.052);
+  --surface-sidebar-hover: rgba(255, 255, 255, 0.058);
+  --surface-sidebar-active: rgba(255, 255, 255, 0.115);
   --surface-popover: rgba(34, 36, 42, 0.84);
-  --surface-inspector: rgba(255, 255, 255, 0.02);
+  --surface-inspector: oklch(15.6% 0.008 255);
 
-  --border-canvas: rgba(255, 255, 255, 0.085);
+  --border-canvas: rgba(255, 255, 255, 0.09);
   --border-hairline: rgba(255, 255, 255, 0.075);
-  --border-control: rgba(255, 255, 255, 0.13);
+  --border-control: rgba(255, 255, 255, 0.135);
 
   --shadow-canvas:
-    0 1px 0 rgba(255, 255, 255, 0.04) inset,
-    0 4px 16px rgba(0, 0, 0, 0.32);
+    0 1px 0 rgba(255, 255, 255, 0.045) inset,
+    0 4px 18px rgba(0, 0, 0, 0.34);
+  --shadow-card:
+    0 1px 0 rgba(255, 255, 255, 0.055) inset,
+    0 1px 3px rgba(0, 0, 0, 0.22);
   --shadow-card-float:
-    0 1px 0 rgba(255, 255, 255, 0.05) inset,
-    0 10px 28px -6px rgba(0, 0, 0, 0.48);
+    0 1px 0 rgba(255, 255, 255, 0.065) inset,
+    0 10px 28px -6px rgba(0, 0, 0, 0.5);
   --shadow-popover:
-    0 1px 0 rgba(255, 255, 255, 0.06) inset,
-    0 14px 36px -6px rgba(0, 0, 0, 0.58);
+    0 1px 0 rgba(255, 255, 255, 0.075) inset,
+    0 14px 36px -6px rgba(0, 0, 0, 0.6);
   --shadow-sheet:
-    0 1px 0 rgba(255, 255, 255, 0.06) inset,
-    0 24px 64px -10px rgba(0, 0, 0, 0.65);
-  --ring-focus: 0 0 0 3px rgba(255, 255, 255, 0.11);
+    0 1px 0 rgba(255, 255, 255, 0.075) inset,
+    0 24px 64px -10px rgba(0, 0, 0, 0.68);
+  --ring-focus: 0 0 0 3px rgba(255, 255, 255, 0.12);
   --scrollbar-thumb: rgba(255, 255, 255, 0.22);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.4);
 
@@ -472,7 +578,7 @@ button {
 .nm-tiptap-prose {
   color: var(--color-gray-800);
   font-size: 15px;
-  line-height: 1.8;
+  line-height: 1.75;
   word-break: break-word;
 }
 
@@ -554,15 +660,11 @@ button {
 }
 
 .nm-tiptap-prose a {
-  color: #3b82f6;
+  color: var(--apple-blue);
   text-decoration: underline;
-  text-decoration-color: rgba(59, 130, 246, 0.35);
+  text-decoration-color: color-mix(in oklab, var(--apple-blue) 38%, transparent);
   text-underline-offset: 3px;
   cursor: pointer;
-}
-
-[data-theme='dark'] .nm-tiptap-prose a {
-  color: #60a5fa;
 }
 
 .nm-tiptap-prose code {
@@ -570,14 +672,14 @@ button {
   font-size: 0.86em;
   background-color: var(--surface-subtle);
   color: var(--color-gray-900);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   padding: 0.14em 0.4em;
 }
 
 .nm-tiptap-prose pre {
   margin: 0.9em 0;
   padding: 0.9rem 1.05rem;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-hairline);
   background-color: var(--surface-inspector);
   overflow-x: auto;

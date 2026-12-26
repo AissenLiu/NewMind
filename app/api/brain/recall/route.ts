@@ -44,7 +44,7 @@ export async function POST(request: Request) {
     return NextResponse.json(result);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '召回调试失败' },
+      { error: err instanceof Error ? err.message : '搜索测试失败，请稍后重试' },
       { status: 400 }
     );
   }

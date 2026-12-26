@@ -100,33 +100,33 @@ export default function FocusOverlay({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="沉浸专注模式"
+      aria-label="专注模式"
       className="fixed inset-0 z-[75] flex flex-col bg-[var(--surface-canvas)]/96 backdrop-blur-2xl animate-apple-backdrop select-none"
     >
       {/* 极简顶栏 */}
       <header
         data-tauri-drag-region
-        className="flex h-16 shrink-0 items-center justify-between px-7"
+        className="flex h-[52px] shrink-0 items-center justify-between px-6"
       >
-        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3 py-1 text-[11.5px] font-medium text-gray-500">
+        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3 py-1 text-[12px] font-medium text-gray-500">
           <span
             className={`h-1.5 w-1.5 rounded-full ${
               timerStatus === 'running'
-                ? 'bg-emerald-500 animate-pulse'
+                ? 'bg-[var(--apple-green)] animate-pulse'
                 : timerStatus === 'paused'
-                ? 'bg-amber-500'
+                ? 'bg-[var(--apple-orange)]'
                 : 'bg-gray-400'
             }`}
           />
-          <span>{currentType === 'work' ? '沉浸专注' : getSessionLabel(currentType)}</span>
+          <span>{currentType === 'work' ? '专注模式' : getSessionLabel(currentType)}</span>
         </div>
 
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={onMinimize}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
-            title="收起到侧边栏继续后台计时 (Esc)"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-3 text-[13px] font-medium text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors cursor-pointer"
+            title="收起并继续计时 (Esc)"
           >
             <Minimize2 className="h-3.5 w-3.5" />
             <span>收起</span>
@@ -134,8 +134,8 @@ export default function FocusOverlay({
           <button
             type="button"
             onClick={onStop}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
-            title="结束本次专注"
+            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors cursor-pointer"
+            title="结束专注"
             aria-label="结束专注"
           >
             <X className="h-4 w-4" />
@@ -186,15 +186,15 @@ export default function FocusOverlay({
 
         {/* 当前专注任务 */}
         <div className="mt-7 max-w-lg text-center">
-          <p className="text-[11.5px] font-medium text-gray-400">正在专注</p>
-          <h2 className="mt-1.5 text-[20px] font-semibold tracking-[-0.02em] text-gray-900 leading-snug break-words">
+          <p className="text-[12px] font-medium text-gray-400">正在专注</p>
+          <h2 className="mt-1.5 text-[22px] font-semibold tracking-[-0.022em] text-gray-900 leading-snug break-words">
             {task?.text || '自由专注'}
           </h2>
         </div>
 
         {/* 快捷时长切换 */}
         {currentType === 'work' && (
-          <div className="mt-6 flex items-center gap-1.5 rounded-xl bg-[var(--surface-subtle)] p-1">
+          <div className="apple-segment mt-6">
             {QUICK_DURATIONS.map((mins) => {
               const active = activeDurationMinutes === mins;
               return (
@@ -202,9 +202,9 @@ export default function FocusOverlay({
                   key={mins}
                   type="button"
                   onClick={() => onSelectDuration(mins)}
-                  className={`rounded-lg px-3 py-1 text-[12px] font-medium tabular-nums transition-all ${
+                  className={`rounded-[var(--radius-sm)] px-3 py-1 text-[12px] font-medium tabular-nums transition-all cursor-pointer ${
                     active
-                      ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-2xs'
+                      ? 'apple-segment-active'
                       : 'text-gray-500 hover:text-gray-900'
                   }`}
                 >
@@ -251,10 +251,10 @@ export default function FocusOverlay({
               disabled={completing}
               onClick={() => void handleCompleteTask()}
               className="inline-flex h-11 items-center gap-1.5 rounded-full border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 px-4 text-[12.5px] font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 active:scale-95 transition-all"
-              title="标记这项待办已完成并退出专注"
+              title="标记已完成并退出专注"
             >
               <Check className="h-4 w-4" />
-              <span>完成任务</span>
+              <span>完成待办</span>
             </button>
           )}
         </div>
@@ -262,7 +262,7 @@ export default function FocusOverlay({
 
       {/* 极淡快捷键提示 */}
       <footer className="pb-6 text-center text-[11px] text-gray-400/80">
-        空格键 暂停 / 继续 · Esc 收起到后台
+        空格 暂停 / 继续 · Esc 收起
       </footer>
     </div>
   );

@@ -112,12 +112,12 @@ export default function CountdownManager() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data?.error || '快捷添加节假日倒计时失败');
+        setError(data?.error || '添加节假日倒计时失败');
         return;
       }
       await fetchList();
     } catch {
-      setError('快捷添加节假日倒计时失败，请稍后重试');
+      setError('添加失败，请稍后重试');
     } finally {
       setQuickAddingKey(null);
     }
@@ -132,7 +132,7 @@ export default function CountdownManager() {
       const data = await res.json();
       setItems(Array.isArray(data) ? data : []);
     } catch {
-      setError('加载倒计时失败');
+      setError('加载倒计时失败，请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -219,12 +219,12 @@ export default function CountdownManager() {
     }
 
     if (form.mode === 'cycle' && form.cycle_type === 'weekly' && form.weekly_days.length === 0) {
-      setError('请至少选择一个周几');
+      setError('请至少选择一天');
       return;
     }
 
     if (form.mode === 'cycle' && form.cycle_type === 'monthly' && (form.monthly_day < 1 || form.monthly_day > 31)) {
-      setError('每月某日需在 1-31 之间');
+      setError('请输入 1 到 31 之间的日期');
       return;
     }
 
@@ -238,7 +238,7 @@ export default function CountdownManager() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data?.error || '保存失败');
+        setError(data?.error || '保存失败，请稍后重试');
         return;
       }
       await fetchList();
@@ -261,7 +261,7 @@ export default function CountdownManager() {
         await fetchList();
       }
     } catch {
-      setError('更新状态失败');
+      setError('状态更新失败，请稍后重试');
     }
   };
 
@@ -282,7 +282,7 @@ export default function CountdownManager() {
       }
       setPendingDeleteItem(null);
     } catch {
-      setError('删除失败');
+      setError('删除失败，请稍后重试');
     } finally {
       setDeleting(false);
     }
@@ -334,7 +334,7 @@ export default function CountdownManager() {
                   className="apple-btn-primary shrink-0 px-3 py-1.5 text-[11.5px]"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  {quickAddingKey === nextHoliday.key ? '添加中...' : '一键添加'}
+                  {quickAddingKey === nextHoliday.key ? '添加中...' : '添加'}
                 </button>
               )}
             </div>
@@ -353,7 +353,7 @@ export default function CountdownManager() {
                       title={
                         added
                           ? `${holiday.countdownName} 已在倒计时列表中`
-                          : `一键添加「${holiday.countdownName}」(${holiday.dateYmd})`
+                          : `添加「${holiday.countdownName}」(${holiday.dateYmd})`
                       }
                       className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-all ${
                         added
@@ -378,10 +378,9 @@ export default function CountdownManager() {
           </div>
         )}
 
-        <h2 className="mb-1 text-[15px] font-semibold tracking-[-0.01em] text-gray-900">
+        <h2 className="mb-4 text-[15px] font-semibold tracking-[-0.01em] text-gray-900">
           {editingId ? '编辑倒计时' : '新增倒计时'}
         </h2>
-        <p className="mb-5 text-[12px] text-gray-400">支持指定日期和固定周期（每周/每月）</p>
 
         <form className="space-y-4" onSubmit={submit}>
           <div>
@@ -391,18 +390,18 @@ export default function CountdownManager() {
               value={form.name}
               onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
               className="apple-input"
-              placeholder="例如：发版倒计时"
+              placeholder="例如：项目截止、纪念日"
             />
           </div>
 
           <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-gray-500">描述</label>
+            <label className="mb-1.5 block text-[12px] font-medium text-gray-500">备注</label>
             <textarea
               value={form.description}
               onChange={(e) => setForm((prev) => ({ ...prev, description: e.target.value }))}
               rows={2}
               className="apple-input resize-none"
-              placeholder="可选描述"
+              placeholder="补充说明（可选）"
             />
           </div>
 
@@ -460,7 +459,7 @@ export default function CountdownManager() {
 
           {form.mode === 'target' ? (
             <div>
-              <label className="mb-1.5 block text-[12px] font-medium text-gray-500">指定日期时间</label>
+              <label className="mb-1.5 block text-[12px] font-medium text-gray-500">目标时间</label>
               <input
                 type="datetime-local"
                 value={form.target_at}
@@ -509,7 +508,7 @@ export default function CountdownManager() {
 
               {form.cycle_type === 'weekly' ? (
                 <div>
-                  <label className="mb-2 block text-[12px] font-medium text-gray-500">每周多选周几</label>
+                  <label className="mb-2 block text-[12px] font-medium text-gray-500">每周重复</label>
                   <div className="grid grid-cols-4 gap-1.5">
                     {WEEKDAY_OPTIONS.map((day) => {
                       const active = form.weekly_days.includes(day.value);
@@ -532,7 +531,7 @@ export default function CountdownManager() {
                 </div>
               ) : (
                 <div>
-                  <label className="mb-1.5 block text-[12px] font-medium text-gray-500">每月某日</label>
+                  <label className="mb-1.5 block text-[12px] font-medium text-gray-500">每月几号</label>
                   <input
                     type="number"
                     min={1}
@@ -560,9 +559,9 @@ export default function CountdownManager() {
               onChange={(checked) => setForm((prev) => ({ ...prev, is_active: checked }))}
               size="sm"
               stopPropagation
-              ariaLabel="创建或更新后保持启用"
+              ariaLabel="立即启用"
             />
-            <span>创建/更新后保持启用</span>
+            <span>立即启用</span>
           </div>
 
           {error && (
@@ -593,11 +592,8 @@ export default function CountdownManager() {
       </section>
 
       <section className="apple-card min-h-0 p-6">
-        <div className="mb-5 flex items-end justify-between">
-          <div>
-            <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-gray-900">倒计时列表</h2>
-            <p className="text-[12px] text-gray-400 mt-0.5">显示下一个到期时间和剩余时长</p>
-          </div>
+        <div className="mb-5 flex items-center justify-between">
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-gray-900">倒计时列表</h2>
           <button
             type="button"
             onClick={fetchList}
@@ -646,7 +642,7 @@ export default function CountdownManager() {
                     )}
 
                     <div className="text-[11.5px] text-gray-400 tabular-nums">
-                      下次到期：{item.next_due_text || '--'}
+                      {item.mode === 'target' ? '目标时间' : '下次到期'}：{item.next_due_text || '--'}
                     </div>
                   </div>
 

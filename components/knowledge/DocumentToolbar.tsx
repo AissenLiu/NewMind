@@ -191,7 +191,7 @@ export default function DocumentToolbar({
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3.5 shrink-0">
       {/* 左侧路径 + 文档计数 + 已激活筛选标签 + 失败重试 */}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="truncate max-w-[200px] text-[13.5px] font-semibold text-gray-900">
+        <span className="truncate max-w-[200px] text-[14px] font-semibold tracking-[-0.012em] text-gray-900">
           {kbName}
         </span>
         <span className="text-[12px] tabular-nums text-gray-400">
@@ -202,13 +202,13 @@ export default function DocumentToolbar({
 
         {/* 快捷回显已激活的筛选条件 */}
         {selectedTag && (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 text-[11.5px] text-gray-700">
+          <span className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[12px] text-gray-700">
             <Tag className="h-3 w-3 text-gray-400" />
             {selectedTag.name}
             <button
               type="button"
               onClick={() => onSelectTagId('')}
-              className="text-gray-400 hover:text-gray-800"
+              className="text-gray-400 hover:text-gray-800 cursor-pointer"
               aria-label="移除标签筛选"
             >
               <X className="h-3 w-3" />
@@ -216,7 +216,7 @@ export default function DocumentToolbar({
           </span>
         )}
         {filters.fileType && (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 text-[11.5px] text-gray-700">
+          <span className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[12px] text-gray-700">
             {FILE_TYPE_OPTIONS.find((o) => o.value === filters.fileType)?.label}
             <button
               type="button"
@@ -596,7 +596,7 @@ export default function DocumentToolbar({
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-gray-700 hover:bg-[var(--surface-subtle)] hover:text-gray-900"
               >
                 <Globe className="h-4 w-4 text-gray-500" />
-                <span>导入网页 URL</span>
+                <span>导入网页链接</span>
               </button>
               <button
                 type="button"
@@ -607,7 +607,7 @@ export default function DocumentToolbar({
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-gray-700 hover:bg-[var(--surface-subtle)] hover:text-gray-900"
               >
                 <PenLine className="h-4 w-4 text-gray-500" />
-                <span>在线录入文本 / MD</span>
+                <span>新建文本文档</span>
               </button>
               <div className="mt-1 border-t border-[var(--border-hairline)] px-2.5 pt-1.5 pb-0.5 text-[10.5px] text-gray-400">
                 也可直接拖拽文件到页面上传

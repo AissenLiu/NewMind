@@ -29,9 +29,8 @@ import { OPEN_NOTE_EVENT, openCommandPalette } from '@/components/CommandPalette
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
-const ACTIVE_NOTE_STORAGE_KEY = 'focusflow-notes-active-note';
-const LEGACY_ACTIVE_TAB_KEY = 'focusflow-notes-active-tab';
-const LEFT_COLLAPSED_KEY = 'focusflow-notes-left-collapsed';
+const ACTIVE_NOTE_STORAGE_KEY = 'newmind-notes-active-note';
+const LEFT_COLLAPSED_KEY = 'newmind-notes-left-collapsed';
 
 export default function NotesWorkspace() {
   const [folders, setFolders] = useState<NoteFolder[]>([]);
@@ -91,8 +90,8 @@ export default function NotesWorkspace() {
   });
 
   const leftPane = useResizablePane({
-    storageKey: 'focusflow-notes-left-width',
-    defaultWidth: 228,
+    storageKey: 'newmind-notes-left-width',
+    defaultWidth: 232,
     minWidth: 192,
     maxWidth: 340,
     direction: 'right',
@@ -126,7 +125,15 @@ export default function NotesWorkspace() {
 
   const isDirty = useMemo(() => {
     if (!activeDetail || activeDetail.id !== activeNoteId) return false;
-    const effectiveTitle = draftTitle.trim() || '未命名笔记';
+    const effectiveTitle = draftTitle.trim() || '无标题';
+    if (
+      !draftTitle.trim() &&
+      !draftContent.trim() &&
+      (activeDetail.title === '无标题' || activeDetail.title === '未命名笔记') &&
+      !activeDetail.content.trim()
+    ) {
+      return false;
+    }
     return effectiveTitle !== activeDetail.title || draftContent !== activeDetail.content;
   }, [activeDetail, activeNoteId, draftContent, draftTitle]);
 
@@ -152,7 +159,7 @@ export default function NotesWorkspace() {
           headers: { 'Content-Type': 'application/json' },
           keepalive: true,
           body: JSON.stringify({
-            title: snap.title.trim() || '未命名笔记',
+            title: snap.title.trim() || '无标题',
             content: snap.content,
             folder_id: snap.folder_id,
             is_pinned: snap.is_pinned,
@@ -229,7 +236,11 @@ export default function NotesWorkspace() {
       if (detailRes.ok) {
         const detail = (await detailRes.json()) as NoteDetail;
         setActiveDetail(detail);
-        setDraftTitle(detail.title === '未命名笔记' && !detail.content.trim() ? '' : detail.title);
+        setDraftTitle(
+          (detail.title === '无标题' || detail.title === '未命名笔记') && !detail.content.trim()
+            ? ''
+            : detail.title
+        );
         setDraftContent(detail.content);
       }
     } catch (e) {
@@ -259,10 +270,8 @@ export default function NotesWorkspace() {
 
         if (!restoredActive) {
           try {
-            const saved =
-              localStorage.getItem(ACTIVE_NOTE_STORAGE_KEY) ||
-              localStorage.getItem(LEGACY_ACTIVE_TAB_KEY);
-            if (saved && saved !== '__graph__' && validIds.has(saved)) {
+            const saved = localStorage.getItem(ACTIVE_NOTE_STORAGE_KEY);
+            if (saved && validIds.has(saved)) {
               restoredActive = saved;
             }
           } catch {
@@ -316,7 +325,7 @@ export default function NotesWorkspace() {
       if (!force && !patchOverride && !isDirty) return true;
 
       const sentId = activeNoteId;
-      const sentTitle = draftTitle.trim() || '未命名笔记';
+      const sentTitle = draftTitle.trim() || '无标题';
       const sentContent = draftContent;
 
       try {
@@ -421,7 +430,7 @@ export default function NotesWorkspace() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            title: customTitle || '未命名笔记',
+            title: customTitle || '无标题',
             content: '',
             folder_id: folderId ?? null,
           }),
@@ -433,7 +442,7 @@ export default function NotesWorkspace() {
         setNotes((prev) => sortNotes([created, ...prev]));
         setActiveNoteId(created.id);
         setActiveDetail(created);
-        // Start blank when untitled so user can type immediately without erasing "未命名笔记"
+        // Start blank when untitled so user can type immediately without erasing "无标题"
         setDraftTitle(customTitle ? created.title : '');
         setDraftContent('');
         setSaveState('idle');
@@ -518,7 +527,7 @@ export default function NotesWorkspace() {
       setFolderToDelete(null);
       await fetchMeta();
       if (activeNoteId) void fetchNoteDetail(activeNoteId);
-      showToast('已删除文件夹（其中的笔记已安全保留）');
+      showToast('已删除文件夹，笔记已保留');
     } catch (e) {
       showToast(e instanceof Error ? e.message : '删除文件夹失败', 'error');
     } finally {
@@ -554,7 +563,7 @@ export default function NotesWorkspace() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || '移动文件夹失败');
       await fetchMeta();
-      showToast('已调整目录层级');
+      showToast('已移动文件夹');
     } catch (e) {
       showToast(e instanceof Error ? e.message : '移动文件夹失败', 'error');
     }
@@ -631,12 +640,12 @@ export default function NotesWorkspace() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    showToast('正在打包导出全部笔记 (.zip)');
+    showToast('正在导出全部笔记...');
   };
 
   const handleExportCurrentMd = () => {
     if (!activeDetail) return;
-    const title = (draftTitle || activeDetail.title || '未命名笔记').trim();
+    const title = (draftTitle || activeDetail.title || '无标题').trim();
     const safeName = `${title.replace(/[\\/:*?"<>|]/g, '_')}.md`;
     const blob = new Blob([draftContent], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -750,7 +759,7 @@ export default function NotesWorkspace() {
           <div
             role="separator"
             aria-orientation="vertical"
-            title="拖拽调整目录栏宽度，双击恢复默认"
+            title="拖拽调整宽度，双击恢复默认"
             onPointerDown={leftPane.handlePointerDown}
             onDoubleClick={leftPane.resetWidth}
             className="group/resizer absolute right-0 top-0 bottom-0 z-20 flex w-[6px] translate-x-1/2 cursor-col-resize items-center justify-center"
@@ -771,7 +780,7 @@ export default function NotesWorkspace() {
         <header
           data-tauri-drag-region
           onMouseEnter={() => setIsTypingFocus(false)}
-          className={`flex h-12 shrink-0 items-center justify-between gap-3 px-4 transition-colors ${
+          className={`flex h-[52px] shrink-0 items-center justify-between gap-3 px-4 transition-colors ${
             isScrolled
               ? 'border-b border-[var(--border-hairline)]'
               : 'border-b border-transparent'
@@ -786,8 +795,8 @@ export default function NotesWorkspace() {
             <button
               type="button"
               onClick={toggleLeft}
-              title={leftCollapsed ? '展开目录栏 (⌘\\)' : '收起目录栏 (⌘\\)'}
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+              title={leftCollapsed ? '展开侧边栏' : '收起侧边栏'}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] transition-colors cursor-pointer ${
                 leftCollapsed
                   ? 'bg-[var(--surface-sidebar-active)] text-gray-900'
                   : 'text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
@@ -797,7 +806,7 @@ export default function NotesWorkspace() {
             </button>
 
             {activeDetail && (
-              <div className="flex min-w-0 items-center gap-1 text-[12.5px]">
+              <div className="flex min-w-0 items-center gap-1 text-[13px]">
                 <select
                   value={activeDetail.folder_id ?? ''}
                   onChange={(e) => {
@@ -808,7 +817,7 @@ export default function NotesWorkspace() {
                     });
                   }}
                   title="切换所在文件夹"
-                  className="max-w-[160px] cursor-pointer truncate rounded-md bg-transparent px-1.5 py-0.5 text-gray-400 outline-none transition-colors hover:bg-[var(--surface-hover)] hover:text-gray-700"
+                  className="max-w-[160px] cursor-pointer truncate rounded-[var(--radius-xs)] bg-transparent px-1.5 py-0.5 text-gray-400 outline-none transition-colors hover:bg-[var(--surface-hover)] hover:text-gray-700"
                 >
                   <option value="">笔记</option>
                   {folders.map((f) => (
@@ -834,13 +843,15 @@ export default function NotesWorkspace() {
             >
               {(saveState === 'saving' || saveState === 'error' || isDirty) && (
                 <span
-                  className={`mr-1.5 inline-flex items-center gap-1.5 text-[11.5px] ${
-                    saveState === 'error' ? 'text-red-500' : 'text-gray-400'
+                  className={`mr-1.5 inline-flex items-center gap-1.5 text-[12px] ${
+                    saveState === 'error' ? 'text-[var(--apple-red)]' : 'text-gray-400'
                   }`}
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      saveState === 'error' ? 'bg-red-500' : 'bg-amber-400 animate-pulse'
+                      saveState === 'error'
+                        ? 'bg-[var(--apple-red)]'
+                        : 'bg-[var(--apple-orange)] animate-pulse'
                     }`}
                   />
                   {saveState === 'error' ? '保存失败' : '保存中'}
@@ -851,9 +862,9 @@ export default function NotesWorkspace() {
                 type="button"
                 onClick={() => void handleTogglePinNote(activeDetail)}
                 title={activeDetail.is_pinned ? '取消收藏' : '收藏笔记'}
-                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                className={`flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-colors cursor-pointer ${
                   activeDetail.is_pinned
-                    ? 'text-amber-500 hover:bg-[var(--surface-sidebar-hover)]'
+                    ? 'text-[var(--apple-orange)] hover:bg-[var(--surface-sidebar-hover)]'
                     : 'text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
                 }`}
               >
@@ -865,8 +876,8 @@ export default function NotesWorkspace() {
               <button
                 type="button"
                 onClick={() => setMoreMenuOpen((prev) => !prev)}
-                title="页面选项"
-                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                title="更多操作"
+                className={`flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-colors cursor-pointer ${
                   moreMenuOpen
                     ? 'bg-[var(--surface-sidebar-active)] text-gray-900'
                     : 'text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
@@ -878,17 +889,17 @@ export default function NotesWorkspace() {
               {moreMenuOpen && (
                 <>
                   <div className="fixed inset-0 z-20" onClick={() => setMoreMenuOpen(false)} />
-                  <div className="apple-popover absolute right-0 top-9 z-30 w-52 p-1.5 text-[12.5px] animate-apple-pop">
+                  <div className="apple-popover absolute right-0 top-9 z-30 w-52 p-1.5 text-[13px] animate-apple-pop">
                     <button
                       type="button"
                       onClick={() => {
                         setMoreMenuOpen(false);
                         handleExportCurrentMd();
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
+                      className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 cursor-pointer"
                     >
                       <Download className="h-3.5 w-3.5 text-gray-400" />
-                      导出 Markdown (.md)
+                      导出 Markdown
                     </button>
 
                     <div className="my-1.5 border-t border-[var(--border-hairline)]" />
@@ -899,7 +910,7 @@ export default function NotesWorkspace() {
                         setMoreMenuOpen(false);
                         setNoteToDelete(activeDetail);
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50"
+                      className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-[var(--apple-red)] hover:bg-[var(--apple-red-soft)] cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       删除笔记
@@ -930,26 +941,25 @@ export default function NotesWorkspace() {
           </div>
         ) : !activeDetail ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--surface-subtle)]">
-              <FileText className="h-6 w-6 text-gray-400" />
+            <div className="flex h-12 w-12 items-center justify-center rounded-[var(--radius-lg)] bg-[var(--surface-subtle)]">
+              <FileText className="h-6 w-6 text-gray-400 icon-thin" />
             </div>
             <div>
-              <h3 className="text-[15px] font-semibold text-gray-900">开始记录你的想法</h3>
-              <p className="mt-1 max-w-sm text-[12.5px] leading-5 text-gray-400">
-                在空白页直接写作，键入 <code className="rounded bg-[var(--surface-subtle)] px-1">/</code>{' '}
-                插入标题、待办、图片或表格。按{' '}
-                <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px]">
-                  ⌘K
-                </kbd>{' '}
-                随时全局搜索。
+              <h3 className="text-[16px] font-semibold tracking-[-0.018em] text-gray-900">
+                开始记录你的想法
+              </h3>
+              <p className="mt-1.5 max-w-sm text-[13px] leading-5 text-gray-400">
+                直接开始写作，输入{' '}
+                <code className="rounded-[var(--radius-xs)] bg-[var(--surface-subtle)] px-1">/</code>{' '}
+                即可插入标题、待办、图片或表格。
               </p>
             </div>
             <button
               type="button"
               onClick={() => void handleCreateNote(null)}
-              className="apple-btn-primary mt-1 h-8 px-4 text-[12.5px]"
+              className="apple-btn-primary mt-1 h-9 px-4 text-[13px] cursor-pointer"
             >
-              <FilePlus2 className="h-3.5 w-3.5" />
+              <FilePlus2 className="h-4 w-4" />
               新建笔记
             </button>
           </div>
@@ -1000,7 +1010,7 @@ export default function NotesWorkspace() {
                     if (isDirty) void saveCurrentNote();
                   }}
                   placeholder="无标题"
-                  className="w-full resize-none overflow-hidden border-none bg-transparent p-0 text-[32px] font-bold leading-[1.25] tracking-[-0.03em] text-gray-900 outline-none placeholder:text-gray-300"
+                  className="w-full resize-none overflow-hidden border-none bg-transparent p-0 text-[30px] font-semibold leading-[1.25] tracking-[-0.028em] text-gray-900 outline-none placeholder:text-gray-300"
                 />
 
                 {/* Notion 所见即所得正文 */}
@@ -1041,9 +1051,9 @@ export default function NotesWorkspace() {
                 </div>
 
                 <div className="pointer-events-none absolute right-0 top-0 w-56 opacity-0 transition-all duration-150 group-hover/toc:pointer-events-auto group-hover/toc:opacity-100">
-                  <div className="apple-popover max-h-[60vh] overflow-y-auto p-2">
-                    <div className="px-2 pb-1.5 text-[10.5px] font-medium text-gray-400">
-                      目录大纲
+                  <div className="apple-popover max-h-[60vh] overflow-y-auto p-1.5">
+                    <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-gray-400">
+                      大纲
                     </div>
                     <div className="space-y-0.5">
                       {outline.map((item, idx) => {
@@ -1056,8 +1066,8 @@ export default function NotesWorkspace() {
                               setActiveOutlineIdx(idx);
                               setJumpToLine({ line: item.line, token: Date.now() });
                             }}
-                            style={{ paddingLeft: `${8 + (item.level - 1) * 10}px` }}
-                            className={`block w-full truncate rounded-lg py-1 pr-2 text-left text-[12px] transition-colors ${
+                            style={{ paddingLeft: `${10 + (item.level - 1) * 10}px` }}
+                            className={`block w-full truncate rounded-[var(--radius-sm)] py-1.5 pr-2.5 text-left text-[12px] transition-colors cursor-pointer ${
                               isCurrent
                                 ? 'bg-[var(--surface-sidebar-hover)] font-medium text-gray-900'
                                 : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
@@ -1098,7 +1108,7 @@ export default function NotesWorkspace() {
         title="删除文件夹"
         description={
           folderToDelete
-            ? `确认删除文件夹「${folderToDelete.name}」吗？其中的子文件夹与笔记会安全移动到上一级目录，不会丢失内容。`
+            ? `确认删除文件夹「${folderToDelete.name}」吗？其中的子文件夹和笔记会移到上一级，不会被删除。`
             : ''
         }
         confirmLabel="删除文件夹"

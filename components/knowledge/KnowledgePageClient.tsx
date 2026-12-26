@@ -17,18 +17,18 @@ import KnowledgeWorkspace from '@/components/knowledge/KnowledgeWorkspace';
 const KB_PRO_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: Database,
-    title: '内置本地智能检索引擎',
-    desc: '零外部依赖，本地全文与语义混合搜索，资料完全留在你的电脑里',
+    title: '内置本地智能搜索',
+    desc: '无需额外配置，支持关键词与语义智能搜索，资料完全留在本地',
   },
   {
     icon: FileText,
-    title: '多格式离线文档解析与管理',
-    desc: '支持 PDF、Word、Excel、PPT、Markdown、TXT 与网页直接入库阅读',
+    title: '多格式文档离线整理',
+    desc: '支持 PDF、Word、Excel、PPT、文本文档与网页链接直接导入阅读',
   },
   {
     icon: Bot,
     title: '无缝连接外部 AI 助手',
-    desc: 'Claude Code、Cursor 等常用 AI 工具可直接检索并阅读你授权的知识资料',
+    desc: 'Claude Code、Cursor 等常用 AI 助手可直接查找并阅读你授权的资料',
   },
   {
     icon: Lock,
@@ -38,7 +38,7 @@ const KB_PRO_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: RefreshCw,
     title: '自动整理 Wiki 与知识图谱',
-    desc: '将零散文档自动归纳为结构化词条与关系图谱，方便回顾与理解',
+    desc: '将零散文档自动整理为结构化词条与知识图谱，方便回顾与理解',
   },
   {
     icon: FileSearch,

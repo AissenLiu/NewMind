@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   try {
     const license = await getLicenseStatus();
     if (!license.active) {
-      return NextResponse.json({ error: '需要 NewMind Pro 专业版授权' }, { status: 403 });
+      return NextResponse.json({ error: '此功能需要开通 NewMind Pro' }, { status: 403 });
     }
     const url = new URL(request.url);
     const sessionId = url.searchParams.get('sessionId')?.trim();
@@ -40,7 +40,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ sessions });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '读取会话列表失败' },
+      { error: err instanceof Error ? err.message : '读取 AI 对话列表失败' },
       { status: 500 }
     );
   }
@@ -50,7 +50,7 @@ export async function POST(request: Request) {
   try {
     const license = await getLicenseStatus();
     if (!license.active) {
-      return NextResponse.json({ error: '需要 NewMind Pro 专业版授权' }, { status: 403 });
+      return NextResponse.json({ error: '此功能需要开通 NewMind Pro' }, { status: 403 });
     }
     const body = await request.json();
     const action = String(body?.action || '');
@@ -59,10 +59,7 @@ export async function POST(request: Request) {
     if (action === 'scan') {
       const result = await scanLocalAgentSessions({
         enabledAgents: settings.enabled_agents,
-        lookbackDays:
-          typeof body?.lookbackDays === 'number'
-            ? body.lookbackDays
-            : settings.distill_lookback_days,
+        lookbackDays: typeof body?.lookbackDays === 'number' ? body.lookbackDays : -1,
       });
       return NextResponse.json(result);
     }
@@ -77,7 +74,7 @@ export async function POST(request: Request) {
       return NextResponse.json(result, { status: 201 });
     }
 
-    return NextResponse.json({ error: `不支持的 action：${action}` }, { status: 400 });
+    return NextResponse.json({ error: '不支持的操作类型' }, { status: 400 });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : '操作失败' },

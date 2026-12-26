@@ -63,7 +63,6 @@ type Props = {
   agents: FlowAgentNode[];
   lake: {
     totalIndexedItems: number;
-    projectsCount: number;
     todayMcpCalls: number;
     hasLiveTraffic: boolean;
   };
@@ -83,11 +82,10 @@ const SOURCE_ICONS: Record<string, typeof LayoutList> = {
 };
 
 export const LAYER_SHORT_LABEL: Record<McpTraceLayer, string> = {
-  brain: '记忆',
   notes: '笔记',
   kb: '知识库',
   tasks: '待办',
-  sessions: '会话',
+  sessions: '对话',
 };
 
 function getDynamicAnchorX(count: number): { colX: number[]; hubX: number[] } {
@@ -102,9 +100,9 @@ function formatRelativeShort(iso?: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
   if (Number.isNaN(diffSec)) return '';
   if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m 前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h 前`;
-  return `${Math.floor(diffSec / 86400)}d 前`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  return `${Math.floor(diffSec / 86400)} 天前`;
 }
 
 export default function ContextFlowCanvas({
@@ -168,24 +166,24 @@ export default function ContextFlowCanvas({
             const hitCount = activeTrace?.layerCounts?.[src.id] ?? 0;
             const isHi = hoveredSource === idx || hoveredHub || isTraceHit;
 
-            const cardClassName = `group relative block w-full text-left rounded-xl border bg-[var(--surface-elevated)]/92 backdrop-blur-md px-4 py-3.5 transition-all duration-300 ${
+            const cardClassName = `group relative block w-full text-left rounded-[var(--radius-lg)] border bg-[var(--surface-elevated)]/92 backdrop-blur-md p-4 transition-all duration-300 ${
               isTraceHit
-                ? 'border-emerald-500/45 shadow-[0_6px_22px_rgba(16,185,129,0.09)]'
+                ? 'border-[var(--apple-green)]/45 shadow-[0_6px_22px_rgba(16,185,129,0.09)]'
                 : isHi
-                ? 'border-gray-900/25 dark:border-white/25 -translate-y-0.5 shadow-[0_8px_24px_rgba(15,23,42,0.06)]'
-                : 'border-[var(--border-hairline)] shadow-[0_1px_2px_rgba(15,23,42,0.02)]'
+                ? 'border-gray-900/25 dark:border-white/25 -translate-y-0.5 shadow-[var(--shadow-card-float)]'
+                : 'border-[var(--border-hairline)] shadow-[var(--shadow-card)]'
             }`;
             const cardInner = (
               <>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-[12px] font-medium text-gray-500 group-hover:text-gray-900 transition-colors">
+                  <span className="flex items-center gap-1.5 text-[13px] font-medium text-gray-500 group-hover:text-gray-900 transition-colors">
                     <Icon className="h-3.5 w-3.5 text-gray-400 group-hover:text-gray-700 transition-colors" />
                     {src.label}
                   </span>
                   {isTraceHit ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-400">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      命中{hitCount > 0 ? ` ${hitCount}` : ''}
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--apple-green-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--apple-green)]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--apple-green)]" />
+                      查到{hitCount > 0 ? ` ${hitCount}` : ''}
                     </span>
                   ) : (
                     <span
@@ -199,13 +197,13 @@ export default function ContextFlowCanvas({
                 </div>
 
                 <div className="mt-2.5 flex items-baseline gap-1.5">
-                  <span className="text-[24px] font-semibold tracking-[-0.03em] text-gray-900 tabular-nums leading-none">
+                  <span className="text-[24px] font-semibold tracking-[-0.028em] text-gray-900 tabular-nums leading-none">
                     {src.count}
                   </span>
-                  <span className="text-[11px] text-gray-400">{src.unit}</span>
+                  <span className="text-[12px] text-gray-400">{src.unit}</span>
                 </div>
 
-                <div className="mt-1.5 text-[10.5px] text-gray-400 truncate">
+                <div className="mt-1.5 text-[11px] text-gray-400 truncate">
                   {src.sublabel}
                 </div>
 
@@ -315,7 +313,7 @@ export default function ContextFlowCanvas({
           </svg>
         </div>
 
-        {/* ==================== 第二层：中央 Context Lake 呼吸湖心 ==================== */}
+        {/* ==================== 第二层：中央本地 AI 连接核心 ==================== */}
         <div className="relative flex justify-center">
           <div
             onMouseEnter={() => setHoveredHub(true)}
@@ -356,10 +354,10 @@ export default function ContextFlowCanvas({
                   </span>
                   <div className="min-w-0">
                     <div className="text-[14.5px] font-semibold tracking-[-0.02em] text-gray-900">
-                      NewMind 本地记忆中心
+                      NewMind 本地 AI 连接
                     </div>
                     <div className="text-[11px] text-gray-400">
-                      本地资料安全汇集，随时供外部 AI 检索
+                      本地资料安全汇总，随时供外部 AI 查找
                     </div>
                   </div>
                 </div>
@@ -380,26 +378,21 @@ export default function ContextFlowCanvas({
                 </span>
               </div>
 
-              {/* 湖心三项核心数字 */}
-              <div className="mt-4 grid grid-cols-3 divide-x divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/80 py-3">
-                <div className="px-3 text-center">
+              {/* 湖心两项核心数字 */}
+              <div className="mt-4 grid grid-cols-2 divide-x divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/80">
+                <div className="px-4 py-3 text-center">
                   <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
                     {lake.totalIndexedItems}
                   </div>
                   <div className="mt-1.5 text-[10.5px] text-gray-400">
-                    可检索内容
+                    全部资料
                   </div>
-                </div>
-                <div className="px-3 text-center">
-                  <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
-                    {lake.projectsCount}
-                  </div>
-                  <div className="mt-1.5 text-[10.5px] text-gray-400">相关项目</div>
                 </div>
                 <button
                   type="button"
                   onClick={() => onOpenObserve?.()}
-                  className="px-3 text-center hover:opacity-80 transition-opacity cursor-pointer"
+                  title="点击查看访问记录"
+                  className="px-4 py-3 text-center hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
                 >
                   <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
                     {lake.todayMcpCalls}
@@ -543,7 +536,7 @@ export default function ContextFlowCanvas({
                   <ArrowUpRight className="h-3.5 w-3.5 text-gray-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
                 </div>
                 <div className="text-[11px] text-gray-400">
-                  接入后，常用 AI 助手会出现在这里并自动读取你的上下文
+                  接入后，常用 AI 工具会出现在这里并自动读取你的本地资料
                 </div>
               </div>
             </button>
@@ -634,7 +627,7 @@ export default function ContextFlowCanvas({
                       </span>
                       {ag.todayKnowledgeHits > 0 && (
                         <span className="text-[10.5px] text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
-                          命中 {ag.todayKnowledgeHits} 条
+                          查到 {ag.todayKnowledgeHits} 条
                         </span>
                       )}
                     </div>

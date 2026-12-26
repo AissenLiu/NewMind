@@ -7,7 +7,7 @@ import { useNow } from '@/hooks/useNow';
 import { useResizablePane } from '@/hooks/useResizablePane';
 import RightSidebarWidgets from '@/components/RightSidebarWidgets';
 
-const RIGHT_SIDEBAR_WIDTH_KEY = 'focusflow-right-sidebar-width';
+const RIGHT_SIDEBAR_WIDTH_KEY = 'newmind-right-sidebar-width';
 
 export default function RightSidebar({
   selectedDate,
@@ -25,8 +25,8 @@ export default function RightSidebar({
   const now = useNow();
   const { width, isResizing, handlePointerDown, resetWidth } = useResizablePane({
     storageKey: RIGHT_SIDEBAR_WIDTH_KEY,
-    defaultWidth: 280,
-    minWidth: 240,
+    defaultWidth: 288,
+    minWidth: 256,
     maxWidth: 440,
     direction: 'left',
   });
@@ -96,36 +96,36 @@ export default function RightSidebar({
       {/* 月历 Header */}
       <div className="flex items-center justify-between mb-3 px-0.5">
         <div>
-          <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-gray-900 tabular-nums">
+          <h2 className="text-[14px] font-semibold tracking-[-0.012em] text-gray-900 tabular-nums">
             {monthLabel}
           </h2>
           {modeLabel && (
-            <p className="text-[10.5px] text-emerald-600 mt-0.5">{modeLabel}</p>
+            <p className="text-[11px] text-[var(--apple-green)] mt-0.5">{modeLabel}</p>
           )}
         </div>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={prevMonth}
-            className="flex h-6.5 w-6.5 items-center justify-center text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] rounded-lg transition-colors"
+            className="flex h-7 w-7 items-center justify-center text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
             aria-label="上个月"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
+            <ChevronLeft className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => setManualCalendarDate(null)}
-            className="px-2 py-1 text-[11px] font-medium text-gray-500 hover:text-gray-900 hover:bg-[var(--surface-subtle)] rounded-lg transition-colors"
+            className="h-7 px-2 text-[12px] font-medium text-gray-500 hover:text-gray-900 hover:bg-[var(--surface-subtle)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
           >
             今天
           </button>
           <button
             type="button"
             onClick={nextMonth}
-            className="flex h-6.5 w-6.5 items-center justify-center text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] rounded-lg transition-colors"
+            className="flex h-7 w-7 items-center justify-center text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
             aria-label="下个月"
           >
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-4 h-4" />
           </button>
         </div>
       </div>
@@ -159,10 +159,10 @@ export default function RightSidebar({
 
           if (mainFestival) {
             lunarText = mainFestival.length > 3 ? mainFestival.substring(0, 3) : mainFestival;
-            lunarColor = isCurrentMonth ? 'text-blue-500' : 'text-blue-300/60';
+            lunarColor = isCurrentMonth ? 'text-[var(--apple-blue)]' : 'text-[var(--apple-blue)]/45';
           } else if (jieQi) {
             lunarText = jieQi;
-            lunarColor = isCurrentMonth ? 'text-emerald-600' : 'text-emerald-300/60';
+            lunarColor = isCurrentMonth ? 'text-[var(--apple-green)]' : 'text-[var(--apple-green)]/45';
           } else if (lunar.getDay() === 1) {
             lunarText = lunar.getMonthInChinese() + '月';
           }
@@ -180,18 +180,18 @@ export default function RightSidebar({
                   onSelectDate(isSelected ? null : cell.fullDate);
                 }
               }}
-              className={`flex flex-col items-center justify-start h-[44px] w-full relative pt-1 rounded-xl transition-all ${
+              className={`flex flex-col items-center justify-start h-12 w-full relative pt-1 rounded-[var(--radius-md)] transition-all ${
                 isCurrentMonth
                   ? 'cursor-pointer hover:bg-[var(--surface-elevated)]'
                   : 'cursor-default'
               } ${
                 isSelected
-                  ? 'bg-[var(--surface-elevated)] ring-1 ring-[var(--border-control)] shadow-[0_1px_3px_rgba(15,23,42,0.06)]'
+                  ? 'bg-[var(--surface-elevated)] ring-1 ring-[var(--border-control)] shadow-[var(--shadow-card)]'
                   : ''
               }`}
             >
               <span
-                className={`flex items-center justify-center w-[22px] h-[22px] rounded-full text-[12px] tabular-nums leading-none ${
+                className={`flex items-center justify-center w-6 h-6 rounded-full text-[12px] tabular-nums leading-none ${
                   isToday
                     ? 'bg-gray-900 text-white font-semibold'
                     : isSelected
@@ -204,14 +204,14 @@ export default function RightSidebar({
                 {cell.date}
               </span>
 
-              <span className={`text-[9.5px] mt-[2px] leading-none truncate max-w-full px-0.5 ${lunarColor}`}>
+              <span className={`text-[10.5px] mt-0.5 leading-none truncate max-w-full px-0.5 ${lunarColor}`}>
                 {lunarText}
               </span>
 
               {holiday && isCurrentMonth && (
                 <span
-                  className={`absolute top-0.5 right-0.5 text-[8.5px] font-semibold leading-none ${
-                    holiday.isWork() ? 'text-gray-400' : 'text-red-500'
+                  className={`absolute top-0.5 right-0.5 text-[10px] font-medium leading-none ${
+                    holiday.isWork() ? 'text-gray-400' : 'text-[var(--apple-red)]'
                   }`}
                 >
                   {holiday.isWork() ? '班' : '休'}
@@ -220,9 +220,9 @@ export default function RightSidebar({
 
               {hasTask && (
                 <span
-                  className={`absolute bottom-[2px] w-1 h-1 rounded-full ${
+                  className={`absolute bottom-[3px] w-1 h-1 rounded-full ${
                     modeLabel
-                      ? 'bg-emerald-500'
+                      ? 'bg-[var(--apple-green)]'
                       : isToday
                       ? 'bg-gray-900'
                       : 'bg-gray-400'

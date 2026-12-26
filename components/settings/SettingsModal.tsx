@@ -58,8 +58,8 @@ export default function SettingsModal() {
         onClick={(e) => e.stopPropagation()}
         className="apple-sheet animate-apple-sheet flex flex-col w-full max-w-4xl h-[min(84vh,680px)] overflow-hidden bg-[var(--surface-canvas)]"
       >
-        <header className="h-12 px-5 border-b border-[var(--border-hairline)] bg-[var(--surface-elevated)] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2 text-[14px] font-semibold tracking-[-0.015em] text-gray-900">
+        <header className="h-[52px] px-6 border-b border-[var(--border-hairline)] bg-[var(--surface-elevated)] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 text-[16px] font-semibold tracking-[-0.018em] text-gray-900">
             <Settings className="h-4 w-4 text-gray-500" />
             <span>设置</span>
           </div>
@@ -67,7 +67,7 @@ export default function SettingsModal() {
             type="button"
             onClick={close}
             aria-label="关闭设置"
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
+            className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>

@@ -129,14 +129,14 @@ export default function WidgetsWorkspace() {
     return (
       <div className="flex items-start justify-between gap-2 mb-4">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-subtle)]">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--surface-subtle)]">
             {icon}
           </div>
           <div className="min-w-0">
-            <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-gray-900 truncate">
+            <h2 className="text-[14px] font-semibold tracking-[-0.012em] text-gray-900 truncate">
               {WIDGET_META[id].title}
             </h2>
-            <p className="text-[11.5px] text-gray-400 truncate">
+            <p className="text-[12px] text-gray-400 truncate">
               {WIDGET_META[id].subtitle}
             </p>
           </div>
@@ -147,22 +147,22 @@ export default function WidgetsWorkspace() {
           <button
             type="button"
             onClick={() => togglePin(id)}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-all active:scale-[0.97] ${
+            className={`inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-2.5 py-1 text-[11px] font-medium transition-all active:scale-[0.97] cursor-pointer ${
               pinned
                 ? 'bg-gray-900 text-white'
                 : 'bg-[var(--surface-subtle)] text-gray-500 hover:text-gray-900'
             }`}
-            title={pinned ? '已钉选到首页右侧栏，点击取消' : '钉选到首页右侧栏'}
+            title={pinned ? '已固定到首页右侧栏，点击取消' : '固定到首页右侧栏'}
           >
             <Pin className="w-3 h-3" />
-            <span>{pinned ? '已钉选' : '钉选'}</span>
+            <span>{pinned ? '已固定' : '固定'}</span>
           </button>
           <button
             type="button"
             onClick={() => setEditingWidget(id)}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
-            title={`配置${WIDGET_META[id].title}`}
-            aria-label={`配置${WIDGET_META[id].title}`}
+            className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors cursor-pointer"
+            title={`设置${WIDGET_META[id].title}`}
+            aria-label={`设置${WIDGET_META[id].title}`}
           >
             <Settings2 className="w-3.5 h-3.5" />
           </button>
@@ -178,11 +178,11 @@ export default function WidgetsWorkspace() {
   return (
     <PageShell
       title="小组件"
-      description="苹果桌面质感效率小组件，支持一键钉选到首页右侧栏并自由调整顺序。"
+      description="管理常用小组件，可固定到首页右侧栏并调整显示顺序。"
       fill
       actions={
         <div className="flex items-center gap-2.5">
-          <Link href="/" className="apple-btn-secondary h-8 px-3 text-[12px]">
+          <Link href="/" className="apple-btn-secondary h-8 px-3 text-[13px]">
             <ArrowLeft className="h-3.5 w-3.5" />
             返回今日待办
           </Link>
@@ -190,18 +190,18 @@ export default function WidgetsWorkspace() {
             <button
               type="button"
               onClick={() => setActiveTab('gallery')}
-              className={`rounded-[8px] px-3 py-1 text-[12px] font-medium transition-all ${
+              className={`rounded-[var(--radius-sm)] px-3 py-1 text-[12px] font-medium transition-all cursor-pointer ${
                 activeTab === 'gallery'
                   ? 'apple-segment-active'
                   : 'text-gray-500 hover:text-gray-900'
               }`}
             >
-              小组件画廊
+              全部小组件
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('countdowns')}
-              className={`rounded-[8px] px-3 py-1 text-[12px] font-medium transition-all ${
+              className={`rounded-[var(--radius-sm)] px-3 py-1 text-[12px] font-medium transition-all cursor-pointer ${
                 activeTab === 'countdowns'
                   ? 'apple-segment-active'
                   : 'text-gray-500 hover:text-gray-900'
@@ -227,7 +227,7 @@ export default function WidgetsWorkspace() {
 
               {config.pinnedOrder.length === 0 ? (
                 <span className="text-[12px] text-gray-400">
-                  暂未钉选小组件，点击下方卡片右上角「钉选」即可在首页月历下方展示
+                  暂未固定小组件，点击下方卡片右上角「固定」即可在首页右侧栏显示
                 </span>
               ) : (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -265,8 +265,8 @@ export default function WidgetsWorkspace() {
                         type="button"
                         onClick={() => togglePin(id)}
                         className="p-0.5 rounded-md text-gray-400 hover:text-red-500 hover:bg-red-50"
-                        title="取消钉选"
-                        aria-label="取消钉选"
+                        title="取消固定"
+                        aria-label="取消固定"
                       >
                         <X className="w-3 h-3" />
                       </button>
@@ -290,8 +290,8 @@ export default function WidgetsWorkspace() {
                         void updateConfig({ salary: { masked: !config.salary.masked } })
                       }
                       className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
-                      title={config.salary.masked ? '显示金额' : '一键隐藏金额'}
-                      aria-label={config.salary.masked ? '显示金额' : '一键隐藏金额'}
+                      title={config.salary.masked ? '显示金额' : '隐藏金额'}
+                      aria-label={config.salary.masked ? '显示金额' : '隐藏金额'}
                     >
                       {config.salary.masked ? (
                         <EyeOff className="w-3.5 h-3.5" />
@@ -328,7 +328,7 @@ export default function WidgetsWorkspace() {
                           }
                           className="text-[11px] font-medium text-gray-500 hover:text-gray-900 underline-offset-2 hover:underline"
                         >
-                          {config.salary.previewWorkday ? '恢复休假态' : '按工作日预览'}
+                          {config.salary.previewWorkday ? '恢复休假显示' : '预览工作日效果'}
                         </button>
                       )}
                     </div>
@@ -377,7 +377,7 @@ export default function WidgetsWorkspace() {
 
                   {countdownPreview.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-[var(--border-control)] py-10 text-center text-[12.5px] text-gray-400">
-                      暂无启用中的倒计时，可前往一键添加下一个法定节假日
+                      暂无启用中的倒计时，可前往添加
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -412,10 +412,7 @@ export default function WidgetsWorkspace() {
                   )}
                 </div>
 
-                <div className="mt-4 flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[11.5px] text-gray-400">
-                    支持指定日期、每周/每月周期与法定节假日
-                  </span>
+                <div className="mt-4 flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() => setActiveTab('countdowns')}
@@ -525,7 +522,7 @@ export default function WidgetsWorkspace() {
                   <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-5 space-y-4">
                     {timeProgressItems.length === 0 ? (
                       <div className="py-6 text-center text-[12.5px] text-gray-400">
-                        请点击右上角配置图标，至少勾选一个时间维度
+                        请点击右上角设置图标，至少选择一个时间段
                       </div>
                     ) : (
                       timeProgressItems.map((item) => (
@@ -554,7 +551,7 @@ export default function WidgetsWorkspace() {
                 </div>
 
                 <div className="mt-4 text-[11.5px] text-gray-400 tabular-nums">
-                  当前本地时间：{now.toLocaleString('zh-CN', { hour12: false })}
+                  当前时间：{now.toLocaleString('zh-CN', { hour12: false })}
                 </div>
               </section>
             </div>

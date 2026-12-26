@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import ConfirmDialog from '@/components/ConfirmDialog';
+import { openSettingsModal } from '@/components/settings/SettingsModal';
 import DocumentBatchBar from '@/components/knowledge/DocumentBatchBar';
 import DocumentCardView from '@/components/knowledge/DocumentCardView';
 import DocumentListView, { formatDocBytes } from '@/components/knowledge/DocumentListView';
@@ -258,7 +259,6 @@ export default function KnowledgeWorkspace() {
   const [keywordOnly, setKeywordOnly] = useState(false);
   const [matchCount, setMatchCount] = useState(8);
   const [searching, setSearching] = useState(false);
-  const [searchDurationMs, setSearchDurationMs] = useState<number | null>(null);
   const [searchResults, setSearchResults] = useState<
     Array<WeKnoraSearchResult & { knowledge_base_name?: string }>
   >([]);
@@ -389,7 +389,7 @@ export default function KnowledgeWorkspace() {
           };
           setStartingEngine(false);
           if (!startRes.ok) {
-            throw new Error(startData.error || '知识库引擎启动失败');
+            throw new Error(startData.error || '知识库服务启动失败');
           }
           if (startData.status) setEngineStatus(startData.status);
         }
@@ -703,7 +703,7 @@ export default function KnowledgeWorkspace() {
 
     setUploading(false);
     if (okCount > 0) {
-      showToast(`已导入 ${okCount} 个文件，引擎正在后台解析与索引`);
+      showToast(`已导入 ${okCount} 个文件，正在后台解析处理`);
       setDocsPage(1);
       void loadDocumentsAndTags(activeKbId, { pageOverride: 1 });
       void loadBasesAndStatus(false, { silent: true });
@@ -743,7 +743,7 @@ export default function KnowledgeWorkspace() {
       setIntakeTagId('');
       setShowUrlModal(false);
       setShowTextModal(false);
-      showToast(mode === 'url' ? '网页已提交抓取与索引' : '文本已入库并开始索引');
+      showToast(mode === 'url' ? '网页链接已提交，正在后台解析' : '文本文档已添加，正在后台解析');
       setDocsPage(1);
       void loadDocumentsAndTags(activeKbId, { pageOverride: 1 });
       void loadBasesAndStatus(false, { silent: true });
@@ -824,7 +824,7 @@ export default function KnowledgeWorkspace() {
       setExpandedErrorDocId(null);
       showToast(
         data.triggered
-          ? `已重新提交 ${data.triggered} 篇失败文档进行解析与向量化`
+          ? `已重新提交 ${data.triggered} 篇失败文档进行解析`
           : '当前知识库没有需要重试的失败文档'
       );
       if (data.errors && data.errors.length > 0) {
@@ -910,7 +910,7 @@ export default function KnowledgeWorkspace() {
       showToast(
         data.completed
           ? `已移动${countText}到「${targetName}」`
-          : `已提交移动${countText}到「${targetName}」，后台正在迁移索引`
+          : `已提交移动${countText}到「${targetName}」，正在后台处理`
       );
       void loadDocumentsAndTags(activeKbId, { silent: true });
       void loadBasesAndStatus(false, { silent: true });
@@ -1208,11 +1208,11 @@ export default function KnowledgeWorkspace() {
         total?: number;
         error?: string;
       };
-      if (!res.ok) throw new Error(data.error || '读取分块失败');
+      if (!res.ok) throw new Error(data.error || '读取段落失败');
       setChunks(data.data || []);
       setChunksTotal(data.total ?? 0);
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '读取分块失败');
+      setBannerError(err instanceof Error ? err.message : '读取段落失败');
     } finally {
       setLoadingChunks(false);
     }
@@ -1227,14 +1227,14 @@ export default function KnowledgeWorkspace() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chunkId, content: editingChunkContent }),
       });
-      if (!res.ok) throw new Error('保存分块失败');
+      if (!res.ok) throw new Error('保存段落失败');
       setChunks((prev) =>
         prev.map((c) => (c.id === chunkId ? { ...c, content: editingChunkContent } : c))
       );
       setEditingChunkId(null);
-      showToast('分块内容已更新并重建索引');
+      showToast('段落内容已更新');
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '保存分块失败');
+      setBannerError(err instanceof Error ? err.message : '保存段落失败');
     } finally {
       setSavingChunk(false);
     }
@@ -1261,14 +1261,12 @@ export default function KnowledgeWorkspace() {
       });
       const data = (await res.json()) as {
         results?: Array<WeKnoraSearchResult & { knowledge_base_name?: string }>;
-        durationMs?: number;
         error?: string;
       };
-      if (!res.ok) throw new Error(data.error || '检索失败');
+      if (!res.ok) throw new Error(data.error || '搜索失败');
       setSearchResults(data.results || []);
-      setSearchDurationMs(data.durationMs ?? null);
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '检索失败');
+      setBannerError(err instanceof Error ? err.message : '搜索失败');
     } finally {
       setSearching(false);
     }
@@ -1479,7 +1477,7 @@ export default function KnowledgeWorkspace() {
         </div>
       )}
 
-      {/* 引擎未就绪引导 */}
+      {/* 知识库服务未就绪引导 */}
       {!loadingBases && !engineStatus?.healthy ? (
         <div className="flex flex-1 items-center justify-center p-6">
           <div className="apple-card max-w-lg space-y-4 p-7 text-center">
@@ -1490,15 +1488,15 @@ export default function KnowledgeWorkspace() {
               {engineStatus?.mode === 'external'
                 ? '尚未连接到外部知识库服务'
                 : engineStatus?.binaryFound
-                ? '本地知识库引擎处于休眠状态'
-                : '尚未构建内置知识库引擎'}
+                ? '本地知识库服务未启动'
+                : '知识库服务暂不可用'}
             </h2>
             <p className="text-[12.5px] leading-6 text-gray-500">
               {engineStatus?.mode === 'external'
-                ? '请前往「设置 → 知识库引擎」确认外部服务地址与 API Key，或切回内置本地引擎模式。'
+                ? '请前往「设置 → AI 模型」检查外部知识库服务地址与密钥，或切回本地服务模式。'
                 : engineStatus?.binaryFound
-                ? '点击下方按钮启动本地知识库引擎。'
-                : '开发模式下请在项目根目录运行 npm run kb:build-engine 构建本地引擎，或在设置页连接外部服务。'}
+                ? '点击下方按钮即可启动本地知识库服务。'
+                : '当前未检测到内置知识库组件，请重新安装应用，或前往「设置 → AI 模型」连接外部知识库服务。'}
             </p>
             <div className="flex items-center justify-center gap-2.5 pt-1">
               {engineStatus?.binaryFound && (
@@ -1513,16 +1511,17 @@ export default function KnowledgeWorkspace() {
                   ) : (
                     <Play className="h-3.5 w-3.5" />
                   )}
-                  启动本地引擎
+                  启动知识库服务
                 </button>
               )}
-              <Link
-                href="/settings#kb-settings"
-                className="apple-btn-secondary px-4 py-2 text-[12.5px]"
+              <button
+                type="button"
+                onClick={() => openSettingsModal('models')}
+                className="apple-btn-secondary px-4 py-2 text-[12.5px] cursor-pointer"
               >
                 <Settings className="h-3.5 w-3.5" />
-                前往引擎与模型设置
-              </Link>
+                前往 AI 模型设置
+              </button>
             </div>
           </div>
         </div>
@@ -1763,8 +1762,7 @@ export default function KnowledgeWorkspace() {
 
               <div className="space-y-2.5">
                 <div className="text-[12px] text-gray-500">
-                  匹配到的资料片段（共 {searchResults.length} 条
-                  {searchDurationMs !== null ? ` · 耗时 ${searchDurationMs}ms` : ''}）
+                  匹配到的资料段落（共 {searchResults.length} 条）
                 </div>
 
                 {searchResults.length === 0 ? (
@@ -1851,14 +1849,15 @@ export default function KnowledgeWorkspace() {
             <div className="mx-7 mb-2 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-amber-200/80 bg-amber-50 px-3.5 py-2 text-[12px] text-amber-800">
               <div className="flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>尚未配置向量模型（Embedding），文档入库后将无法完成语义索引。</span>
+                <span>尚未配置语义搜索模型，导入文档后暂无法使用语义搜索。</span>
               </div>
-              <Link
-                href="/settings#kb-settings"
-                className="shrink-0 font-semibold underline hover:text-amber-950"
+              <button
+                type="button"
+                onClick={() => openSettingsModal('models')}
+                className="shrink-0 font-semibold underline hover:text-amber-950 cursor-pointer"
               >
                 去配置 →
-              </Link>
+              </button>
             </div>
           )}
 
@@ -1999,7 +1998,7 @@ export default function KnowledgeWorkspace() {
                             )}
                           </div>
                           <div className="text-[14.5px] font-semibold text-gray-900">
-                            {uploading ? '正在上传并提交引擎解析...' : '拖拽文件到此处，或点击上传文档'}
+                            {uploading ? '正在上传并解析文档...' : '拖拽文件到此处，或点击上传文档'}
                           </div>
                           <p className="mt-1 text-[12px] text-gray-500">
                             支持 PDF、Word、Excel、PPT、Markdown、TXT、HTML、CSV、JSON
@@ -2028,7 +2027,7 @@ export default function KnowledgeWorkspace() {
                               className="apple-btn-secondary h-8.5 px-3 text-[12px]"
                             >
                               <Globe className="h-3.5 w-3.5" />
-                              导入网页 URL
+                              导入网页链接
                             </button>
                             <button
                               type="button"
@@ -2041,7 +2040,7 @@ export default function KnowledgeWorkspace() {
                               className="apple-btn-secondary h-8.5 px-3 text-[12px]"
                             >
                               <PenLine className="h-3.5 w-3.5" />
-                              在线录入文本
+                              新建文本文档
                             </button>
                           </div>
                         </div>
@@ -2152,7 +2151,7 @@ export default function KnowledgeWorkspace() {
                   <div
                     onPointerDown={chunkDrawerPane.handlePointerDown}
                     onDoubleClick={chunkDrawerPane.resetWidth}
-                    title="拖拽调整分块栏宽度，双击恢复默认"
+                    title="拖拽调整侧栏宽度，双击恢复默认"
                     className="absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize transition-colors hover:bg-indigo-500/20"
                   />
                   <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
@@ -2161,7 +2160,7 @@ export default function KnowledgeWorkspace() {
                         {chunkDoc.title || chunkDoc.file_name}
                       </div>
                       <div className="text-[11px] text-gray-400">
-                        共 {chunksTotal} 个文本分块（支持直接编辑微调）
+                        共 {chunksTotal} 个提取段落（支持直接编辑）
                       </div>
                     </div>
                     <button
@@ -2177,11 +2176,11 @@ export default function KnowledgeWorkspace() {
                     {loadingChunks ? (
                       <div className="flex items-center justify-center gap-2 py-12 text-[12px] text-gray-400">
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        加载分块...
+                        加载段落...
                       </div>
                     ) : chunks.length === 0 ? (
                       <div className="py-10 text-center text-[12px] text-gray-400">
-                        暂无分块（文档可能仍在解析中或解析失败）
+                        暂无提取段落（文档可能仍在解析中或解析失败）
                       </div>
                     ) : (
                       chunks.map((c) => {
@@ -2193,7 +2192,7 @@ export default function KnowledgeWorkspace() {
                           >
                             <div className="flex items-center justify-between text-[11px] text-gray-400">
                               <span className="font-mono font-semibold text-gray-600">
-                                #{c.chunk_index}
+                                第 {c.chunk_index + 1} 段
                               </span>
                               {!isEditing && (
                                 <button
@@ -2306,7 +2305,7 @@ export default function KnowledgeWorkspace() {
             className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold text-gray-900">导入网页 URL</h3>
+              <h3 className="text-[15px] font-semibold text-gray-900">导入网页链接</h3>
               <button
                 type="button"
                 disabled={uploading}
@@ -2380,7 +2379,7 @@ export default function KnowledgeWorkspace() {
                   className="apple-btn-primary h-9 px-4 text-[12.5px]"
                 >
                   {uploading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  抓取并入库
+                  导入网页
                 </button>
               </div>
             </form>
@@ -2399,7 +2398,7 @@ export default function KnowledgeWorkspace() {
             className="apple-sheet animate-apple-sheet w-full max-w-xl space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold text-gray-900">在线录入文本 / Markdown</h3>
+              <h3 className="text-[15px] font-semibold text-gray-900">新建文本文档</h3>
               <button
                 type="button"
                 disabled={uploading}
@@ -2435,7 +2434,7 @@ export default function KnowledgeWorkspace() {
                   required
                   value={intakeText}
                   onChange={(e) => setIntakeText(e.target.value)}
-                  placeholder="粘贴或编写 Markdown、会议纪要、接口规范、调研结论..."
+                  placeholder="粘贴或编写会议纪要、读书笔记、行业报告、项目方案..."
                   className="apple-input py-2 text-[12.5px] leading-relaxed"
                 />
               </div>
@@ -2473,7 +2472,7 @@ export default function KnowledgeWorkspace() {
                   className="apple-btn-primary h-9 px-4 text-[12.5px]"
                 >
                   {uploading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  立即入库
+                  添加文档
                 </button>
               </div>
             </form>
@@ -2512,7 +2511,7 @@ export default function KnowledgeWorkspace() {
                   autoFocus
                   value={newKbName}
                   onChange={(e) => setNewKbName(e.target.value)}
-                  placeholder="例如：产品架构文档、技术资料、项目复盘"
+                  placeholder="例如：项目资料、读书笔记、行业报告"
                   className="apple-input h-9 text-[13px]"
                 />
               </div>
@@ -2522,7 +2521,7 @@ export default function KnowledgeWorkspace() {
                   rows={2}
                   value={newKbDesc}
                   onChange={(e) => setNewKbDesc(e.target.value)}
-                  placeholder="例如：存放 API 接口规范、设计方案与线上排查记录"
+                  placeholder="例如：存放项目方案、会议纪要与复盘总结"
                   className="apple-input py-2 text-[12.5px]"
                 />
               </div>
@@ -2643,7 +2642,7 @@ export default function KnowledgeWorkspace() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-gray-600">
-                    分块大小（字符）
+                    单段字数
                   </label>
                   <input
                     type="number"
@@ -2656,7 +2655,7 @@ export default function KnowledgeWorkspace() {
                 </div>
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-gray-600">
-                    分块重叠（字符）
+                    段间衔接
                   </label>
                   <input
                     type="number"
@@ -2669,7 +2668,7 @@ export default function KnowledgeWorkspace() {
                 </div>
               </div>
               <p className="text-[11px] text-gray-400">
-                调整分块参数将作用于新上传或重新解析的文档。
+                修改后对新上传或重新解析的文档生效。
               </p>
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -2842,7 +2841,7 @@ export default function KnowledgeWorkspace() {
                       }}
                       className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
                     >
-                      查看分块
+                      查看提取段落
                     </button>
                     <button
                       type="button"
@@ -2896,7 +2895,7 @@ export default function KnowledgeWorkspace() {
                           {previewDoc.file_name || previewDoc.title}
                         </div>
                         <p className="text-[12px] leading-relaxed text-gray-500">
-                          该格式（{(previewDoc.file_type || 'Office').toUpperCase()}）暂不支持在窗口内直接渲染，可直接用系统默认软件打开本地原文件，或查看已提取的文本段落。
+                          暂不支持在应用内直接预览该格式，可用本机应用打开原文件，或查看提取段落。
                         </p>
                       </div>
                       <div className="flex items-center gap-2.5 pt-1">
@@ -2922,7 +2921,7 @@ export default function KnowledgeWorkspace() {
                           }}
                           className="apple-btn-secondary h-9 px-4 text-[12.5px]"
                         >
-                          查看解析段落
+                          查看提取段落
                         </button>
                       </div>
                     </div>
@@ -3065,7 +3064,7 @@ export default function KnowledgeWorkspace() {
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-gray-900"
                 />
                 <span>
-                  按目标知识库设置重新解析切分（默认直接复用已有向量，不消耗额外模型额度）
+                  按目标知识库设置重新解析（默认直接迁移，不消耗额外模型额度）
                 </span>
               </label>
 
@@ -3099,8 +3098,8 @@ export default function KnowledgeWorkspace() {
       {/* 批量删除文档确认框 */}
       <ConfirmDialog
         open={confirmBatchDelete}
-        title={`确认批量删除 ${selectedDocIds.length} 篇文档`}
-        description={`将永久删除已选中的 ${selectedDocIds.length} 篇文档及其索引段落，此操作不可撤销。`}
+        title={`确认删除 ${selectedDocIds.length} 篇文档`}
+        description={`将永久删除已选中的 ${selectedDocIds.length} 篇文档，此操作不可撤销。`}
         confirmLabel="确认删除"
         destructive
         onConfirm={() => void handleConfirmBatchDelete()}
@@ -3111,7 +3110,7 @@ export default function KnowledgeWorkspace() {
       <ConfirmDialog
         open={Boolean(deleteKbTarget)}
         title="确认删除知识库"
-        description={`将永久删除知识库「${deleteKbTarget?.name || ''}」及其全部文档和向量索引，此操作不可撤销。`}
+        description={`将永久删除知识库「${deleteKbTarget?.name || ''}」及其全部文档，此操作不可撤销。`}
         confirmLabel="确认删除"
         destructive
         onConfirm={() => void handleDeleteKb()}
@@ -3124,7 +3123,7 @@ export default function KnowledgeWorkspace() {
         title="确认删除文档"
         description={`将永久删除文档「${
           deleteDocTarget?.title || deleteDocTarget?.file_name || ''
-        }」及其检索分块，此操作不可撤销。`}
+        }」，此操作不可撤销。`}
         confirmLabel="确认删除"
         destructive
         onConfirm={() => void handleDeleteDoc()}

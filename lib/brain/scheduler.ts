@@ -12,11 +12,7 @@ import {
   scanLocalAgentSessions,
 } from '@/lib/brain/sessions/scanner';
 
-export type DaemonJobKey =
-  | 'sync_worker'
-  | 'local_session_scan'
-  | 'four_source_ingest'
-  | 'dream_and_wiki';
+export type DaemonJobKey = 'sync_worker' | 'local_session_scan';
 
 export interface SchedulerJobState {
   job_key: DaemonJobKey;
@@ -120,17 +116,17 @@ export async function runDaemonJob(
 ): Promise<{ ok: boolean; summary: string }> {
   const state = getDaemonState();
   if (state.runningJobs.has(jobKey)) {
-    return { ok: true, summary: '任务正在执行中，已跳过重复调度' };
+    return { ok: true, summary: '任务正在执行中，请稍后再试' };
   }
 
   const authorized = await isDaemonAuthorized();
   if (!authorized) {
     await updateJobState(jobKey, {
       status: 'skipped',
-      summary: '未激活 Pro 或试用已到期，后台调度已休眠',
+      summary: '未激活 NewMind Pro，后台同步已暂停',
       error: null,
     });
-    return { ok: false, summary: '未激活 Pro 或试用已到期' };
+    return { ok: false, summary: '未激活 NewMind Pro' };
   }
 
   state.runningJobs.add(jobKey);
@@ -151,9 +147,13 @@ export async function runDaemonJob(
         gcCount = await gcSoftDeletedBindings(20).catch(() => 0);
       }
 
-      const summary = res.pausedReason
-        ? `暂停：${res.pausedReason}`
-        : `同步 ${res.processed} 条，缓存跳过 ${res.skipped} 条${res.failed > 0 ? `，失败 ${res.failed}` : ''}${gcCount > 0 ? `，GC ${gcCount}` : ''}`;
+      const pausedText =
+        res.pausedReason === 'waiting_for_batch_window'
+          ? '等待凑齐一批后自动同步'
+          : res.pausedReason;
+      const summary = pausedText
+        ? `暂停：${pausedText}`
+        : `已同步 ${res.processed} 条，跳过 ${res.skipped} 条${res.failed > 0 ? `，失败 ${res.failed} 条` : ''}${gcCount > 0 ? `，已清理 ${gcCount} 条过期记录` : ''}`;
 
       await updateJobState(jobKey, {
         status: res.failed > 0 ? 'error' : 'ok',
@@ -164,7 +164,7 @@ export async function runDaemonJob(
       return { ok: res.failed === 0, summary };
     }
 
-    if (jobKey === 'local_session_scan' || jobKey === 'four_source_ingest') {
+    if (jobKey === 'local_session_scan') {
       const settings = await getBrainSettings();
       const backfilled = await ensureSessionsFullTextIndexed().catch(() => 0);
       const scanRes = await scanLocalAgentSessions({
@@ -173,11 +173,11 @@ export async function runDaemonJob(
       });
       const queued = await enqueueMissingLakeSyncs(40).catch(() => 0);
       const parts = [
-        `扫描 ${scanRes.discovered} 段本地会话`,
+        `扫描 ${scanRes.discovered} 段本地对话`,
         scanRes.created > 0 ? `新增 ${scanRes.created}` : '',
         scanRes.updated > 0 ? `更新 ${scanRes.updated}` : '',
-        backfilled > 0 ? `全文回填 ${backfilled}` : '',
-        queued > 0 ? `补录索引 ${queued}` : '',
+        backfilled > 0 ? `补充索引 ${backfilled}` : '',
+        queued > 0 ? `待同步 ${queued}` : '',
       ].filter(Boolean);
       const summary = parts.join('，');
       const nextMs = Date.now() + 5 * 60 * 1000;
@@ -191,17 +191,7 @@ export async function runDaemonJob(
       return { ok: true, summary };
     }
 
-    if (jobKey === 'dream_and_wiki') {
-      const summary = '当前采用纯 SQLite+FTS5 直连检索模式，无需 LLM 后台整理';
-      await updateJobState(jobKey, {
-        status: 'skipped',
-        summary,
-        error: null,
-      });
-      return { ok: true, summary };
-    }
-
-    return { ok: false, summary: '未知调度任务' };
+    return { ok: false, summary: '未知的后台任务' };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '执行失败';
     await updateJobState(jobKey, {
@@ -228,7 +218,7 @@ async function runSlowSchedulerTick(): Promise<void> {
 
 /**
  * 在 Node.js 服务端拉起常驻单实例 BrainDaemon（由 instrumentation.ts 调用）。
- * 即使桌面端主窗口隐藏到托盘，仍可稳定完成 Outbox 同步、增量入库与夜间整理。
+ * 即使桌面端主窗口隐藏到托盘，仍可稳定完成本地对话扫描与索引同步。
  */
 export function startBrainDaemon(): void {
   const state = getDaemonState();
@@ -242,7 +232,7 @@ export function startBrainDaemon(): void {
   if (typeof syncTimer.unref === 'function') syncTimer.unref();
   state.syncTimer = syncTimer;
 
-  // 2. 低频任务巡检（每 5 分钟检查是否到达四源入库 / 夜间整理时间窗口）
+  // 2. 低频任务巡检（每 5 分钟扫描本机 AI 对话并刷新 FTS5 索引）
   const slowTimer = setInterval(() => {
     void runSlowSchedulerTick();
   }, 5 * 60 * 1000);

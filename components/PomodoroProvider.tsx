@@ -138,7 +138,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         }
       } catch (e) {
         console.error(e);
-        if (active) setError('加载专注计时数据失败，请稍后重试。');
+        if (active) setError('专注数据加载失败，请稍后重试');
       } finally {
         if (active) setIsLoading(false);
       }
@@ -229,8 +229,8 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     const taskSuffix = focusedTaskRef.current ? ` · 「${focusedTaskRef.current.text}」` : '';
     const message =
       type === 'work'
-        ? `专注时段已完成${taskSuffix}，休息一下吧`
-        : `${getSessionLabel(type)}已结束，准备开始下一轮专注`;
+        ? `专注完成${taskSuffix}，休息一下吧`
+        : `${getSessionLabel(type)}结束，准备开始下一轮专注`;
 
     playChime('pomodoro');
     setCompletionBanner(message);
@@ -401,7 +401,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       return true;
     } catch (e) {
       console.error(e);
-      setError('保存设置失败，请稍后重试。');
+      setError('保存设置失败，请稍后重试');
       return false;
     } finally {
       setIsSavingSettings(false);

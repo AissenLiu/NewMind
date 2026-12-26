@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import {
   AlertCircle,
   Bot,
@@ -21,6 +20,7 @@ import {
 } from 'lucide-react';
 import DocumentFileIcon from '@/components/knowledge/DocumentFileIcon';
 import DocumentTagPopover from '@/components/knowledge/DocumentTagPopover';
+import { openSettingsModal } from '@/components/settings/SettingsModal';
 import type { EnrichedKnowledge, WeKnoraTag } from '@/lib/weknora/types';
 
 export type DocStatusPresentation = {
@@ -84,6 +84,47 @@ export function getDocSourceMeta(doc: EnrichedKnowledge): {
   if (doc.type === 'url') return { label: '网页导入', kind: 'url' };
   if (doc.type === 'manual') return { label: '在线录入', kind: 'manual' };
   return { label: '本地上传', kind: 'upload' };
+}
+
+export function formatFriendlyDocError(msg?: string): string {
+  if (!msg || !msg.trim()) return '解析失败，请稍后重试';
+  const trimmed = msg.trim();
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('unauthorized') ||
+    lower.includes('api key') ||
+    lower.includes('invalid token')
+  ) {
+    return '语义搜索模型密钥无效或无权限，请检查 AI 模型配置';
+  }
+  if (lower.includes('404') || lower.includes('not found')) {
+    return '语义搜索模型名称或接口地址有误，请检查 AI 模型配置';
+  }
+  if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota')) {
+    return '模型请求过于频繁或额度不足，请稍后重试';
+  }
+  if (lower.includes('ssrf')) {
+    return '模型接口地址访问受限，请检查模型配置或重启应用';
+  }
+  if (lower.includes('embedding')) {
+    return '语义搜索模型处理失败，请检查模型配置后重试';
+  }
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('deadline')) {
+    return '文档处理超时，请稍后重试';
+  }
+  if (lower.includes('econnrefused') || lower.includes('connection refused') || lower.includes('network')) {
+    return '无法连接模型服务，请检查网络或服务状态';
+  }
+  if (lower.includes('unsupported') || lower.includes('corrupt')) {
+    return '暂不支持该文件格式或文件已损坏';
+  }
+  const hasChinese = /[\u4e00-\u9fa5]/.test(trimmed);
+  if (hasChinese && trimmed.length <= 80) {
+    return trimmed;
+  }
+  return '文档解析失败，请点击重试或检查文件格式与模型配置';
 }
 
 function isModelConfigError(msg?: string): boolean {
@@ -283,7 +324,7 @@ export default function DocumentListView({
                             }}
                             className="truncate text-left text-red-500 hover:text-red-700 hover:underline"
                           >
-                            {isErrorExpanded ? '收起错误' : doc.error_message}
+                            {isErrorExpanded ? '收起详情' : formatFriendlyDocError(doc.error_message)}
                           </button>
                         </>
                       )}
@@ -323,7 +364,7 @@ export default function DocumentListView({
                         }
                       }}
                       className="inline-flex items-center gap-1 text-[12px] font-medium text-red-600 hover:underline"
-                      title={doc.error_message || '解析失败'}
+                      title={formatFriendlyDocError(doc.error_message)}
                     >
                       <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                       {status.label}
@@ -391,7 +432,7 @@ export default function DocumentListView({
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
                       >
                         <Layers className="h-3.5 w-3.5 text-gray-400" />
-                        查看分块段落
+                        查看提取段落
                       </button>
                       {doc.type === 'file' && (
                         <>
@@ -454,7 +495,7 @@ export default function DocumentListView({
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
                       >
                         <RefreshCw className="h-3.5 w-3.5 text-gray-400" />
-                        重新解析与索引
+                        重新解析
                       </button>
                       <div className="my-1 border-t border-[var(--border-hairline)]" />
                       <button
@@ -473,20 +514,20 @@ export default function DocumentListView({
                 </div>
               </div>
 
-              {/* 可展开的完整解析报错与排障引导 */}
+              {/* 可展开的解析失败说明与排障引导 */}
               {isErrorExpanded && doc.error_message && (
                 <div className="mx-10 mb-2 mt-0.5 space-y-2 rounded-xl border border-red-200/80 bg-red-50/80 p-3 text-[11.5px] text-red-700">
-                  <div className="whitespace-pre-wrap break-all font-mono leading-relaxed">
-                    {doc.error_message}
+                  <div className="leading-relaxed">
+                    {formatFriendlyDocError(doc.error_message)}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <button
                       type="button"
-                      onClick={() => onCopyText(doc.error_message || '', '已复制完整错误信息')}
+                      onClick={() => onCopyText(doc.error_message || '', '已复制错误详情')}
                       className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-white"
                     >
                       <Copy className="h-3 w-3" />
-                      复制错误
+                      复制详情
                     </button>
                     <button
                       type="button"
@@ -497,13 +538,14 @@ export default function DocumentListView({
                       重新解析
                     </button>
                     {isModelConfigError(doc.error_message) && (
-                      <Link
-                        href="/settings#kb-settings"
-                        className="inline-flex items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-800"
+                      <button
+                        type="button"
+                        onClick={() => openSettingsModal('models')}
+                        className="inline-flex items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-800 cursor-pointer"
                       >
                         <Settings className="h-3 w-3" />
-                        去检查向量模型配置
-                      </Link>
+                        去检查语义搜索模型配置
+                      </button>
                     )}
                   </div>
                 </div>

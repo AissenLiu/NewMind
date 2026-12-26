@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 import {
-  CalendarDays,
   CheckCircle2,
   Clock,
   Download,
@@ -12,7 +11,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
-  Network,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import type { LicenseStatus } from '@/lib/license';
@@ -20,28 +19,23 @@ import type { LicenseStatus } from '@/lib/license';
 const PRO_HIGHLIGHTS = [
   {
     icon: FolderTree,
-    title: '沉浸式白纸笔记',
-    desc: '多级目录树、Notion 风格所见即所得块编辑、打字渐隐顶栏与悬浮大纲，专注写作零干扰',
+    title: '专注写作笔记',
+    desc: '多级文件夹整理、所见即所得排版与悬浮大纲，安静记下每个想法',
   },
   {
     icon: Sparkles,
-    title: '本地知识库与智能问答',
-    desc: '支持 PDF / Office / Markdown / 网页离线解析、资料搜索与带引用问答，并支持自动 Wiki 与图谱',
-  },
-  {
-    icon: Network,
-    title: 'AI 连接 · 统一本地记忆',
-    desc: '把待办、笔记、知识库与本机历史 AI 对话安全汇聚，随时供你常用的外部 AI 检索参考',
+    title: '本地知识库与问答',
+    desc: '导入 PDF、Office 文档与网页，快速搜索资料并基于原文回答问题',
   },
   {
     icon: Link2,
-    title: '一句话接入外部 AI',
-    desc: '复制一段话即可连接 Claude Code、Cursor、Antigravity、Codex 等 AI 助手，无需手改配置',
+    title: '连接常用 AI 助手',
+    desc: '汇总待办、笔记与知识库，一键接入 Claude Code、Cursor、Codex 等工具',
   },
   {
-    icon: CalendarDays,
-    title: '100% 本地优先与隐私保护',
-    desc: '一键暂停连接、按内容开关权限、密钥永久拦截与隐私标签屏蔽，数据始终留在你的电脑里',
+    icon: ShieldCheck,
+    title: '数据留在本地',
+    desc: '内容始终保存在你的电脑里，支持按内容控制权限、随时暂停连接与完整导出',
   },
 ];
 
@@ -61,8 +55,8 @@ type ProLicenseGateProps = {
 
 export default function ProLicenseGate({
   existingNoteCount = 0,
-  title = '开启 NewMind Pro 一体化第二大脑',
-  description = '一次买断、离线签名验证，无需账号与云端订阅。支持先免费体验 14 天全功能，到期数据永久可读可导出，绝不绑架你的知识。',
+  title = '开启 NewMind Pro',
+  description = '一次买断，无需注册和订阅。可先免费试用 14 天，到期后你的数据依然完整可读、随时导出。',
   highlights = PRO_HIGHLIGHTS,
   onActivated,
 }: ProLicenseGateProps) {
@@ -104,7 +98,7 @@ export default function ProLicenseGate({
     e.preventDefault();
     const cleaned = licenseKey.trim();
     if (!cleaned) {
-      setError('请先粘贴您的 NewMind Pro 激活码');
+      setError('请先粘贴你的 NewMind Pro 激活码');
       return;
     }
     try {
@@ -137,19 +131,19 @@ export default function ProLicenseGate({
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] font-semibold text-gray-700">
               <Sparkles className="h-3 w-3" />
-              NewMind v3.0 Pro
+              NewMind Pro
             </span>
             <h1 className="mt-2.5 text-[22px] font-bold tracking-[-0.02em] text-gray-900">
-              {isExpired ? '14 天全功能试用已结束' : title}
+              {isExpired ? '14 天免费试用已结束' : title}
             </h1>
             <p className="mt-1.5 max-w-xl text-[13px] leading-6 text-gray-500">
               {isExpired
-                ? '后台自动入湖与跨层 MCP 召回已安全暂停。你的全部笔记、记忆与资料仍完整保存在本机，可随时一键导出整库快照备份；输入 NMPRO- 离线激活码即刻原地无损恢复。'
+                ? '你的笔记、待办和知识库内容仍完整保存在本地，可随时导出全部数据备份。输入激活码即可继续使用全部 Pro 功能。'
                 : description}
             </p>
           </div>
           <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-4 py-2.5 text-right">
-            <div className="text-[11px] text-gray-400">v3.0 早鸟买断价</div>
+            <div className="text-[11px] text-gray-400">早鸟买断价</div>
             <div className="mt-0.5 flex items-baseline justify-end gap-1.5">
               <span className="text-[22px] font-bold tabular-nums text-gray-900">¥99</span>
               <span className="text-[12px] text-gray-400 line-through">¥199</span>
@@ -157,16 +151,16 @@ export default function ProLicenseGate({
           </div>
         </div>
 
-        {/* 主动触发式 14 天全功能试用横幅（未开启时高亮呈现） */}
+        {/* 主动触发式 14 天免费试用横幅（未开启时高亮呈现） */}
         {canStartTrial && (
           <div className="mt-5 rounded-xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-inspector)] p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0">
               <div className="flex items-center gap-1.5 text-[13px] font-semibold text-gray-900">
                 <Clock className="h-3.5 w-3.5 text-gray-500" />
-                先深度自用 14 天，顺手再决定买断
+                先免费试用 14 天
               </div>
               <p className="text-[11.5px] text-gray-500">
-                无需注册、无需绑卡，仅在你点击右侧按钮后开始计时；到期绝不锁死数据，支持完整导出。
+                无需绑卡，点击开启后开始计时，完整体验全部 Pro 功能。
               </p>
             </div>
             <button
@@ -180,7 +174,7 @@ export default function ProLicenseGate({
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              免费开启 14 天全功能试用
+              开始 14 天免费试用
             </button>
           </div>
         )}
@@ -207,7 +201,7 @@ export default function ProLicenseGate({
 
         <form onSubmit={handleActivate} className="mt-6 space-y-3">
           <label className="block text-[12px] font-medium text-gray-700">
-            已有激活码？输入 <code className="rounded bg-[var(--surface-subtle)] px-1 font-mono">NMPRO-</code> 离线激活码永久解锁
+            已有激活码？输入后永久解锁
           </label>
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
@@ -232,7 +226,7 @@ export default function ProLicenseGate({
               ) : (
                 <CheckCircle2 className="h-4 w-4" />
               )}
-              立即离线激活
+              立即激活
             </button>
           </div>
 
@@ -250,7 +244,7 @@ export default function ProLicenseGate({
             rel="noreferrer"
             className="inline-flex items-center gap-1 font-medium text-gray-800 hover:underline"
           >
-            前往获取永久买断激活码（自动秒发）
+            获取永久激活码
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
 
@@ -261,9 +255,9 @@ export default function ProLicenseGate({
               className="apple-btn-secondary h-8 px-3 text-[11.5px]"
             >
               <HardDriveDownload className="h-3.5 w-3.5" />
-              导出整库快照 (.zip)
+              导出全部数据备份
             </a>
-            {existingNoteCount > 0 && (
+            {!canStartTrial && existingNoteCount > 0 && (
               <a
                 href="/api/notes/export"
                 download

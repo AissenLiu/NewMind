@@ -104,7 +104,7 @@ export default function TaskAccordionDetail({
 
   return (
     <div
-      className="border-t border-[var(--border-hairline)] px-3.5 pt-2.5 pb-3.5 pl-[42px] space-y-2.5 animate-apple-expand"
+      className="border-t border-[var(--border-hairline)] px-4 pt-3 pb-4 pl-[46px] space-y-2.5 animate-apple-expand"
       onClick={(e) => e.stopPropagation()}
       onDragOver={(e) => {
         if (draggingSubId) {
@@ -122,7 +122,7 @@ export default function TaskAccordionDetail({
       }}
     >
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-gray-400">
+        <div className="flex items-center gap-1.5 text-[12px] font-medium text-gray-400">
           <ListChecks className="w-3.5 h-3.5" />
           <span>子任务</span>
           {subtasks.length > 0 && (
@@ -132,7 +132,7 @@ export default function TaskAccordionDetail({
           )}
         </div>
         {subtasks.length > 1 && (
-          <span className="text-[10.5px] text-gray-400">拖拽或箭头排序</span>
+          <span className="text-[11px] text-gray-400">可拖拽排序</span>
         )}
       </div>
 
@@ -149,7 +149,7 @@ export default function TaskAccordionDetail({
                 onDragOver={(e) => handleSubDragOver(e, sub.id)}
                 onDrop={(e) => handleSubDrop(e, sub.id)}
                 onDragEnd={handleSubDragEnd}
-                className={`group/sub flex items-center gap-2 rounded-lg px-1.5 py-1 transition-all ${
+                className={`group/sub flex items-center gap-2 rounded-[var(--radius-sm)] px-1.5 py-1.5 transition-all ${
                   isDragging
                     ? 'opacity-45 bg-[var(--surface-subtle)]'
                     : isDragOver
@@ -175,7 +175,7 @@ export default function TaskAccordionDetail({
 
                 <span
                   onClick={() => handleToggleSubtask(sub.id)}
-                  className={`flex-1 min-w-0 text-[12.5px] cursor-pointer break-words leading-5 ${
+                  className={`flex-1 min-w-0 text-[13px] cursor-pointer break-words leading-5 ${
                     sub.completed ? 'line-through text-gray-400' : 'text-gray-700'
                   }`}
                 >
@@ -189,7 +189,7 @@ export default function TaskAccordionDetail({
                         type="button"
                         disabled={idx === 0}
                         onClick={() => reorderSubtasks(idx, idx - 1)}
-                        className="p-1 rounded-md text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] disabled:opacity-25 disabled:pointer-events-none"
+                        className="p-1 rounded-[var(--radius-xs)] text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
                         title="上移"
                         aria-label="上移子任务"
                       >
@@ -199,7 +199,7 @@ export default function TaskAccordionDetail({
                         type="button"
                         disabled={idx === subtasks.length - 1}
                         onClick={() => reorderSubtasks(idx, idx + 1)}
-                        className="p-1 rounded-md text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] disabled:opacity-25 disabled:pointer-events-none"
+                        className="p-1 rounded-[var(--radius-xs)] text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
                         title="下移"
                         aria-label="下移子任务"
                       >
@@ -210,7 +210,7 @@ export default function TaskAccordionDetail({
                   <button
                     type="button"
                     onClick={() => handleDeleteSubtask(sub.id)}
-                    className="p-1 rounded-md text-gray-400 hover:text-red-500 hover:bg-red-50"
+                    className="p-1 rounded-[var(--radius-xs)] text-gray-400 hover:text-[var(--apple-red)] hover:bg-[var(--apple-red-soft)] cursor-pointer"
                     title="删除子任务"
                     aria-label="删除子任务"
                   >
@@ -235,13 +235,13 @@ export default function TaskAccordionDetail({
             }
           }}
           placeholder="添加子任务，按回车确认..."
-          className="apple-input py-1.5 text-[12.5px]"
+          className="apple-input h-8 py-0 text-[13px]"
         />
         <button
           type="button"
           onClick={handleAddSubtask}
           disabled={!newSubtaskText.trim()}
-          className="apple-btn-secondary shrink-0 px-2.5 py-1.5 text-[12px]"
+          className="apple-btn-secondary shrink-0 h-8 px-3 text-[12px] cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           添加

@@ -89,7 +89,7 @@ export default function CountdownCalendarList({
         <Link
           href="/widgets?tab=countdowns"
           draggable={false}
-          className="text-[11.5px] font-semibold text-gray-500 hover:text-gray-900 transition-colors"
+          className="text-[12px] font-semibold text-gray-500 hover:text-gray-900 transition-colors"
         >
           {title}
         </Link>
@@ -98,16 +98,16 @@ export default function CountdownCalendarList({
 
       <div className="space-y-2">
         {loading ? (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3 py-3.5 text-center text-[12px] text-gray-400">
+          <div className="apple-card px-3.5 py-3.5 text-center text-[12px] text-gray-400">
             加载中...
           </div>
         ) : list.length === 0 ? (
           <Link
             href="/widgets?tab=countdowns"
             draggable={false}
-            className="block rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3 py-3.5 text-center text-[12px] text-gray-400 hover:text-gray-700 transition-colors"
+            className="apple-card block px-3.5 py-3.5 text-center text-[12px] text-gray-400 hover:text-gray-700 transition-colors"
           >
-            暂无倒计时，点击前往添加
+            暂无倒计时，点击添加
           </Link>
         ) : (
           displayList.map((item) => {
@@ -123,25 +123,25 @@ export default function CountdownCalendarList({
                 key={item.id}
                 href="/widgets?tab=countdowns"
                 draggable={false}
-                className="block rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.025)] hover:border-[var(--border-control)] transition-all"
+                className="apple-card block px-3.5 py-3 hover:border-[var(--border-control)]"
               >
                 <div className="flex items-baseline justify-between gap-2">
                   <div
-                    className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-gray-900"
+                    className="min-w-0 flex-1 truncate text-[13px] font-semibold text-gray-900"
                     title={item.name}
                   >
                     {item.name}
                   </div>
                   <span
-                    className="shrink-0 text-[10.5px] text-gray-400 tabular-nums"
+                    className="shrink-0 text-[11px] text-gray-400 tabular-nums"
                     title={item.next_due_text || undefined}
                   >
                     {compactDue}
                   </span>
                 </div>
-                <div className="mt-1.5 flex items-center">
-                  <span className="inline-flex max-w-full truncate rounded-lg bg-[var(--surface-subtle)] px-2 py-0.5 text-[11.5px] font-semibold tabular-nums text-gray-800">
-                    {item.remaining_text || '无到期时间'}
+                <div className="mt-2 flex items-center">
+                  <span className="inline-flex max-w-full truncate rounded-[var(--radius-xs)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[12px] font-semibold tabular-nums text-gray-800">
+                    {item.remaining_text || '未设置时间'}
                   </span>
                 </div>
               </Link>

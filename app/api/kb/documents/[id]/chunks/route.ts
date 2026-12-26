@@ -14,7 +14,7 @@ export async function GET(
     return NextResponse.json(result);
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : '读取分块失败' },
+      { error: error instanceof Error ? error.message : '读取文档段落失败' },
       { status: 500 }
     );
   }
@@ -32,13 +32,13 @@ export async function PUT(
       isEnabled?: boolean;
     };
     if (!body.chunkId || typeof body.content !== 'string') {
-      return NextResponse.json({ error: '缺少 chunkId 或 content' }, { status: 400 });
+      return NextResponse.json({ error: '段落信息不完整，无法保存' }, { status: 400 });
     }
     const chunk = await updateDocumentChunk(id, body.chunkId, body.content, body.isEnabled);
     return NextResponse.json({ chunk });
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : '更新分块失败' },
+      { error: error instanceof Error ? error.message : '保存段落失败' },
       { status: 500 }
     );
   }

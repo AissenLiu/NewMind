@@ -18,10 +18,6 @@ export type TaskItem = {
   subtasks?: SubtaskItem[];
   reminder_time?: string | null;
   reminder_type?: ReminderType | null;
-  bot_id?: string | null;
-  bot_mentions?: string | null;
-  bot_mention_all?: boolean;
-  bot_custom_message?: string | null;
   is_reminded?: boolean;
   is_pinned?: boolean;
   tag_text?: string | null;

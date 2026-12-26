@@ -1,7 +1,6 @@
 import { getDb } from '@/lib/db';
 import { bumpDomainVersion, getOrComputeCached } from '@/lib/cache';
 import type {
-  KbCloudParserProvider,
   KbDocumentOrigin,
   KbEngineMode,
   KbMcpAccess,
@@ -24,20 +23,10 @@ export function normalizeMcpAccess(v: unknown): KbMcpAccess {
 }
 
 export function normalizeKbRole(v: unknown): KbRole {
-  if (
-    v === 'system_memories' ||
-    v === 'system_notes' ||
-    v === 'system_sessions' ||
-    v === 'system_wiki'
-  ) {
+  if (v === 'system_notes' || v === 'system_sessions') {
     return v;
   }
   return 'user';
-}
-
-function normalizeCloudParser(v: unknown): KbCloudParserProvider {
-  if (v === 'mineru_cloud' || v === 'weknora_cloud') return v;
-  return 'none';
 }
 
 export async function getKbSettings(): Promise<KbSettings> {
@@ -69,13 +58,9 @@ export async function getKbSettings(): Promise<KbSettings> {
         vlmApiBase: String(row?.vlm_api_base ?? '').trim().replace(/\/+$/, ''),
         vlmApiKey: String(row?.vlm_api_key ?? '').trim(),
         vlmModel: String(row?.vlm_model ?? '').trim(),
-        cloudParserProvider: normalizeCloudParser(row?.cloud_parser_provider),
-        cloudParserApiKey: String(row?.cloud_parser_api_key ?? '').trim(),
         ollamaBaseUrl: String(row?.ollama_base_url || 'http://127.0.0.1:11434').trim().replace(/\/+$/, ''),
-        sysMemoriesKbId: String(row?.sys_memories_kb_id ?? '').trim(),
         sysNotesKbId: String(row?.sys_notes_kb_id ?? '').trim(),
         sysSessionsKbId: String(row?.sys_sessions_kb_id ?? '').trim(),
-        sysWikiKbId: String(row?.sys_wiki_kb_id ?? '').trim(),
         weknoraEmbeddingModelId: String(row?.weknora_embedding_model_id ?? '').trim(),
         weknoraChatModelId: String(row?.weknora_chat_model_id ?? '').trim(),
         weknoraRerankModelId: String(row?.weknora_rerank_model_id ?? '').trim(),
@@ -129,26 +114,14 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
       patch.vlmApiBase !== undefined ? patch.vlmApiBase.trim().replace(/\/+$/, '') : current.vlmApiBase,
     vlmApiKey: patch.vlmApiKey !== undefined ? patch.vlmApiKey.trim() : current.vlmApiKey,
     vlmModel: patch.vlmModel !== undefined ? patch.vlmModel.trim() : current.vlmModel,
-    cloudParserProvider:
-      patch.cloudParserProvider !== undefined
-        ? normalizeCloudParser(patch.cloudParserProvider)
-        : current.cloudParserProvider,
-    cloudParserApiKey:
-      patch.cloudParserApiKey !== undefined
-        ? patch.cloudParserApiKey.trim()
-        : current.cloudParserApiKey,
     ollamaBaseUrl:
       patch.ollamaBaseUrl !== undefined
         ? (patch.ollamaBaseUrl.trim() || 'http://127.0.0.1:11434').replace(/\/+$/, '')
         : current.ollamaBaseUrl,
-    sysMemoriesKbId:
-      patch.sysMemoriesKbId !== undefined ? patch.sysMemoriesKbId.trim() : current.sysMemoriesKbId,
     sysNotesKbId:
       patch.sysNotesKbId !== undefined ? patch.sysNotesKbId.trim() : current.sysNotesKbId,
     sysSessionsKbId:
       patch.sysSessionsKbId !== undefined ? patch.sysSessionsKbId.trim() : current.sysSessionsKbId,
-    sysWikiKbId:
-      patch.sysWikiKbId !== undefined ? patch.sysWikiKbId.trim() : current.sysWikiKbId,
     weknoraEmbeddingModelId:
       patch.weknoraEmbeddingModelId !== undefined
         ? patch.weknoraEmbeddingModelId.trim()
@@ -174,12 +147,11 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
       embedding_source, embedding_api_base, embedding_api_key, embedding_model, embedding_dimensions,
       rerank_enabled, rerank_source, rerank_api_base, rerank_api_key, rerank_model,
       vlm_enabled, vlm_api_base, vlm_api_key, vlm_model,
-      cloud_parser_provider, cloud_parser_api_key, ollama_base_url,
-      sys_memories_kb_id, sys_notes_kb_id, sys_sessions_kb_id, sys_wiki_kb_id,
+      ollama_base_url, sys_notes_kb_id, sys_sessions_kb_id,
       weknora_embedding_model_id, weknora_chat_model_id, weknora_rerank_model_id, weknora_vlm_model_id,
       updated_at
     ) VALUES (
-      1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now')
+      1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now')
     )
     ON CONFLICT(id) DO UPDATE SET
       engine_mode = excluded.engine_mode,
@@ -199,13 +171,9 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
       vlm_api_base = excluded.vlm_api_base,
       vlm_api_key = excluded.vlm_api_key,
       vlm_model = excluded.vlm_model,
-      cloud_parser_provider = excluded.cloud_parser_provider,
-      cloud_parser_api_key = excluded.cloud_parser_api_key,
       ollama_base_url = excluded.ollama_base_url,
-      sys_memories_kb_id = excluded.sys_memories_kb_id,
       sys_notes_kb_id = excluded.sys_notes_kb_id,
       sys_sessions_kb_id = excluded.sys_sessions_kb_id,
-      sys_wiki_kb_id = excluded.sys_wiki_kb_id,
       weknora_embedding_model_id = excluded.weknora_embedding_model_id,
       weknora_chat_model_id = excluded.weknora_chat_model_id,
       weknora_rerank_model_id = excluded.weknora_rerank_model_id,
@@ -229,13 +197,9 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
       next.vlmApiBase,
       next.vlmApiKey,
       next.vlmModel,
-      next.cloudParserProvider,
-      next.cloudParserApiKey,
       next.ollamaBaseUrl,
-      next.sysMemoriesKbId,
       next.sysNotesKbId,
       next.sysSessionsKbId,
-      next.sysWikiKbId,
       next.weknoraEmbeddingModelId,
       next.weknoraChatModelId,
       next.weknoraRerankModelId,

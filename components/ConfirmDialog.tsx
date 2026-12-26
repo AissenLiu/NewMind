@@ -52,33 +52,33 @@ export default function ConfirmDialog({
       <div
         role="alertdialog"
         aria-modal="true"
-        className="apple-sheet w-full max-w-[340px] p-5 animate-apple-sheet"
+        className="apple-sheet w-full max-w-[360px] p-6 animate-apple-sheet"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3">
           {destructive && (
-            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-500">
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-[var(--apple-red-soft)] text-[var(--apple-red)]">
               <AlertTriangle className="h-4 w-4" />
             </div>
           )}
           <div className="min-w-0 flex-1">
-            <h2 className="text-[14.5px] font-semibold tracking-tight text-gray-900">
+            <h2 className="text-[16px] font-semibold tracking-[-0.018em] text-gray-900">
               {title}
             </h2>
             {description && (
-              <p className="mt-1.5 text-[12.5px] leading-relaxed text-gray-500">
+              <p className="mt-1.5 text-[13px] leading-relaxed text-gray-500">
                 {description}
               </p>
             )}
           </div>
         </div>
 
-        <div className="mt-5 flex items-center justify-end gap-2">
+        <div className="mt-6 flex items-center justify-end gap-2">
           <button
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="apple-btn-secondary px-3.5 py-1.5 text-[12.5px]"
+            className="apple-btn-secondary h-8 px-3.5 text-[13px] cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -88,8 +88,8 @@ export default function ConfirmDialog({
             onClick={onConfirm}
             className={
               destructive
-                ? 'inline-flex items-center justify-center rounded-[11px] bg-red-600 px-3.5 py-1.5 text-[12.5px] font-medium text-[#ffffff] hover:bg-red-700 active:scale-[0.98] disabled:opacity-50 transition-all'
-                : 'apple-btn-primary px-3.5 py-1.5 text-[12.5px]'
+                ? 'apple-btn-destructive h-8 px-3.5 text-[13px] cursor-pointer'
+                : 'apple-btn-primary h-8 px-3.5 text-[13px] cursor-pointer'
             }
           >
             {busy ? '处理中...' : confirmLabel}

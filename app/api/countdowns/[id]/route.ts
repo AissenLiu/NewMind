@@ -39,7 +39,7 @@ export async function PUT(
     const isActive = body.is_active !== undefined ? Boolean(body.is_active) : current.is_active;
 
     if (!name) {
-      return NextResponse.json({ error: '倒计时名称不能为空' }, { status: 400 });
+      return NextResponse.json({ error: '请填写倒计时名称' }, { status: 400 });
     }
 
     const cycleType =
@@ -64,13 +64,16 @@ export async function PUT(
         : null;
 
     if (mode === 'target' && !targetAt) {
-      return NextResponse.json({ error: '指定日期模式下，必须填写目标时间' }, { status: 400 });
+      return NextResponse.json({ error: '请选择目标时间' }, { status: 400 });
     }
     if (mode === 'cycle' && !cycleType) {
-      return NextResponse.json({ error: '固定周期模式下，必须填写周期类型' }, { status: 400 });
+      return NextResponse.json({ error: '请选择重复周期' }, { status: 400 });
     }
     if (mode === 'cycle' && !cycleValue) {
-      return NextResponse.json({ error: '固定周期模式下，必须填写周期值' }, { status: 400 });
+      return NextResponse.json(
+        { error: cycleType === 'weekly' ? '请至少选择一天' : '请填写每月几号（1-31）' },
+        { status: 400 }
+      );
     }
 
     const updatedAt = new Date().toISOString();
@@ -118,7 +121,7 @@ export async function PUT(
     });
   } catch (error) {
     console.error('Failed to update countdown:', error);
-    return NextResponse.json({ error: 'Failed to update countdown' }, { status: 500 });
+    return NextResponse.json({ error: '更新倒计时失败，请稍后重试' }, { status: 500 });
   }
 }
 
@@ -133,6 +136,6 @@ export async function DELETE(
     return new NextResponse(null, { status: 204 });
   } catch (error) {
     console.error('Failed to delete countdown:', error);
-    return NextResponse.json({ error: 'Failed to delete countdown' }, { status: 500 });
+    return NextResponse.json({ error: '删除倒计时失败，请稍后重试' }, { status: 500 });
   }
 }

@@ -1,11 +1,11 @@
 /**
- * NewMind Context Lake MCP 权限管控与出站安全守卫：
- * - 全局 MCP 熔断开关
- * - 写入级别管控（disabled 全局只读 / review_only 建议写入进待审 / full 完全读写）
- * - 数据源层白名单（记忆 / 笔记 / 知识库 / 待办 / AI 会话）
+ * NewMind AI 连接访问权限与出站安全守卫：
+ * - 全局外部 AI 访问总开关
+ * - 写入级别控制（disabled 仅允许读取 / full 允许读取和写入）
+ * - 数据源白名单（笔记 / 知识库 / 待办 / AI 对话）
  * - 项目隔离（全部 / 白名单 / 黑名单）
- * - 敏感度保护（local_only 记忆拦截、#private 笔记拦截、屏蔽目录会话拦截）
- * - 出站强制脱敏（L0 硬密钥永久拦截 + L1 PII 与自定义敏感词脱敏）
+ * - 隐私保护（#private 笔记拦截、屏蔽目录对话拦截）
+ * - 出站自动隐藏敏感信息（硬密钥始终隐藏 + 个人信息与自定义敏感词隐藏）
  */
 
 import type {
@@ -18,18 +18,16 @@ import type {
 export const ALL_BRAIN_LAYERS: BrainLayer[] = ['sessions', 'notes', 'kb', 'tasks'];
 
 export const LAYER_DISPLAY_NAME: Record<BrainLayer, string> = {
-  brain: '长期记忆',
   notes: '笔记',
   kb: '知识库',
   tasks: '待办',
-  sessions: 'AI 会话',
+  sessions: 'AI 对话',
 };
 
 export const DEFAULT_MCP_ACCESS_POLICY: McpAccessPolicy = {
   mcp_enabled: true,
   write_mode: 'full',
   allowed_layers: {
-    brain: true,
     notes: true,
     kb: true,
     tasks: true,
@@ -37,13 +35,11 @@ export const DEFAULT_MCP_ACCESS_POLICY: McpAccessPolicy = {
   },
   project_scope_mode: 'all',
   project_keys: [],
-  allow_local_only_memories: false,
   egress_redact_enabled: true,
 };
 
 function normalizeWriteMode(raw: unknown): McpWriteMode {
-  if (raw === 'disabled' || raw === 'review_only' || raw === 'full') return raw;
-  return 'full';
+  return raw === 'disabled' ? 'disabled' : 'full';
 }
 
 function normalizeProjectScopeMode(raw: unknown): McpProjectScopeMode {
@@ -66,7 +62,6 @@ export function normalizeMcpAccessPolicy(raw: unknown): McpAccessPolicy {
       : {};
 
   const allowedLayers: Record<BrainLayer, boolean> = {
-    brain: rawLayers.brain !== false,
     notes: rawLayers.notes !== false,
     kb: rawLayers.kb !== false,
     tasks: rawLayers.tasks !== false,
@@ -89,7 +84,6 @@ export function normalizeMcpAccessPolicy(raw: unknown): McpAccessPolicy {
     allowed_layers: allowedLayers,
     project_scope_mode: normalizeProjectScopeMode(obj.project_scope_mode),
     project_keys: projectKeys,
-    allow_local_only_memories: obj.allow_local_only_memories === true,
     egress_redact_enabled: obj.egress_redact_enabled !== false,
   };
 }
@@ -137,20 +131,17 @@ export function summarizeAccessPolicy(policy: McpAccessPolicy): {
   label: string;
 } {
   if (!policy.mcp_enabled) {
-    return { restricted: true, label: 'MCP 已暂停' };
+    return { restricted: true, label: '已暂停连接' };
   }
   const disabledLayers = ALL_BRAIN_LAYERS.filter((l) => !policy.allowed_layers[l]).length;
   const hasProjectFilter =
     policy.project_scope_mode !== 'all' && policy.project_keys.length > 0;
 
   if (policy.write_mode === 'disabled') {
-    return { restricted: true, label: '全局只读' };
-  }
-  if (policy.write_mode === 'review_only') {
-    return { restricted: true, label: '建议写入' };
+    return { restricted: true, label: '仅允许读取' };
   }
   if (disabledLayers > 0 || hasProjectFilter) {
-    return { restricted: true, label: '范围受限' };
+    return { restricted: true, label: '已限制范围' };
   }
-  return { restricted: false, label: '标准管控' };
+  return { restricted: false, label: '正常开放' };
 }

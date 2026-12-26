@@ -71,7 +71,7 @@ export default function UpdateSettingsCard() {
         openAppUpdater(false, res);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '检查更新失败，请检查网络连接');
+      setError(err instanceof Error ? err.message : '检查更新失败，请检查网络后重试');
     } finally {
       setChecking(false);
     }
@@ -82,15 +82,15 @@ export default function UpdateSettingsCard() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
+            <h2 className="text-[14px] font-semibold tracking-[-0.012em] text-gray-900">
               版本与自动更新
             </h2>
-            <span className="rounded-md bg-[var(--surface-subtle)] border border-[var(--border-hairline)] px-2 py-0.5 font-mono text-[11px] text-gray-600">
+            <span className="rounded-[var(--radius-xs)] bg-[var(--surface-subtle)] border border-[var(--border-hairline)] px-2 py-0.5 font-mono text-[11px] text-gray-600">
               v{version}
             </span>
           </div>
           <p className="text-[12px] text-gray-400 mt-1 leading-relaxed">
-            基于 Tauri Updater 与 Minisign 数字签名校验，支持应用内一键下载、自动停止本地服务并无损重启升级。
+            支持应用内自动下载并重启完成升级，本地数据不受影响。
           </p>
         </div>
 
@@ -99,7 +99,7 @@ export default function UpdateSettingsCard() {
             <button
               type="button"
               onClick={() => openAppUpdater(false, result)}
-              className="apple-btn-primary h-8.5 px-3.5 text-[12px]"
+              className="apple-btn-primary h-9 px-3.5 text-[13px] cursor-pointer"
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
               升级至 v{result.version}
@@ -109,7 +109,7 @@ export default function UpdateSettingsCard() {
               type="button"
               disabled={checking}
               onClick={() => void handleCheck()}
-              className="apple-btn-primary h-8.5 px-3.5 text-[12px]"
+              className="apple-btn-primary h-9 px-3.5 text-[13px] cursor-pointer"
             >
               {checking ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -123,16 +123,16 @@ export default function UpdateSettingsCard() {
       </div>
 
       {!desktop && (
-        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3.5 text-[12px] text-gray-500">
-          当前处于浏览器模式，应用内自动更新仅在 macOS / Windows 桌面客户端可用。
+        <div className="rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-4 text-[13px] text-gray-500">
+          当前为网页版，应用内自动更新仅在桌面客户端可用。
         </div>
       )}
 
       {desktop && result && !error && (
         <div
-          className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 text-[12px] ${
+          className={`rounded-[var(--radius-md)] border p-4 flex flex-wrap items-center justify-between gap-3 text-[13px] ${
             result.available
-              ? 'border-emerald-200/70 bg-emerald-50/70 dark:bg-emerald-950/20 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-300'
+              ? 'border-[var(--apple-green)]/25 bg-[var(--apple-green-soft)] text-[var(--apple-green)]'
               : 'border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 text-gray-600'
           }`}
         >
@@ -140,7 +140,7 @@ export default function UpdateSettingsCard() {
             {result.available ? (
               <Sparkles className="h-4 w-4 shrink-0" />
             ) : (
-              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+              <CheckCircle2 className="h-4 w-4 text-[var(--apple-green)] shrink-0" />
             )}
             <span>
               {result.available && result.version
@@ -152,7 +152,7 @@ export default function UpdateSettingsCard() {
             <button
               type="button"
               onClick={() => openAppUpdater(false, result)}
-              className="font-medium underline underline-offset-2"
+              className="font-medium underline underline-offset-2 cursor-pointer"
             >
               查看详情
             </button>
@@ -161,20 +161,19 @@ export default function UpdateSettingsCard() {
       )}
 
       {error && (
-        <div className="rounded-xl border border-red-200/70 bg-red-50 dark:bg-red-950/30 dark:border-red-900/50 px-3.5 py-2.5 text-[12px] text-red-600 dark:text-red-400">
+        <div className="rounded-[var(--radius-md)] border border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-4 py-2.5 text-[13px] text-[var(--apple-red)]">
           {error}
         </div>
       )}
 
-      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/50 p-4 space-y-2 text-[11.5px] text-gray-500">
+      <div className="rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/50 p-4 space-y-2 text-[12px] text-gray-500">
         <div className="flex items-center gap-1.5 font-medium text-gray-700">
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-          安全升级机制
+          <ShieldCheck className="h-3.5 w-3.5 text-[var(--apple-green)]" />
+          升级说明
         </div>
         <ul className="list-disc pl-4 space-y-1 leading-relaxed">
-          <li>桌面端启动后每 6 小时静默检查一次新版本，也可随时通过系统托盘「检查更新...」触发。</li>
-          <li>更新包经由高速 CDN（<code className="font-mono">dl.aixiaopu.top</code>）下发并强制校验 Minisign 数字签名，通过后自动关闭内嵌服务进程再替换重启。</li>
-          <li>升级仅替换应用程序文件，本机 SQLite 数据库、笔记附件与知识库资料保持原位不受影响。</li>
+          <li>桌面客户端会定期自动检查更新，也可随时点击「检查更新」或在系统托盘中手动检查。</li>
+          <li>升级仅更新应用程序本身，你的本地笔记、附件与知识库数据会完整保留。</li>
         </ul>
       </div>
     </section>

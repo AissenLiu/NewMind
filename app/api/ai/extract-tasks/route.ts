@@ -111,8 +111,26 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ tasks });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : 'AI 提取待办失败';
-    const status = msg.includes('API 密钥') ? 400 : 500;
-    return NextResponse.json({ error: msg }, { status });
+    console.error('Failed to extract tasks with AI:', error);
+    const rawMsg = error instanceof Error ? error.message : '';
+    if (error instanceof Error && error.name === 'AbortError') {
+      return NextResponse.json({ error: 'AI 识别超时，请稍后重试' }, { status: 504 });
+    }
+    if (rawMsg.includes('API 密钥') || rawMsg.includes('模型供应商')) {
+      return NextResponse.json({ error: '请先在设置中完成 AI 模型设置' }, { status: 400 });
+    }
+    if (rawMsg.includes('不支持图片识别')) {
+      return NextResponse.json(
+        { error: '当前模型不支持识图，请在设置中切换支持识图的模型' },
+        { status: 400 }
+      );
+    }
+    if (rawMsg.includes('预算')) {
+      return NextResponse.json({ error: '已达今日 AI 使用额度上限，请稍后再试' }, { status: 429 });
+    }
+    if (rawMsg.includes('大模型返回内容为空') || rawMsg.includes('非有效 JSON')) {
+      return NextResponse.json({ error: 'AI 返回结果异常，请稍后重试' }, { status: 500 });
+    }
+    return NextResponse.json({ error: 'AI 识别失败，请稍后重试' }, { status: 500 });
   }
 }

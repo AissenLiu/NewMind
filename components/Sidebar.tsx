@@ -22,7 +22,6 @@ import { usePomodoro } from '@/components/PomodoroProvider';
 import { openCommandPalette } from '@/components/CommandPalette';
 import { openSettingsModal } from '@/components/settings/SettingsModal';
 import { useResizablePane } from '@/hooks/useResizablePane';
-import { DEFAULT_APP_ICON } from '@/lib/appIcons';
 import { formatTimerSeconds } from '@/lib/pomodoro';
 import { isMacDesktop } from '@/lib/notifications';
 import { UPDATE_STATUS_EVENT, type UpdateStatusDetail } from '@/lib/updater';
@@ -74,8 +73,8 @@ export default function Sidebar() {
 
   const { width, isResizing, handlePointerDown, resetWidth } = useResizablePane({
     storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
-    defaultWidth: 220,
-    minWidth: 184,
+    defaultWidth: 224,
+    minWidth: 192,
     maxWidth: 320,
     direction: 'right',
   });
@@ -147,61 +146,60 @@ export default function Sidebar() {
       {/* macOS 原生透明标题栏红绿灯安全拖拽区 */}
       {isMac && <div data-tauri-drag-region className="h-8 shrink-0 w-full" />}
 
-      {/* 顶部品牌 + 折叠开关 */}
+      {/* 顶部品牌 + 折叠开关（与全站 52px 顶栏严格齐平） */}
       <div
         data-tauri-drag-region
-        className={`h-12 flex items-center ${
-          isCollapsed ? 'justify-center px-2' : 'justify-between px-3.5'
+        className={`h-[52px] flex items-center ${
+          isCollapsed ? 'justify-center px-2' : 'justify-between px-4'
         } shrink-0`}
       >
         {!isCollapsed && (
           <Link href="/" className="flex items-center gap-2.5 min-w-0 group">
             <AppIconMark
-              iconId={DEFAULT_APP_ICON}
-              size={25}
+              size={24}
               className="group-hover:scale-[1.04] transition-transform"
             />
-            <span className="text-[14px] font-semibold tracking-[-0.02em] text-gray-900 truncate">
+            <span className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900 truncate">
               NewMind
             </span>
           </Link>
         )}
         <button
           onClick={toggleCollapse}
-          className="flex h-7 w-7 items-center justify-center rounded-[9px] text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 active:scale-95 transition-all shrink-0"
+          className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 active:scale-95 transition-all shrink-0 cursor-pointer"
           title={isCollapsed ? '展开侧边栏' : '收起侧边栏'}
           aria-label={isCollapsed ? '展开侧边栏' : '收起侧边栏'}
         >
           {isCollapsed ? (
-            <PanelLeftOpen className="w-[16px] h-[16px]" strokeWidth={1.9} />
+            <PanelLeftOpen className="w-4 h-4" />
           ) : (
-            <PanelLeftClose className="w-[16px] h-[16px]" strokeWidth={1.9} />
+            <PanelLeftClose className="w-4 h-4" />
           )}
         </button>
       </div>
 
       {/* 全局搜索入口 (⌘K) */}
-      <div className="px-2.5 pb-2 shrink-0">
+      <div className="px-3 pb-3 shrink-0">
         <button
           type="button"
           onClick={openCommandPalette}
           title="全局搜索与快捷操作 (⌘K)"
           className={`w-full flex items-center ${
             isCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
-          } h-8 rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/70 text-[12.5px] text-gray-400 hover:text-gray-700 hover:border-[var(--border-control)] transition-all cursor-pointer`}
+          } h-8 rounded-[var(--radius-sm)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/75 text-[13px] text-gray-400 hover:text-gray-700 hover:border-[var(--border-control)] transition-all cursor-pointer`}
         >
           <span className="flex items-center gap-2 min-w-0">
             <Search className="h-3.5 w-3.5 shrink-0" />
             {!isCollapsed && <span className="truncate">搜索...</span>}
           </span>
           {!isCollapsed && (
-            <kbd className="font-mono text-[10px] text-gray-400/90 shrink-0">⌘K</kbd>
+            <kbd className="font-mono text-[11px] text-gray-400/90 shrink-0">⌘K</kbd>
           )}
         </button>
       </div>
 
       {/* 极简 4 入口主导航 */}
-      <nav className="flex-1 overflow-y-auto px-2.5 py-1 space-y-0.5">
+      <nav className="flex-1 overflow-y-auto px-3 py-1 space-y-1">
         {CORE_LINKS.map((link) => {
           const Icon = link.icon;
           const isActive =
@@ -219,23 +217,22 @@ export default function Sidebar() {
               title={isCollapsed ? link.label : undefined}
               className={`flex items-center ${
                 isCollapsed ? 'justify-center px-0' : 'px-2.5'
-              } py-[7.5px] rounded-[9px] text-[13px] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-400/50 ${
+              } h-[34px] rounded-[var(--radius-sm)] text-[13px] tracking-[-0.005em] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-400/50 ${
                 isActive
                   ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
                   : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
               }`}
             >
               <Icon
-                className={`w-[16px] h-[16px] shrink-0 ${
-                  isActive ? 'text-gray-900' : 'text-gray-400'
+                className={`w-4 h-4 shrink-0 ${
+                  isActive ? 'text-gray-900 icon-active' : 'text-gray-400'
                 }`}
-                strokeWidth={isActive ? 2.2 : 1.9}
               />
               {!isCollapsed && (
                 <span className="ml-2.5 flex-1 truncate flex items-center justify-between gap-1.5">
                   <span className="truncate">{link.label}</span>
                   {accentDot && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--apple-green)] animate-pulse shrink-0" />
                   )}
                 </span>
               )}
@@ -245,19 +242,19 @@ export default function Sidebar() {
       </nav>
 
       {/* 底部：专注中胶囊 + 主题 + 设置弹窗 */}
-      <div className="px-2.5 pb-3 pt-2 shrink-0 space-y-1">
+      <div className="px-3 pb-3 pt-2 shrink-0 space-y-1">
         {timerStatus !== 'idle' && (
           <div
-            className={`mb-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
-              isCollapsed ? 'p-1.5 flex flex-col items-center gap-1' : 'px-3 py-2.5'
+            className={`mb-2 rounded-[var(--radius-lg)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card)] ${
+              isCollapsed ? 'p-1.5 flex flex-col items-center gap-1' : 'p-3'
             }`}
           >
             {isCollapsed ? (
               <button
                 type="button"
                 onClick={openFocusOverlay}
-                className="text-[10px] font-bold tabular-nums text-gray-900 cursor-pointer"
-                title={`点击返回沉浸专注 · ${formatTimerSeconds(remainingSeconds)}`}
+                className="text-[11px] font-semibold tabular-nums text-gray-900 cursor-pointer"
+                title={`返回专注界面 · ${formatTimerSeconds(remainingSeconds)}`}
               >
                 {formatTimerSeconds(remainingSeconds)}
               </button>
@@ -267,28 +264,28 @@ export default function Sidebar() {
                   type="button"
                   onClick={openFocusOverlay}
                   className="min-w-0 flex-1 text-left cursor-pointer group"
-                  title="点击回到沉浸专注视图"
+                  title="返回专注界面"
                 >
-                  <div className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                  <div className="flex items-center gap-1.5 text-[12px] text-gray-400">
                     <span
                       className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                         timerStatus === 'running'
-                          ? 'bg-emerald-500 animate-pulse'
-                          : 'bg-amber-500'
+                          ? 'bg-[var(--apple-green)] animate-pulse'
+                          : 'bg-[var(--apple-orange)]'
                       }`}
                     />
                     <span className="truncate group-hover:text-gray-700 transition-colors">
-                      {focusedTask?.text || '沉浸专注中'}
+                      {focusedTask?.text || '专注中'}
                     </span>
                   </div>
-                  <div className="text-[14px] font-bold tabular-nums text-gray-900 mt-0.5 leading-none">
+                  <div className="text-[15px] font-semibold tabular-nums text-gray-900 mt-1 leading-none">
                     {formatTimerSeconds(remainingSeconds)}
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={timerStatus === 'running' ? pause : startOrResume}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-subtle)] text-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-[var(--surface-subtle)] text-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
                   title={timerStatus === 'running' ? '暂停专注' : '继续专注'}
                 >
                   {timerStatus === 'running' ? (
@@ -310,12 +307,12 @@ export default function Sidebar() {
           title={isCollapsed ? '设置' : undefined}
           className={`w-full flex items-center ${
             isCollapsed ? 'justify-center px-0' : 'px-2.5'
-          } py-[7px] rounded-[9px] text-[13px] font-medium text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-all cursor-pointer`}
+          } h-[34px] rounded-[var(--radius-sm)] text-[13px] font-medium text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-colors cursor-pointer`}
         >
           <span className="relative shrink-0">
-            <Settings className="w-[16px] h-[16px] text-gray-400" strokeWidth={1.9} />
+            <Settings className="w-4 h-4 text-gray-400" />
             {isCollapsed && hasAppUpdate && (
-              <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--apple-green)]" />
             )}
           </span>
           {!isCollapsed && (
@@ -323,7 +320,7 @@ export default function Sidebar() {
               <span className="truncate">设置</span>
               {hasAppUpdate && (
                 <span
-                  className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0"
+                  className="h-1.5 w-1.5 rounded-full bg-[var(--apple-green)] shrink-0"
                   title="有新版本可更新"
                 />
               )}

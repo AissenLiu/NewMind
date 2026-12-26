@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
 import { bumpDomainVersion } from '@/lib/cache';
 
-export type McpTraceLayer = 'tasks' | 'notes' | 'kb' | 'sessions' | 'brain';
+export type McpTraceLayer = 'tasks' | 'notes' | 'kb' | 'sessions';
 
 export interface McpTraceHit {
   layer: McpTraceLayer;
@@ -35,7 +35,7 @@ export type AuditEntry = {
 
 const MAX_ARG_CHARS = 2000;
 const MAX_SUMMARY_CHARS = 4000;
-const VALID_LAYERS = new Set<string>(['tasks', 'notes', 'kb', 'sessions', 'brain']);
+const VALID_LAYERS = new Set<string>(['tasks', 'notes', 'kb', 'sessions']);
 
 function safeStringify(value: unknown, limit: number): string | null {
   if (value === undefined || value === null) return null;
@@ -84,8 +84,8 @@ function parseToolResultPayload(result: unknown): Record<string, unknown> | null
 }
 
 /**
- * 从 MCP 工具入参与返回值中提炼结构化的知识路由追踪摘要，
- * 用于 Context Lake 概览页展示「获取了什么知识、命中了哪一层、调用了什么工具」。
+ * 从外部 AI 调用入参与返回值中提炼结构化的访问追踪摘要，
+ * 用于 AI 连接概览页展示「查到了什么资料、来自哪里、执行了什么操作」。
  */
 export function extractToolTraceSummary(
   toolName: string,
@@ -133,7 +133,7 @@ export function extractToolTraceSummary(
         : 'auto';
 
     return {
-      action_label: routeMode === 'explicit' ? '定向检索上下文' : '自动路由检索',
+      action_label: routeMode === 'explicit' ? '按范围查找资料' : '查找本地资料',
       query: str(argObj.query) ?? str(payload?.query),
       route_mode: routeMode,
       matched_project: str(matchedProjectObj?.name, 60) ?? str(argObj.project, 60),
@@ -156,7 +156,7 @@ export function extractToolTraceSummary(
       str(argObj.id, 60);
 
     return {
-      action_label: '读取知识原文',
+      action_label: '查看内容详情',
       query: title,
       layers_searched: layer ? [layer] : [],
       layers_hit: layer && !isError ? [layer] : [],
@@ -169,7 +169,7 @@ export function extractToolTraceSummary(
     };
   }
 
-  // 3. get_working_state（读取当前待办与剪切板）
+  // 3. get_working_state（读取当前待办、置顶笔记与近期对话）
   if (toolName === 'get_working_state') {
     const tasks = Array.isArray(payload?.active_tasks) ? payload.active_tasks : [];
     const hitItems: McpTraceHit[] = tasks.slice(0, 5).map((t) => {
@@ -181,7 +181,7 @@ export function extractToolTraceSummary(
       };
     });
     return {
-      action_label: '获取当前工作态',
+      action_label: '查看当前工作',
       layers_searched: ['tasks'],
       layers_hit: tasks.length > 0 ? ['tasks'] : [],
       layer_counts: tasks.length > 0 ? { tasks: tasks.length } : {},
@@ -190,49 +190,32 @@ export function extractToolTraceSummary(
     };
   }
 
-  // 4. brain_context（读取 One Brain 概览与活跃项目）
+  // 4. brain_context（读取资料与项目概览）
   if (toolName === 'brain_context') {
     const projects = Array.isArray(payload?.projects) ? payload.projects : [];
     const hitItems: McpTraceHit[] = projects.slice(0, 5).map((p) => {
       const rec = asRecord(p);
       return {
-        layer: 'brain',
+        layer: 'sessions',
         id: str(rec?.project_key, 80) ?? '',
         title: str(rec?.name, 60) ?? '项目',
       };
     });
     return {
-      action_label: '读取大脑项目概览',
-      layers_searched: ['brain'],
-      layers_hit: projects.length > 0 ? ['brain'] : [],
-      layer_counts: projects.length > 0 ? { brain: projects.length } : {},
+      action_label: '查看资料与项目概览',
+      layers_searched: ['sessions', 'notes', 'kb', 'tasks'],
+      layers_hit: projects.length > 0 ? ['sessions'] : [],
+      layer_counts: projects.length > 0 ? { sessions: projects.length } : {},
       hit_count: projects.length,
       items: hitItems,
     };
   }
 
-  // 5. save_memory（显式沉淀记忆）
-  if (toolName === 'save_memory') {
-    const mem = asRecord(payload?.memory);
-    const title = str(mem?.text, 90) ?? str(argObj.text, 90);
-    return {
-      action_label: '写入长期记忆',
-      query: title,
-      layers_hit: !isError ? ['brain'] : [],
-      layer_counts: !isError ? { brain: 1 } : {},
-      hit_count: !isError ? 1 : 0,
-      items:
-        title && !isError
-          ? [{ layer: 'brain', id: str(mem?.id, 80) ?? '', title }]
-          : [],
-    };
-  }
-
-  // 6. capture_note（沉淀笔记）
+  // 5. capture_note（沉淀笔记）
   if (toolName === 'capture_note') {
     const title = str(payload?.title, 90) ?? str(argObj.title, 90);
     return {
-      action_label: '沉淀至笔记',
+      action_label: '保存为笔记',
       query: title,
       layers_hit: !isError ? ['notes'] : [],
       layer_counts: !isError ? { notes: 1 } : {},
@@ -316,7 +299,7 @@ function inferSummaryFromToolNameAndArgs(
         ? [{ layer: 'notes', id: str(payload?.id, 80) ?? '', title: singleTitle }]
         : [];
     return {
-      action_label: lower.includes('search') || lower.includes('list') || lower.includes('get') ? '检索笔记' : '编辑笔记',
+      action_label: lower.includes('search') || lower.includes('list') || lower.includes('get') ? '查找笔记' : '编辑笔记',
       query,
       layers_searched: ['notes'],
       layers_hit: !isError ? ['notes'] : [],
@@ -344,7 +327,7 @@ function inferSummaryFromToolNameAndArgs(
       };
     });
     return {
-      action_label: '检索知识库',
+      action_label: '查找知识库',
       query,
       layers_searched: ['kb'],
       layers_hit: !isError ? ['kb'] : [],
@@ -354,7 +337,7 @@ function inferSummaryFromToolNameAndArgs(
     };
   }
 
-  if (lower.includes('task') || lower.includes('clipboard') || lower.includes('memo')) {
+  if (lower.includes('task') || lower.includes('memo')) {
     const list = Array.isArray(payload?.tasks)
       ? payload.tasks
       : Array.isArray(payload?.items)
@@ -369,7 +352,7 @@ function inferSummaryFromToolNameAndArgs(
       };
     });
     return {
-      action_label: lower.includes('clipboard') ? '读取剪切板' : '访问待办',
+      action_label: '访问待办',
       query,
       layers_searched: ['tasks'],
       layers_hit: !isError ? ['tasks'] : [],
@@ -381,7 +364,7 @@ function inferSummaryFromToolNameAndArgs(
 
   if (lower.includes('setting')) {
     return {
-      action_label: '读取应用配置',
+      action_label: '读取应用设置',
       query,
       layers_hit: [],
       hit_count: 0,
@@ -390,7 +373,7 @@ function inferSummaryFromToolNameAndArgs(
   }
 
   return {
-    action_label: '调用工具',
+    action_label: '访问数据',
     query,
     layers_hit: [],
     hit_count: 0,

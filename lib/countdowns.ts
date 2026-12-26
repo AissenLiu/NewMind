@@ -28,10 +28,10 @@ export type CountdownSummary = {
 };
 
 export const DISPLAY_UNIT_OPTIONS = [
-  { value: 'day', label: 'x 天' },
-  { value: 'day_hour', label: 'x 天 x 小时' },
-  { value: 'day_hour_minute', label: 'x 天 x 小时 x 分' },
-  { value: 'day_hour_minute_second', label: 'x 天 x 小时 x 分 x 秒' },
+  { value: 'day', label: '仅显示天' },
+  { value: 'day_hour', label: '天 · 小时' },
+  { value: 'day_hour_minute', label: '天 · 小时 · 分' },
+  { value: 'day_hour_minute_second', label: '天 · 小时 · 分 · 秒' },
 ] as const;
 
 export const WEEKDAY_OPTIONS = [
@@ -286,7 +286,7 @@ function getDisplayUnits(displayUnit: CountdownDisplayUnit) {
 }
 
 export function getCountdownDisplayUnitLabel(displayUnit: CountdownDisplayUnit) {
-  return DISPLAY_UNIT_OPTIONS.find((item) => item.value === displayUnit)?.label ?? 'x 天';
+  return DISPLAY_UNIT_OPTIONS.find((item) => item.value === displayUnit)?.label ?? '仅显示天';
 }
 
 export function formatCountdownDuration(durationMs: number, displayUnit: CountdownDisplayUnit) {
@@ -321,10 +321,10 @@ export function buildCountdownRemainingText(
   displayUnit: CountdownDisplayUnit,
   baseDate: Date = new Date()
 ) {
-  if (!nextDueAt) return '无到期时间';
+  if (!nextDueAt) return '未设置时间';
 
   const nextDue = nextDueAt instanceof Date ? nextDueAt : parseDateLike(nextDueAt);
-  if (!nextDue) return '无到期时间';
+  if (!nextDue) return '未设置时间';
 
   const diff = nextDue.getTime() - baseDate.getTime();
   if (diff === 0) return '已到期';
@@ -339,7 +339,7 @@ export function buildCountdownSummary(record: CountdownRecord, baseDate: Date = 
     return {
       nextDueAt: null,
       nextDueText: '--',
-      remainingText: '无到期时间',
+      remainingText: '未设置时间',
     };
   }
 

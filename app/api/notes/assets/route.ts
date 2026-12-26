@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
     const formData = await req.formData();
     const file = formData.get('file');
     if (!(file instanceof File)) {
-      return NextResponse.json({ error: '缺少上传文件' }, { status: 400 });
+      return NextResponse.json({ error: '请选择要上传的图片' }, { status: 400 });
     }
 
     const extFromMime = MIME_TO_EXT[file.type.toLowerCase()];
@@ -33,13 +33,13 @@ export async function POST(req: NextRequest) {
 
     if (!ext) {
       return NextResponse.json(
-        { error: '仅支持 PNG、JPG、WebP、GIF 或 SVG 图片' },
+        { error: '暂不支持该图片格式，请选择 PNG、JPG、WebP、GIF 或 SVG 图片' },
         { status: 400 }
       );
     }
 
     if (file.size > MAX_FILE_SIZE) {
-      return NextResponse.json({ error: '图片体积不能超过 10MB' }, { status: 400 });
+      return NextResponse.json({ error: '图片大小不能超过 10MB' }, { status: 400 });
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
@@ -59,6 +59,6 @@ export async function POST(req: NextRequest) {
     );
   } catch (error) {
     console.error('Failed to upload note asset:', error);
-    return NextResponse.json({ error: '图片上传失败' }, { status: 500 });
+    return NextResponse.json({ error: '图片上传失败，请稍后重试' }, { status: 500 });
   }
 }

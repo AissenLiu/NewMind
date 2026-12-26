@@ -26,7 +26,7 @@ type AuthCache = {
 };
 
 const globalForAuth = globalThis as unknown as {
-  __focusflowWeKnoraAuth?: AuthCache;
+  __newmindWeKnoraAuth?: AuthCache;
 };
 
 export class WeKnoraApiError extends Error {
@@ -44,7 +44,8 @@ export class WeKnoraApiError extends Error {
 async function readErrorMessage(res: Response): Promise<{ message: string; code?: string }> {
   const raw = await res.text().catch(() => '');
   if (!raw) {
-    return { message: `知识库引擎请求失败 (${res.status})` };
+    console.error(`[weknora] empty error response (${res.status})`);
+    return { message: '知识库服务暂时不可用，请稍后重试' };
   }
   try {
     const parsed = JSON.parse(raw) as {
@@ -62,11 +63,12 @@ async function readErrorMessage(res: Response): Promise<{ message: string; code?
       return { message: parsed.message, code: parsed.code };
     }
   } catch {}
-  return { message: `知识库引擎请求失败 (${res.status}): ${raw.slice(0, 200)}` };
+  console.error(`[weknora] non-JSON error (${res.status}):`, raw.slice(0, 300));
+  return { message: '知识库服务暂时不可用，请稍后重试' };
 }
 
 async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Promise<string> {
-  const cached = globalForAuth.__focusflowWeKnoraAuth;
+  const cached = globalForAuth.__newmindWeKnoraAuth;
   if (
     !forceRefresh &&
     cached &&
@@ -96,7 +98,7 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
         const token = data.token || data.data?.token;
         const refreshToken = data.refresh_token || data.data?.refresh_token || cached.refreshToken;
         if (token) {
-          globalForAuth.__focusflowWeKnoraAuth = {
+          globalForAuth.__newmindWeKnoraAuth = {
             baseUrl,
             accessToken: token,
             refreshToken,
@@ -127,7 +129,7 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
     const token = data.token || data.data?.token;
     const refreshToken = data.refresh_token || data.data?.refresh_token || '';
     if (token) {
-      globalForAuth.__focusflowWeKnoraAuth = {
+      globalForAuth.__newmindWeKnoraAuth = {
         baseUrl,
         accessToken: token,
         refreshToken,
@@ -150,7 +152,8 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
 
   if (!registerRes.ok) {
     const err = await readErrorMessage(registerRes);
-    throw new WeKnoraApiError(`初始化本地知识库账户失败: ${err.message}`, registerRes.status, err.code);
+    console.error('[weknora] embedded register failed:', registerRes.status, err.message);
+    throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', registerRes.status, err.code);
   }
 
   const regData = (await registerRes.json()) as {
@@ -172,7 +175,8 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
     });
     if (!retryLogin.ok) {
       const err = await readErrorMessage(retryLogin);
-      throw new WeKnoraApiError(`本地知识库账户登录失败: ${err.message}`, retryLogin.status, err.code);
+      console.error('[weknora] embedded login failed:', retryLogin.status, err.message);
+      throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', retryLogin.status, err.code);
     }
     const retryData = (await retryLogin.json()) as {
       token?: string;
@@ -184,10 +188,11 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
   }
 
   if (!token) {
-    throw new WeKnoraApiError('知识库引擎未返回有效访问令牌', 500);
+    console.error('[weknora] embedded auth succeeded without access token');
+    throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', 500);
   }
 
-  globalForAuth.__focusflowWeKnoraAuth = {
+  globalForAuth.__newmindWeKnoraAuth = {
     baseUrl,
     accessToken: token,
     refreshToken,
@@ -526,7 +531,13 @@ export async function wkCreateKnowledgeFromUrl(
 
 export async function wkCreateManualKnowledge(
   kbId: string,
-  params: { title: string; content: string; tagId?: string; channel?: string }
+  params: {
+    title: string;
+    content: string;
+    tagId?: string;
+    channel?: string;
+    status?: 'publish' | 'draft';
+  }
 ): Promise<WeKnoraKnowledge> {
   const res = await requestJson<{ data: WeKnoraKnowledge }>(
     'POST',
@@ -535,7 +546,7 @@ export async function wkCreateManualKnowledge(
       body: {
         title: params.title,
         content: params.content,
-        status: 'publish',
+        status: params.status ?? 'publish',
         tag_ids: params.tagId ? [params.tagId] : undefined,
         channel: params.channel || 'web',
       },

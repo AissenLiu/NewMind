@@ -61,7 +61,7 @@ export default function NotesPageClient() {
   if (loading) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[var(--surface-canvas)] text-[13px] text-gray-400">
-        正在校验本地授权...
+        正在打开笔记...
       </div>
     );
   }

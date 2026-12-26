@@ -41,11 +41,7 @@ export async function GET() {
         subtasks: parseSubtasks(row.subtasks),
         reminder_time: row.reminder_time,
         reminder_type: row.reminder_type,
-        bot_id: row.bot_id,
         is_reminded: Boolean(row.is_reminded),
-        bot_mentions: row.bot_mentions || null,
-        bot_mention_all: Boolean(row.bot_mention_all),
-        bot_custom_message: row.bot_custom_message || null,
         is_pinned: Boolean(row.is_pinned),
         tag_text: row.tag_text || null,
         tag_color: row.tag_color || null,
@@ -77,7 +73,7 @@ export async function GET() {
     return NextResponse.json(taskGroups);
   } catch (error) {
     console.error('Failed to fetch tasks:', error);
-    return NextResponse.json({ error: 'Failed to fetch tasks' }, { status: 500 });
+    return NextResponse.json({ error: '加载待办失败，请稍后重试' }, { status: 500 });
   }
 }
 
@@ -95,10 +91,6 @@ export async function POST(req: NextRequest) {
       subtasks,
       reminder_time,
       reminder_type,
-      bot_id,
-      bot_mentions,
-      bot_mention_all,
-      bot_custom_message,
       is_pinned,
       tag_text,
       tag_color,
@@ -113,10 +105,9 @@ export async function POST(req: NextRequest) {
     await db.run(
       `INSERT INTO tasks (
         id, text, completed, date, sort_order, created_at, completed_at, subtasks,
-        reminder_time, reminder_type, bot_id, is_reminded,
-        bot_mentions, bot_mention_all, bot_custom_message,
+        reminder_time, reminder_type, is_reminded,
         is_pinned, tag_text, tag_color
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         text,
@@ -128,11 +119,7 @@ export async function POST(req: NextRequest) {
         serializeSubtasks(parsedSubtasks),
         reminder_time || null,
         reminder_type || null,
-        bot_id || null,
         0,
-        bot_mentions || null,
-        bot_mention_all ? 1 : 0,
-        bot_custom_message || null,
         is_pinned ? 1 : 0,
         tag_text || null,
         tag_color || null,
@@ -161,11 +148,7 @@ export async function POST(req: NextRequest) {
         subtasks: parsedSubtasks,
         reminder_time: reminder_time || null,
         reminder_type: reminder_type || null,
-        bot_id: bot_id || null,
         is_reminded: false,
-        bot_mentions: bot_mentions || null,
-        bot_mention_all: Boolean(bot_mention_all),
-        bot_custom_message: bot_custom_message || null,
         is_pinned: Boolean(is_pinned),
         tag_text: tag_text || null,
         tag_color: tag_color || null,
@@ -174,6 +157,6 @@ export async function POST(req: NextRequest) {
     );
   } catch (error) {
     console.error('Failed to create task:', error);
-    return NextResponse.json({ error: 'Failed to create task' }, { status: 500 });
+    return NextResponse.json({ error: '添加待办失败，请稍后重试' }, { status: 500 });
   }
 }

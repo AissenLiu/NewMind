@@ -51,7 +51,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(payload);
   } catch (error) {
     console.error('Failed to fetch countdowns:', error);
-    return NextResponse.json({ error: 'Failed to fetch countdowns' }, { status: 500 });
+    return NextResponse.json({ error: '加载倒计时失败，请稍后重试' }, { status: 500 });
   }
 }
 
@@ -65,7 +65,7 @@ export async function POST(req: NextRequest) {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
 
     if (!name) {
-      return NextResponse.json({ error: '倒计时名称不能为空' }, { status: 400 });
+      return NextResponse.json({ error: '请填写倒计时名称' }, { status: 400 });
     }
 
     const mode = normalizeMode(body.mode);
@@ -78,13 +78,16 @@ export async function POST(req: NextRequest) {
     const isActive = body.is_active === undefined ? true : Boolean(body.is_active);
 
     if (mode === 'target' && !targetAt) {
-      return NextResponse.json({ error: '指定日期模式下，必须填写目标时间' }, { status: 400 });
+      return NextResponse.json({ error: '请选择目标时间' }, { status: 400 });
     }
     if (mode === 'cycle' && !cycleType) {
-      return NextResponse.json({ error: '固定周期模式下，必须填写周期类型' }, { status: 400 });
+      return NextResponse.json({ error: '请选择重复周期' }, { status: 400 });
     }
     if (mode === 'cycle' && !cycleValue) {
-      return NextResponse.json({ error: '固定周期模式下，必须填写周期值' }, { status: 400 });
+      return NextResponse.json(
+        { error: cycleType === 'weekly' ? '请至少选择一天' : '请填写每月几号（1-31）' },
+        { status: 400 }
+      );
     }
 
     await db.run(
@@ -134,6 +137,6 @@ export async function POST(req: NextRequest) {
     );
   } catch (error) {
     console.error('Failed to create countdown:', error);
-    return NextResponse.json({ error: 'Failed to create countdown' }, { status: 500 });
+    return NextResponse.json({ error: '创建倒计时失败，请稍后重试' }, { status: 500 });
   }
 }

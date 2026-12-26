@@ -2,68 +2,14 @@ mod updater;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
-const ICON_GRAPHITE: &[u8] = include_bytes!("../icons/variants/graphite.png");
-const ICON_PORCELAIN: &[u8] = include_bytes!("../icons/variants/porcelain.png");
-const ICON_COBALT: &[u8] = include_bytes!("../icons/variants/cobalt.png");
-const ICON_AURORA: &[u8] = include_bytes!("../icons/variants/aurora.png");
-const ICON_SUNSET: &[u8] = include_bytes!("../icons/variants/sunset.png");
-const ICON_MIDNIGHT: &[u8] = include_bytes!("../icons/variants/midnight.png");
 #[cfg(target_os = "macos")]
 const TRAY_TEMPLATE_ICON: &[u8] = include_bytes!("../icons/tray-template.png");
-
-fn resolve_icon_bytes(icon_id: &str) -> &'static [u8] {
-    match icon_id {
-        "porcelain" => ICON_PORCELAIN,
-        "cobalt" => ICON_COBALT,
-        "aurora" => ICON_AURORA,
-        "sunset" => ICON_SUNSET,
-        "midnight" => ICON_MIDNIGHT,
-        _ => ICON_GRAPHITE,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn set_macos_dock_icon(app: &AppHandle, bytes: &'static [u8]) {
-    let _ = app.run_on_main_thread(move || {
-        use objc2::{AnyThread, MainThreadMarker};
-        use objc2_app_kit::{NSApplication, NSImage};
-        use objc2_foundation::NSData;
-
-        if let Some(mtm) = MainThreadMarker::new() {
-            let data = NSData::with_bytes(bytes);
-            if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
-                let ns_app = NSApplication::sharedApplication(mtm);
-                unsafe {
-                    ns_app.setApplicationIconImage(Some(&image));
-                }
-            }
-        }
-    });
-}
-
-#[tauri::command]
-fn set_app_icon(app: AppHandle, icon_id: String) -> Result<(), String> {
-    let bytes = resolve_icon_bytes(&icon_id);
-    let image = Image::from_bytes(bytes).map_err(|e| format!("加载图标失败: {}", e))?;
-
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_icon(image.clone());
-    }
-    #[cfg(not(target_os = "macos"))]
-    if let Some(tray) = app.tray_by_id("main-tray") {
-        let _ = tray.set_icon(Some(image));
-    }
-
-    #[cfg(target_os = "macos")]
-    set_macos_dock_icon(&app, bytes);
-
-    Ok(())
-}
 
 // 全局持有 Node.js 子进程句柄
 static SERVER_PROCESS: Mutex<Option<std::process::Child>> = Mutex::new(None);
@@ -356,7 +302,6 @@ pub fn run() {
     let port: u16 = if cfg!(debug_assertions) { 3000 } else { 38749 };
 
     let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init());
 
     // 桌面端单实例锁 + 自动更新插件
@@ -371,7 +316,6 @@ pub fn run() {
 
     let app = builder
         .invoke_handler(tauri::generate_handler![
-            set_app_icon,
             updater::get_app_version,
             updater::check_for_update,
             updater::install_available_update
@@ -401,7 +345,7 @@ pub fn run() {
                 }
             }
 
-            // ── 系统托盘：常驻保活提醒、剪切板与 MCP 服务 ────────────────
+            // ── 系统托盘：常驻保活提醒与 AI 连接服务 ────────────────
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let update_item = MenuItem::with_id(app, "check_update", "检查更新...", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "彻底退出", true, None::<&str>)?;

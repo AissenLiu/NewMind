@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { getDb, getWeKnoraDataDir } from '@/lib/db';
+import { resolveModelForScene } from '@/lib/models/registry';
 import { getKbSettings } from '@/lib/weknora/settings';
 import type { EngineRuntimeStatus } from '@/lib/weknora/types';
 
@@ -52,13 +53,13 @@ const IDLE_SLEEP_MS = (() => {
 })();
 
 const globalForWeKnora = globalThis as unknown as {
-  __focusflowWeKnoraState?: RuntimeState;
+  __newmindWeKnoraState?: RuntimeState;
 };
 
 function getState(): RuntimeState {
-  if (!globalForWeKnora.__focusflowWeKnoraState) {
+  if (!globalForWeKnora.__newmindWeKnoraState) {
     const port = Number(process.env.WEKNORA_PORT || 38750) || 38750;
-    globalForWeKnora.__focusflowWeKnoraState = {
+    globalForWeKnora.__newmindWeKnoraState = {
       child: null,
       startPromise: null,
       lastError: null,
@@ -72,7 +73,7 @@ function getState(): RuntimeState {
       idleTimer: null,
     };
   }
-  return globalForWeKnora.__focusflowWeKnoraState;
+  return globalForWeKnora.__newmindWeKnoraState;
 }
 
 export function invalidateEngineHealthCache(): void {
@@ -178,16 +179,11 @@ async function buildSsrfWhitelist(): Promise<string> {
 
   try {
     const [kbSettings, db] = await Promise.all([getKbSettings(), getDb()]);
-    const core = (await db.get('SELECT api_base FROM settings WHERE id = 1')) as
-      | { api_base?: string }
-      | undefined;
-
     const providers = (await db
       .all('SELECT api_base FROM ai_providers')
       .catch(() => [])) as Array<{ api_base?: string }>;
 
     const urls = [
-      core?.api_base,
       kbSettings.ollamaBaseUrl,
       kbSettings.embeddingApiBase,
       kbSettings.rerankApiBase,
@@ -254,7 +250,7 @@ export function loadOrCreateEngineSecrets(): EngineSecrets {
           aesKey: parsed.aesKey,
           signingKey: parsed.signingKey,
           jwtSecret: parsed.jwtSecret,
-          adminUsername: parsed.adminUsername || 'focusflow',
+          adminUsername: parsed.adminUsername || 'newmind',
           adminEmail: parsed.adminEmail,
           adminPassword: parsed.adminPassword,
         };
@@ -269,9 +265,9 @@ export function loadOrCreateEngineSecrets(): EngineSecrets {
     aesKey: randomBytes(16).toString('hex'),
     signingKey: randomBytes(32).toString('hex'),
     jwtSecret: randomBytes(32).toString('hex'),
-    adminUsername: 'focusflow',
-    adminEmail: 'admin@focusflow.local',
-    adminPassword: `Ff_${randomBytes(18).toString('base64url')}9!`,
+    adminUsername: 'newmind',
+    adminEmail: 'admin@newmind.local',
+    adminPassword: `Nm_${randomBytes(18).toString('base64url')}9!`,
   };
 
   writeFileSync(secretsPath, JSON.stringify(secrets, null, 2), { encoding: 'utf8', mode: 0o600 });
@@ -332,6 +328,7 @@ export async function stopEmbeddedEngine(): Promise<void> {
   state.startPromise = null;
   state.ssrfWhitelist = '';
   state.healthCache = null;
+  (globalThis as unknown as { __newmindWeKnoraAuth?: unknown }).__newmindWeKnoraAuth = undefined;
 
   if (child && !child.killed) {
     await new Promise<void>((resolve) => {
@@ -387,13 +384,13 @@ export async function ensureEngineRunning(): Promise<{
 
   if (kbSettings.engineMode === 'external') {
     if (!kbSettings.externalBaseUrl) {
-      throw new Error('外部知识库服务地址未配置，请先在「设置 → 大模型与知识库设置」中填写');
+      throw new Error('请先在「设置 → AI 模型」中填写外部知识库地址');
     }
     const ok = await checkHealth(kbSettings.externalBaseUrl, 3000);
     if (!ok) {
       state.healthCache = null;
       throw new Error(
-        `无法连接到外部知识库服务 (${kbSettings.externalBaseUrl})，请确认服务已启动且地址可访问`
+        '无法连接外部知识库服务，请检查服务是否已启动或地址是否正确'
       );
     }
     state.healthCache = {
@@ -439,8 +436,9 @@ export async function ensureEngineRunning(): Promise<{
 
   const runtimeDir = resolveWeKnoraRuntimeDir();
   if (!runtimeDir) {
+    console.error('[weknora] runtime binary not found (run `npm run kb:build-engine` in dev)');
     const errMsg =
-      '未找到内置知识库引擎二进制文件。本地开发请先执行 `npm run kb:build-engine` 编译引擎，或在设置中切换为连接外部知识库服务。';
+      '缺少本地知识库运行组件，请重新安装应用，或在设置中改用外部知识库服务。';
     state.lastError = errMsg;
     throw new Error(errMsg);
   }
@@ -520,20 +518,22 @@ export async function ensureEngineRunning(): Promise<{
         if (state.child === child) {
           state.child = null;
         }
-        exitedEarly = `本地知识库引擎进程已退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
+        console.error(`[weknora] process exited early (code=${code ?? 'null'}, signal=${signal ?? 'null'})`);
+        exitedEarly = '本地知识库服务意外中断，请尝试重新启动';
       });
 
       child.once('error', (err) => {
-        exitedEarly = `启动本地知识库引擎进程失败: ${err.message}`;
+        console.error('[weknora] failed to spawn process:', err);
+        exitedEarly = '本地知识库服务启动失败，请重试';
       });
 
       const deadline = Date.now() + 25000;
       while (Date.now() < deadline) {
         if (exitedEarly) {
           const tail = state.recentLogs.slice(-6).join(' | ');
-          const msg = tail ? `${exitedEarly} — ${tail}` : exitedEarly;
-          state.lastError = msg;
-          throw new Error(msg);
+          if (tail) console.error('[weknora] recent stderr/stdout:', tail);
+          state.lastError = exitedEarly;
+          throw new Error(exitedEarly);
         }
         if (await checkHealth(activeBaseUrl, 800)) {
           state.lastError = null;
@@ -553,7 +553,8 @@ export async function ensureEngineRunning(): Promise<{
       }
 
       const tail = state.recentLogs.slice(-6).join(' | ');
-      const timeoutMsg = `本地知识库引擎启动超时（25s）${tail ? `：${tail}` : ''}`;
+      if (tail) console.error('[weknora] startup timed out, recent logs:', tail);
+      const timeoutMsg = '本地知识库服务启动超时，请稍后重试';
       state.lastError = timeoutMsg;
       await stopEmbeddedEngine();
       throw new Error(timeoutMsg);
@@ -567,11 +568,12 @@ export async function ensureEngineRunning(): Promise<{
 }
 
 export async function getEngineStatus(): Promise<EngineRuntimeStatus> {
-  const kbSettings = await getKbSettings();
-  const db = await getDb();
-  const coreSettings = (await db.get('SELECT api_key, model FROM settings WHERE id = 1')) as
-    | { api_key?: string; model?: string }
-    | undefined;
+  const [kbSettings, chatSpec, embedSpec, rerankSpec] = await Promise.all([
+    getKbSettings(),
+    resolveModelForScene('chat_main'),
+    resolveModelForScene('embedding'),
+    resolveModelForScene('rerank'),
+  ]);
 
   const runtimeDir = resolveWeKnoraRuntimeDir();
   const manifest = readWeKnoraManifest(runtimeDir);
@@ -581,18 +583,9 @@ export async function getEngineStatus(): Promise<EngineRuntimeStatus> {
   const baseUrl = isExternal ? kbSettings.externalBaseUrl : getEmbeddedBaseUrl();
   const healthy = baseUrl ? await checkHealth(baseUrl, 1200) : false;
 
-  const embeddingConfigured = Boolean(
-    kbSettings.embeddingModel &&
-      (kbSettings.embeddingSource === 'local' ||
-        kbSettings.embeddingApiKey ||
-        coreSettings?.api_key)
-  );
-  const rerankConfigured = Boolean(
-    kbSettings.rerankEnabled &&
-      kbSettings.rerankModel &&
-      (kbSettings.rerankSource === 'local' || kbSettings.rerankApiKey || coreSettings?.api_key)
-  );
-  const chatConfigured = Boolean(coreSettings?.api_key && coreSettings?.model);
+  const embeddingConfigured = Boolean(embedSpec?.model);
+  const rerankConfigured = Boolean(rerankSpec?.model);
+  const chatConfigured = Boolean(chatSpec?.model);
 
   return {
     mode: kbSettings.engineMode,

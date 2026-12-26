@@ -11,7 +11,7 @@ export async function GET() {
     return NextResponse.json(settings);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '读取配置失败' },
+      { error: err instanceof Error ? err.message : '读取设置失败' },
       { status: 500 }
     );
   }
@@ -22,7 +22,7 @@ export async function PATCH(request: Request) {
     const license = await getLicenseStatus();
     if (!license.active) {
       return NextResponse.json(
-        { error: 'Context Lake 自动化配置需要 NewMind Pro 专业版授权' },
+        { error: '修改 AI 连接与隐私设置需要开通 NewMind Pro' },
         { status: 403 }
       );
     }
@@ -32,7 +32,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json(updated);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '保存配置失败' },
+      { error: err instanceof Error ? err.message : '保存设置失败' },
       { status: 400 }
     );
   }

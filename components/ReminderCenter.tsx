@@ -14,7 +14,7 @@ type TaskLike = {
   text: string;
   completed: boolean;
   reminder_time?: string | null;
-  reminder_type?: 'popup' | 'robot' | 'none' | null;
+  reminder_type?: 'popup' | 'none' | null;
   is_reminded?: boolean;
 };
 
@@ -92,7 +92,7 @@ export default function ReminderCenter() {
           },
           ...prev.slice(0, 4),
         ]);
-        void sendDesktopNotification('待办到期提醒', `${task.text}（计划 ${formattedTime}）`);
+        void sendDesktopNotification('待办提醒', `${task.text} · ${formattedTime}`);
         notifyTasksChanged();
       }
       return nextFutureMs;

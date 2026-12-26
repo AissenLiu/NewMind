@@ -59,36 +59,36 @@ const AGENT_ENUM = z.enum([
 ]);
 
 /**
- * 注册 NewMind One Brain 精简 MCP 核心工具集：
+ * 注册 NewMind 精简 MCP 核心工具集：
  * - readonly 模式：4 个只读工具（recall_context / read_item / get_working_state / brain_context）
- * - brain 标准模式：7 个核心工具（省 Token、不迷路，支持五层统一召回与按层精准定向）
+ * - brain 标准模式：6 个核心工具（支持 4 个数据源统一召回与按层定向）
  */
 export function registerBrainCoreTools(
   server: McpServer,
   options: { readOnly?: boolean } = {}
 ) {
-  // 1. 王牌统一窗口：跨五层联合召回（既支持模糊语义搜索，也支持按日期/Agent/来源精准过滤）
+  // 1. 统一检索窗口：跨 4 个数据源联合召回（支持关键词/语义搜索，也支持按日期/Agent/来源过滤）
   server.registerTool(
     'recall_context',
     {
-      title: '检索个人上下文（AI 会话 / 笔记 / 知识库 / 待办）',
+      title: '搜索全部本地资料（AI 对话 / 笔记 / 知识库 / 待办）',
       description:
-        '统一检索窗口：基于 SQLite 双语 FTS5 与 WeKnora 语义检索，支持关键词搜索、date_from/date_to 日期范围与 agent_type 客户端筛选（按日期或 Agent 查记录时 query 可留空）。如需查看完整原文或完整对话记录，用返回的 layer 与 id 调用 read_item，并附带 open_url 方便用户一键打开。',
+        '统一搜索入口：支持关键词或语义搜索，也支持按 date_from/date_to 日期范围与 agent_type 工具筛选（按日期或工具查历史时 query 可留空）。如需查看完整内容或完整对话记录，用返回的 layer 与 id 调用 read_item，并附带 open_url 方便用户打开。',
       inputSchema: z.object({
         query: z
           .string()
           .optional()
           .default('')
-          .describe('要检索的问题或关键词（按日期范围或 agent_type 精准查询时可留空）'),
+          .describe('要搜索的问题或关键词（按日期范围或 agent_type 查询时可留空）'),
         project: z
           .string()
           .optional()
-          .describe('可选：当前项目名或本地目录路径（用于优先命中当前项目会话与资料）'),
+          .describe('可选：当前项目名或本地目录路径（优先匹配当前项目的对话与资料）'),
         layers: z
           .array(LAYER_ENUM)
           .optional()
           .describe(
-            '可选：显式指定只查哪些来源（sessions=AI会话, notes=笔记, kb=知识库, tasks=待办）'
+            '可选：指定只查哪些来源（sessions=AI对话, notes=笔记, kb=知识库, tasks=待办）'
           ),
         date_from: z
           .string()
@@ -99,7 +99,7 @@ export function registerBrainCoreTools(
           .optional()
           .describe('可选：结束日期 YYYY-MM-DD（含当日）'),
         agent_type: AGENT_ENUM.optional().describe(
-          '可选：仅过滤特定 AI 客户端的历史会话（如 claude_code / cursor / antigravity / codex / workbuddy）'
+          '可选：仅筛选特定 AI 工具的历史对话（如 claude_code / cursor / antigravity / codex / workbuddy）'
         ),
         mode: z
           .enum(['compact', 'deep'])
@@ -124,27 +124,27 @@ export function registerBrainCoreTools(
         });
         return jsonResult(res);
       } catch (err) {
-        return failure(err instanceof Error ? err.message : '上下文召回失败');
+        return failure(err instanceof Error ? err.message : '搜索本地资料失败');
       }
     }
   );
 
-  // 2. 穿透直达任意一层读完整详情
+  // 2. 查看单条搜索结果的完整正文
   server.registerTool(
     'read_item',
     {
-      title: '读取单条上下文完整原文',
+      title: '查看完整内容',
       description:
-        '根据 recall_context 返回的 layer 与 id（或从某条记忆的 citation.origin_layer / origin_ref_id 溯源），穿透读取完整原文：整篇笔记 Markdown、知识库文档正文分页、完整脱敏的 AI 会话对话轮次、记忆详情或待办详情，并返回本机直达链接 open_url。',
+        '根据 recall_context 返回的 layer 与 id 读取完整内容：整篇笔记、知识库文档正文分页、已做隐私保护的 AI 对话完整记录或待办详情，并返回打开链接 open_url。',
       inputSchema: z.object({
         layer: LAYER_ENUM.describe('目标来源：tasks / notes / kb / sessions / brain'),
-        id: z.string().describe('recall_context 返回的条目 id，或记忆的 origin_ref_id'),
+        id: z.string().describe('recall_context 返回的条目 id'),
         page: z
           .number()
           .int()
           .min(1)
           .optional()
-          .describe('可选：长文档或长 AI 会话的分页页码（从 1 开始）'),
+          .describe('可选：长文档或长 AI 对话的分页页码（从 1 开始）'),
       }),
       annotations: ANNOTATION_READ,
     },
@@ -163,13 +163,13 @@ export function registerBrainCoreTools(
     }
   );
 
-  // 3. L1 实时工作态
+  // 3. 当前工作概览
   server.registerTool(
     'get_working_state',
     {
-      title: '读取当前实时工作态（待办 + 剪切板 + 置顶红线）',
+      title: '查看当前工作（待办 + 置顶笔记 + 近期 AI 对话）',
       description:
-        '一键获取用户今天的日期、近期未完成待办、最近剪切板片段及当前项目的置顶红线规则。',
+        '获取用户今天的日期、近期未完成待办、置顶笔记及最近的 AI 对话摘要，方便快速了解手头正在做的事。',
       inputSchema: z.object({
         project: z.string().optional().describe('可选：当前项目名或目录路径'),
       }),
@@ -181,17 +181,17 @@ export function registerBrainCoreTools(
           await getWorkingState({ project: args.project, enforceAccessPolicy: true })
         );
       } catch (err) {
-        return failure(err instanceof Error ? err.message : '获取实时工作态失败');
+        return failure(err instanceof Error ? err.message : '获取当前工作概览失败');
       }
     }
   );
 
-  // 4. 查看 Context 网关状态与活跃项目列表
+  // 4. 查看资料与项目概览
   server.registerTool(
     'brain_context',
     {
-      title: '查看 NewMind 上下文网关与活跃项目状态',
-      description: '返回当前可用数据源列表、权限策略以及自动识别的活跃项目与本地会话统计。',
+      title: '查看资料与项目概览',
+      description: '返回当前可用资料来源、访问权限设置，以及自动识别的项目与 AI 对话统计。',
       inputSchema: z.object({}),
       annotations: ANNOTATION_READ,
     },
@@ -238,7 +238,7 @@ export function registerBrainCoreTools(
           })),
         });
       } catch (err) {
-        return failure(err instanceof Error ? err.message : '读取上下文状态失败');
+        return failure(err instanceof Error ? err.message : '读取资料概览失败');
       }
     }
   );
@@ -247,17 +247,17 @@ export function registerBrainCoreTools(
     return;
   }
 
-  // 5. 沉淀长文至 L2 双链笔记
+  // 5. 保存为笔记
   server.registerTool(
     'capture_note',
     {
-      title: '沉淀一篇 L2 双链笔记',
+      title: '保存为笔记',
       description:
-        '当用户要求把调研结论、方案设计、排错复盘等长内容沉淀为结构化笔记时调用，支持 Markdown 与 [[双向链接]]。',
+        '将整理好的调研结论、方案或复盘直接保存为工作台笔记，支持自动归入指定文件夹。',
       inputSchema: z.object({
         title: z.string().min(1).max(160).describe('笔记标题'),
-        content: z.string().describe('Markdown 正文'),
-        folder: z.string().optional().describe('可选：文件夹路径，例如 "技术方案/NewMind"'),
+        content: z.string().describe('笔记正文'),
+        folder: z.string().optional().describe('可选：文件夹路径，例如 "工作项目/方案"'),
       }),
       annotations: ANNOTATION_WRITE,
     },
@@ -268,18 +268,18 @@ export function registerBrainCoreTools(
           getBrainSettings(),
         ]);
         if (!license.active) {
-          return failure('创建双链笔记需要激活 NewMind Pro 专业版授权');
+          return failure('创建笔记需要开通 NewMind Pro');
         }
         const policy = settings.access_policy;
         if (!policy.mcp_enabled || policy.write_mode !== 'full') {
           return failure(
-            policy.write_mode === 'review_only'
-              ? '权限拦截：当前为「建议写入」模式，仅允许写入待审记忆，禁止外部 AI 直接创建笔记'
-              : '权限拦截：当前为只读模式，禁止外部 AI 创建笔记'
+            !policy.mcp_enabled
+              ? '已暂停外部 AI 访问，请先在「AI 连接 → 权限与隐私」中恢复开启'
+              : '当前为仅允许读取模式，不允许外部 AI 创建笔记'
           );
         }
         if (!isLayerAllowed('notes', policy)) {
-          return failure(`权限拦截：来源「${LAYER_DISPLAY_NAME.notes}」已禁止外部 AI 访问`);
+          return failure(`你已关闭「${LAYER_DISPLAY_NAME.notes}」的外部 AI 访问权限`);
         }
         let folderId: string | null = null;
         if (args.folder && args.folder.trim()) {
@@ -308,12 +308,12 @@ export function registerBrainCoreTools(
     }
   );
 
-  // 7. 轻量操作 L1 待办
+  // 6. 管理待办
   server.registerTool(
     'manage_tasks',
     {
-      title: '轻量管理 L1 今日待办',
-      description: '支持新增待办、标记完成/取消完成或查看今日未完成清单。',
+      title: '管理待办',
+      description: '支持新增待办、标记完成/取消完成或查看未完成待办列表。',
       inputSchema: z.object({
         action: z.enum(['list', 'create', 'complete', 'uncomplete']).describe('操作类型'),
         text: z.string().optional().describe('action=create 时的待办内容'),
@@ -328,10 +328,10 @@ export function registerBrainCoreTools(
         const settings = await getBrainSettings();
         const policy = settings.access_policy;
         if (!policy.mcp_enabled) {
-          return failure('权限拦截：NewMind MCP 服务已暂停');
+          return failure('已暂停外部 AI 访问，请先在「AI 连接 → 访问权限」中恢复开启');
         }
         if (!isLayerAllowed('tasks', policy)) {
-          return failure(`权限拦截：来源「${LAYER_DISPLAY_NAME.tasks}」已禁止外部 AI 访问`);
+          return failure(`你已关闭「${LAYER_DISPLAY_NAME.tasks}」的外部 AI 访问权限`);
         }
         if (args.action === 'list') {
           const tasks = await listTasks({ completed: false, limit: 25 });
@@ -351,15 +351,11 @@ export function registerBrainCoreTools(
           });
         }
         if (policy.write_mode !== 'full') {
-          return failure(
-            policy.write_mode === 'review_only'
-              ? '权限拦截：当前为「建议写入」模式，禁止外部 AI 直接修改待办'
-              : '权限拦截：当前为只读模式，禁止外部 AI 修改待办'
-          );
+          return failure('当前为仅允许读取模式，不允许外部 AI 修改待办');
         }
         if (args.action === 'create') {
           if (!args.text || !args.text.trim()) {
-            return failure('创建待办必须提供 text 内容');
+            return failure('请输入待办内容');
           }
           const created = await createTask({
             text: args.text.trim(),
@@ -369,7 +365,7 @@ export function registerBrainCoreTools(
           return jsonResult({ created });
         }
         if (!args.task_id) {
-          return failure('切换待办状态必须提供 task_id');
+          return failure('未指定要更新的待办');
         }
         const updated = await setTaskCompleted(args.task_id, args.action === 'complete');
         if (!updated) return failure('未找到对应待办');

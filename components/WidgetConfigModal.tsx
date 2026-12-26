@@ -73,7 +73,7 @@ export default function WidgetConfigModal({
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-              配置「{meta.title}」
+              设置「{meta.title}」
             </h2>
             <p className="text-[12px] text-gray-400 mt-0.5">{meta.subtitle}</p>
           </div>
@@ -121,10 +121,10 @@ export default function WidgetConfigModal({
               <div>
                 <label className="block text-[12px] font-medium text-gray-500 mb-1.5">
                   {salaryDraft.mode === 'monthly'
-                    ? '月薪金额（隐私隐藏）'
+                    ? '月薪'
                     : salaryDraft.mode === 'daily'
-                    ? '日薪金额（隐私隐藏）'
-                    : '时薪金额（隐私隐藏）'}
+                    ? '日薪'
+                    : '时薪'}
                 </label>
                 <div className="relative">
                   <input
@@ -177,7 +177,7 @@ export default function WidgetConfigModal({
             {salaryDraft.mode === 'monthly' && (
               <div>
                 <label className="block text-[12px] font-medium text-gray-500 mb-1.5">
-                  每月计薪工作日（默认 21.75 天）
+                  每月工作天数
                 </label>
                 <input
                   type="number"
@@ -242,7 +242,7 @@ export default function WidgetConfigModal({
                   stopPropagation
                   ariaLabel="扣除午休时间"
                 />
-                <span>扣除午休时间（午休期间进度暂停）</span>
+                <span>扣除午休时间</span>
               </div>
 
               {salaryDraft.hasLunchBreak && (
@@ -288,7 +288,7 @@ export default function WidgetConfigModal({
                 stopPropagation
                 ariaLabel="自动识别周末与法定节假日"
               />
-              <span>自动识别周末与法定节假日（休假日显示休假状态）</span>
+              <span>自动识别周末与法定节假日</span>
             </div>
           </div>
         )}
@@ -335,7 +335,7 @@ export default function WidgetConfigModal({
               </div>
             </div>
             <div className="rounded-xl bg-[var(--surface-subtle)] px-3.5 py-2.5 text-[12px] text-gray-500 tabular-nums">
-              每日饮水总目标：{waterDraft.dailyGoal * waterDraft.cupMl} ml（次日零点自动重置计数）
+              每日饮水总目标：{waterDraft.dailyGoal * waterDraft.cupMl} ml
             </div>
           </div>
         )}
@@ -343,14 +343,14 @@ export default function WidgetConfigModal({
         {widgetId === 'time_progress' && (
           <div className="space-y-2.5">
             <label className="block text-[12px] font-medium text-gray-500 mb-1">
-              选择需要展示的时间维度
+              选择要显示的进度
             </label>
             {(
               [
-                { key: 'showYear', label: '今年进度（按天实时推进）' },
+                { key: 'showYear', label: '今年进度' },
                 { key: 'showMonth', label: '本月进度' },
-                { key: 'showWeek', label: '本周进度（周一至周日）' },
-                { key: 'showDay', label: '今日进度（24 小时）' },
+                { key: 'showWeek', label: '本周进度' },
+                { key: 'showDay', label: '今日进度' },
               ] as const
             ).map((opt) => (
               <div
@@ -396,7 +396,7 @@ export default function WidgetConfigModal({
               />
             </div>
             <p className="text-[11.5px] text-gray-400">
-              倒计时条目与法定节假日快捷添加可在顶部切到「倒计时管理」标签页进行编辑。
+              可在顶部切换到「倒计时管理」添加或编辑倒计时。
             </p>
           </div>
         )}
@@ -416,7 +416,7 @@ export default function WidgetConfigModal({
             className="apple-btn-primary px-4 py-1.5 text-[12.5px]"
           >
             <Check className="w-3.5 h-3.5" />
-            {saving ? '保存中...' : '保存配置'}
+            {saving ? '保存中...' : '保存'}
           </button>
         </div>
       </div>

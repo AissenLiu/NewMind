@@ -35,6 +35,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true }, { status: 200 });
   } catch (error) {
     console.error('Failed to update task orders:', error);
-    return NextResponse.json({ error: 'Failed to update task orders' }, { status: 500 });
+    return NextResponse.json({ error: '更新待办排序失败，请稍后重试' }, { status: 500 });
   }
 }

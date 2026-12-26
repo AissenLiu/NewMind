@@ -39,7 +39,7 @@ export async function GET(request: Request) {
   try {
     const license = await getLicenseStatus();
     if (!license.active) {
-      return NextResponse.json({ error: '需要 NewMind Pro 专业版授权' }, { status: 403 });
+      return NextResponse.json({ error: '此功能需要开通 NewMind Pro' }, { status: 403 });
     }
 
     const url = new URL(request.url);
@@ -47,9 +47,12 @@ export async function GET(request: Request) {
     const range: ObserveRange = ['today', '7d', '30d', 'all'].includes(rangeParam)
       ? rangeParam
       : '7d';
+    const clientFilter = url.searchParams.get('client')?.trim() || '';
+    const limitParam = Number(url.searchParams.get('limit') || '120');
+    const logLimit = Number.isFinite(limitParam) ? Math.min(200, Math.max(10, Math.trunc(limitParam))) : 120;
 
     const payload = await getOrComputeCached({
-      key: `api:brain:observe:${range}`,
+      key: `api:brain:observe:${range}:${clientFilter}:${logLimit}`,
       ttlMs: 5_000,
       domains: ['brain', 'sessions', 'tasks', 'notes', 'kb', 'mcp'],
       loader: async () => {
@@ -123,7 +126,7 @@ export async function GET(request: Request) {
     let errorCount = 0;
     let knowledgeHits = 0;
 
-    const layerTotals: Record<Exclude<McpTraceLayer, 'brain'>, number> = {
+    const layerTotals: Record<McpTraceLayer, number> = {
       sessions: 0,
       notes: 0,
       kb: 0,
@@ -171,7 +174,7 @@ export async function GET(request: Request) {
       const durationMs = row.duration_ms ?? 0;
       durations.push(durationMs);
 
-      const client = (row.client_origin || 'MCP Client').trim() || 'MCP Client';
+      const client = (row.client_origin || '外部 AI').trim() || '外部 AI';
       const iso = sqliteUtcToIso(row.created_at);
       const parsedMs = Date.parse(iso);
       const localDate = new Date(parsedMs);
@@ -202,7 +205,6 @@ export async function GET(request: Request) {
 
       // Layer breakdown (仅统计当前 4 个真实数据源)
       for (const l of summary.layers_hit) {
-        if (l === 'brain') continue;
         const inc = summary.layer_counts?.[l] ?? 1;
         layerTotals[l] = (layerTotals[l] ?? 0) + inc;
       }
@@ -245,7 +247,7 @@ export async function GET(request: Request) {
       if (!ok) tAcc.errors += 1;
       tAcc.durationSum += durationMs;
 
-      if (logs.length < 120) {
+      if ((!clientFilter || client === clientFilter) && logs.length < logLimit) {
         logs.push({
           id: row.id,
           tool_name: row.tool_name,
@@ -333,7 +335,7 @@ export async function GET(request: Request) {
     return NextResponse.json(payload);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '读取观测数据失败' },
+      { error: err instanceof Error ? err.message : '读取访问记录失败' },
       { status: 500 }
     );
   }

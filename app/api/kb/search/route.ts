@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
 
     const query = typeof body.query === 'string' ? body.query.trim() : '';
     if (!query) {
-      return NextResponse.json({ error: '请输入检索关键词或问题' }, { status: 400 });
+      return NextResponse.json({ error: '请输入搜索关键词或问题' }, { status: 400 });
     }
 
     let kbIds = Array.isArray(body.kbIds)
@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : '混合检索失败' },
+      { error: error instanceof Error ? error.message : '搜索失败，请稍后重试' },
       { status: 500 }
     );
   }

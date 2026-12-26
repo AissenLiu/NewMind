@@ -27,8 +27,9 @@ export async function GET(request: Request) {
     const info = await getBackupEnvironmentInfo();
     return NextResponse.json(info);
   } catch (err) {
+    console.error('[backup GET] failed:', err);
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '生成整库快照失败' },
+      { error: '导出备份失败，请稍后重试' },
       { status: 500 }
     );
   }
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
       const form = await request.formData();
       const file = form.get('file');
       if (!(file instanceof File)) {
-        return NextResponse.json({ error: '请上传 .newmind-backup.zip 文件' }, { status: 400 });
+        return NextResponse.json({ error: '请选择有效的 NewMind 备份文件（.zip）' }, { status: 400 });
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
       const inspected = inspectBackupZip(bytes);
@@ -52,7 +53,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     if (body?.action === 'export_to_dir' && typeof body?.targetDir === 'string') {
       if (!body.targetDir.trim()) {
-        return NextResponse.json({ error: '请填写归档备份目录路径' }, { status: 400 });
+        return NextResponse.json({ error: '请先填写备份保存路径' }, { status: 400 });
       }
       const res = await exportBackupToDirectory(body.targetDir);
       return NextResponse.json(res);
@@ -60,8 +61,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: '不支持的备份操作' }, { status: 400 });
   } catch (err) {
+    console.error('[backup POST] failed:', err);
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '执行备份操作失败' },
+      { error: '备份保存失败，请检查文件夹路径是否有效且有写入权限' },
       { status: 500 }
     );
   }

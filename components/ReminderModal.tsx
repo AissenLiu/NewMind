@@ -9,10 +9,6 @@ export type ReminderType = 'popup' | 'none';
 export interface TaskReminderData {
   reminder_time?: string | null;
   reminder_type?: ReminderType | null;
-  bot_id?: string | null;
-  bot_mentions?: string | null;
-  bot_mention_all?: boolean;
-  bot_custom_message?: string | null;
 }
 
 interface ReminderModalProps {
@@ -52,17 +48,13 @@ export default function ReminderModal({ isOpen, onClose, onSave, initialData }: 
 
     const parsedDate = reminderType === 'none' ? null : new Date(reminderTime);
     if (reminderType !== 'none' && (!parsedDate || Number.isNaN(parsedDate.getTime()))) {
-      setErrorMsg('提醒时间格式无效');
+      setErrorMsg('请重新选择有效的提醒时间');
       return;
     }
 
     onSave({
       reminder_type: reminderType === 'none' ? null : 'popup',
       reminder_time: reminderType === 'none' || !parsedDate ? null : parsedDate.toISOString(),
-      bot_id: null,
-      bot_mentions: null,
-      bot_mention_all: false,
-      bot_custom_message: null,
     });
   };
 

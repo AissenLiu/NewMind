@@ -2,13 +2,7 @@ export type KbEngineMode = 'embedded' | 'external';
 export type KbModelSource = 'remote' | 'local';
 export type KbMcpAccess = 'private' | 'readonly' | 'readwrite';
 export type KbDocumentOrigin = 'ui' | 'mcp';
-export type KbRole =
-  | 'user'
-  | 'system_memories'
-  | 'system_notes'
-  | 'system_sessions'
-  | 'system_wiki';
-export type KbCloudParserProvider = 'none' | 'mineru_cloud' | 'weknora_cloud';
+export type KbRole = 'user' | 'system_notes' | 'system_sessions';
 
 export type KbSettings = {
   engineMode: KbEngineMode;
@@ -28,13 +22,9 @@ export type KbSettings = {
   vlmApiBase: string;
   vlmApiKey: string;
   vlmModel: string;
-  cloudParserProvider: KbCloudParserProvider;
-  cloudParserApiKey: string;
   ollamaBaseUrl: string;
-  sysMemoriesKbId: string;
   sysNotesKbId: string;
   sysSessionsKbId: string;
-  sysWikiKbId: string;
   weknoraEmbeddingModelId: string;
   weknoraChatModelId: string;
   weknoraRerankModelId: string;

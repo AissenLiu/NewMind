@@ -5,7 +5,7 @@ import { Moon, Sun } from 'lucide-react';
 
 type Theme = 'light' | 'dark';
 
-const STORAGE_KEY = 'focusflow-theme';
+const STORAGE_KEY = 'newmind-theme';
 
 function applyTheme(theme: Theme) {
   const root = document.documentElement;
@@ -40,19 +40,19 @@ export default function ThemeToggle({ collapsed = false }: { collapsed?: boolean
       title={`切换为${nextTheme === 'dark' ? '深色' : '浅色'}模式`}
       className={`w-full flex items-center ${
         collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
-      } py-[7px] rounded-[9px] text-[13px] font-medium text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-all`}
+      } h-[34px] rounded-[var(--radius-sm)] text-[13px] font-medium text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-colors cursor-pointer`}
       aria-label={`切换为${nextTheme === 'dark' ? '深色' : '浅色'}模式`}
     >
       <span className="flex items-center gap-2.5 min-w-0">
         {theme === 'dark' ? (
-          <Sun className="w-[16px] h-[16px] shrink-0" strokeWidth={1.9} />
+          <Sun className="w-4 h-4 shrink-0 text-gray-400" />
         ) : (
-          <Moon className="w-[16px] h-[16px] shrink-0" strokeWidth={1.9} />
+          <Moon className="w-4 h-4 shrink-0 text-gray-400" />
         )}
         {!collapsed && <span className="truncate">外观</span>}
       </span>
       {!collapsed && (
-        <span className="text-[11px] text-gray-400 shrink-0">
+        <span className="text-[12px] text-gray-400 shrink-0">
           {theme === 'dark' ? '深色' : '浅色'}
         </span>
       )}

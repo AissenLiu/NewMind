@@ -12,7 +12,7 @@ export async function GET() {
     return NextResponse.json(status);
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : '获取引擎状态失败' },
+      { error: error instanceof Error ? error.message : '获取知识库服务状态失败' },
       { status: 500 }
     );
   }
@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, status });
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : '操作引擎失败' },
+      { error: error instanceof Error ? error.message : '知识库服务操作失败，请稍后重试' },
       { status: 500 }
     );
   }

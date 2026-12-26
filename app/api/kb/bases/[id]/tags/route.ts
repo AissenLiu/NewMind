@@ -47,7 +47,7 @@ export async function DELETE(
     const { searchParams } = new URL(req.url);
     const tagId = searchParams.get('tagId') || '';
     if (!tagId) {
-      return NextResponse.json({ error: '缺少 tagId 参数' }, { status: 400 });
+      return NextResponse.json({ error: '请先选择要删除的标签' }, { status: 400 });
     }
     await deleteKbTag(id, tagId);
     return NextResponse.json({ success: true });

@@ -2,7 +2,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
 import { getBrainSettings } from '@/lib/brain/settings';
 import { isNotePrivate, redactForExternalLlm } from '@/lib/brain/privacy';
-import { checkDailyBudget, recordTokenUsage } from '@/lib/brain/ledger';
 import { resolveModelForScene } from '@/lib/models/registry';
 import {
   wkCreateKnowledgeBase,
@@ -18,7 +17,7 @@ import { getKbSettings, setKbPermission, updateKbSettings } from '@/lib/weknora/
 import { syncModelsToWeKnora } from '@/lib/weknora/service';
 import type { KbRole } from '@/lib/weknora/types';
 
-export type LakeEntityType = 'memory' | 'note' | 'session_summary' | 'wiki_snapshot';
+export type LakeEntityType = 'note' | 'session_summary';
 export type LakeSyncOp = 'upsert' | 'soft_delete' | 'restore' | 'hard_delete';
 export type SystemKbRole = Exclude<KbRole, 'user'>;
 
@@ -30,37 +29,22 @@ const SYSTEM_KB_SPECS: Record<
     chunkSize: number;
     chunkOverlap: number;
     wikiEnabled?: boolean;
-    settingsKey: 'sysMemoriesKbId' | 'sysNotesKbId' | 'sysSessionsKbId' | 'sysWikiKbId';
+    settingsKey: 'sysNotesKbId' | 'sysSessionsKbId';
   }
 > = {
-  system_memories: {
-    name: '__nm_sys_l5_memories__',
-    description: 'NewMind L5 系统托管记忆向量库（派生索引，可随时重建）',
-    chunkSize: 1400,
-    chunkOverlap: 0,
-    settingsKey: 'sysMemoriesKbId',
-  },
   system_notes: {
     name: '__nm_sys_l5_notes__',
-    description: 'NewMind L5 系统托管双链笔记向量库（派生索引，可随时重建）',
+    description: 'NewMind 系统托管笔记索引库（可随时重建）',
     chunkSize: 640,
     chunkOverlap: 120,
     settingsKey: 'sysNotesKbId',
   },
   system_sessions: {
     name: '__nm_sys_l5_sessions__',
-    description: 'NewMind L5 系统托管 AI 会话摘要向量库（派生索引，可随时重建）',
+    description: 'NewMind 系统托管 AI 对话摘要索引库（可随时重建）',
     chunkSize: 900,
     chunkOverlap: 100,
     settingsKey: 'sysSessionsKbId',
-  },
-  system_wiki: {
-    name: '__nm_sys_l5_wiki__',
-    description: 'NewMind L5 统一个人百科库（Auto-Wiki，One Brain 全脑词条网络）',
-    chunkSize: 800,
-    chunkOverlap: 120,
-    wikiEnabled: true,
-    settingsKey: 'sysWikiKbId',
   },
 };
 
@@ -69,10 +53,7 @@ function sha256(text: string): string {
 }
 
 function entityToRole(entityType: LakeEntityType): SystemKbRole {
-  if (entityType === 'memory') return 'system_memories';
-  if (entityType === 'note') return 'system_notes';
-  if (entityType === 'session_summary') return 'system_sessions';
-  return 'system_wiki';
+  return entityType === 'note' ? 'system_notes' : 'system_sessions';
 }
 
 /**
@@ -112,7 +93,7 @@ export async function ensureSystemKb(role: SystemKbRole): Promise<string> {
 
   const syncedModels = await syncModelsToWeKnora();
   if (!syncedModels.embeddingModelId) {
-    throw new Error('尚未配置 Embedding 向量模型，暂无法初始化 L5 语义索引库');
+    throw new Error('尚未配置向量模型，暂无法初始化智能索引库');
   }
 
   const created = await wkCreateKnowledgeBase({
@@ -218,46 +199,6 @@ async function buildEntityPayload(
   const db = await getDb();
   const settings = await getBrainSettings();
 
-  if (entityType === 'memory') {
-    const row = (await db.get(`SELECT * FROM brain_memories WHERE id = ?`, [entityId])) as
-      | Record<string, unknown>
-      | undefined;
-    if (!row || row.status !== 'active' || row.superseded_by) {
-      return { title: '', content: '', contentHash: '', shouldRemove: true };
-    }
-    if (String(row.privacy_level || 'normal') === 'local_only' && !isLocalEmbedding) {
-      return { title: '', content: '', contentHash: '', shouldRemove: true };
-    }
-
-    let tags: string[] = [];
-    try {
-      tags = JSON.parse(String(row.tags_json || '[]'));
-    } catch {}
-
-    const rawBody = [
-      `[${String(row.kind || 'fact')}] ${row.project_name ? `项目: ${row.project_name}` : '通用记忆'}`,
-      String(row.text || ''),
-      row.why ? `背景说明: ${String(row.why)}` : '',
-      tags.length > 0 ? `标签: ${tags.map((t) => `#${t}`).join(' ')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const safe = redactForExternalLlm(rawBody, {
-      enabled: settings.privacy_redact_enabled,
-      rules: settings.privacy_rules,
-      isLocalModel: isLocalEmbedding,
-    }).text;
-
-    const title = `MEM:${entityId.slice(0, 8)} ${String(row.text || '').split('\n')[0].slice(0, 60)}`;
-    return {
-      title,
-      content: safe,
-      contentHash: sha256(`${title}\n${safe}`),
-      shouldRemove: false,
-    };
-  }
-
   if (entityType === 'note') {
     const row = (await db.get(`SELECT id, title, content FROM notes WHERE id = ?`, [entityId])) as
       | { id: string; title: string; content: string }
@@ -312,8 +253,8 @@ async function buildEntityPayload(
     }
 
     const rawBody = [
-      `AI 会话摘要 (${String(row.agent_type || 'agent')})`,
-      row.project_name ? `所属项目: ${String(row.project_name)}` : '通用会话',
+      `AI 对话摘要 (${String(row.agent_type || 'agent')})`,
+      row.project_name ? `所属项目: ${String(row.project_name)}` : '通用对话',
       `标题: ${String(row.title || '')}`,
       '',
       summaryText,
@@ -325,7 +266,7 @@ async function buildEntityPayload(
       isLocalModel: isLocalEmbedding,
     }).text;
 
-    const title = `SESS:${entityId.slice(0, 8)} ${String(row.title || '会话摘要').slice(0, 72)}`;
+    const title = `SESS:${entityId.slice(0, 8)} ${String(row.title || '对话摘要').slice(0, 72)}`;
     return {
       title,
       content: safe,
@@ -418,12 +359,6 @@ async function processSingleQueueItem(
           [nowIso, item.entity_type, item.entity_id]
         );
       }
-      void recordTokenUsage({
-        category: 'embed_sync',
-        modelName: embedModelName,
-        isLocalModel: isLocalEmbedding,
-        savedByCache: 1,
-      });
       await db.run(`DELETE FROM brain_sync_queue WHERE id = ?`, [item.id]);
       return 'skipped';
     }
@@ -469,13 +404,6 @@ async function processSingleQueueItem(
         synced_at = excluded.synced_at`,
       [item.entity_type, item.entity_id, role, kbId, wkKnowledgeId, payload.contentHash, nowIso]
     );
-
-    void recordTokenUsage({
-      category: 'embed_sync',
-      modelName: embedModelName,
-      isLocalModel: isLocalEmbedding,
-      embedChars: payload.content.length,
-    });
 
     await db.run(`DELETE FROM brain_sync_queue WHERE id = ?`, [item.id]);
     return 'done';
@@ -576,17 +504,8 @@ export async function processLakeSyncBatch(options?: {
       processed,
       skipped,
       failed,
-      pausedReason: !embedSpec ? '尚未配置 Embedding 模型' : 'WeKnora 语义引擎未安装',
+      pausedReason: !embedSpec ? '尚未配置向量模型' : '本地智能搜索引擎未安装',
     };
-  }
-
-  // 预算护栏
-  const budget = await checkDailyBudget('embed', {
-    isLocalModel: embedSpec.isLocal,
-    isManual: options?.isManual ?? false,
-  });
-  if (!budget.allowed) {
-    return { processed, skipped, failed, pausedReason: budget.reason };
   }
 
   // 智能攒批：引擎处于休眠且非强制唤醒时，若无高优任务且积压 < 5 条且最早任务 < 10 分钟，则暂不唤醒
@@ -652,21 +571,13 @@ export async function gcSoftDeletedBindings(maxItems = 20): Promise<number> {
 }
 
 /**
- * 将尚未建立 WeKnora 派生索引的活跃记忆 / 笔记 / 会话摘要补录入 Outbox 队列（幂等）。
+ * 将尚未建立 WeKnora 派生索引的笔记 / 会话摘要补录入 Outbox 队列（幂等）。
  */
 export async function enqueueMissingLakeSyncs(limitPerLayer = 60): Promise<number> {
   const db = await getDb();
   let queued = 0;
 
-  const [missingMems, missingNotes, missingSessions] = await Promise.all([
-    db.all(
-      `SELECT m.id FROM brain_memories m
-       LEFT JOIN brain_index_bindings b ON b.entity_type = 'memory' AND b.entity_id = m.id
-       LEFT JOIN brain_sync_queue q ON q.entity_type = 'memory' AND q.entity_id = m.id
-       WHERE m.status = 'active' AND m.superseded_by IS NULL AND b.entity_id IS NULL AND q.entity_id IS NULL
-       LIMIT ?`,
-      [limitPerLayer]
-    ) as Promise<Array<{ id: string }>>,
+  const [missingNotes, missingSessions] = await Promise.all([
     db.all(
       `SELECT n.id FROM notes n
        LEFT JOIN brain_index_bindings b ON b.entity_type = 'note' AND b.entity_id = n.id
@@ -685,10 +596,6 @@ export async function enqueueMissingLakeSyncs(limitPerLayer = 60): Promise<numbe
     ) as Promise<Array<{ id: string }>>,
   ]);
 
-  for (const r of missingMems) {
-    await enqueueLakeSync({ entityType: 'memory', entityId: r.id, op: 'upsert', priority: 3, debounceSec: 0 });
-    queued++;
-  }
   for (const r of missingNotes) {
     await enqueueLakeSync({ entityType: 'note', entityId: r.id, op: 'upsert', priority: 3, debounceSec: 0 });
     queued++;
@@ -707,7 +614,6 @@ export async function getLakeSyncStatus(): Promise<{
   retryWait: number;
   pausedNoEngine: number;
   failed: number;
-  syncedMemories: number;
   syncedNotes: number;
   syncedSessions: number;
   softDeleted: number;
@@ -723,7 +629,6 @@ export async function getLakeSyncStatus(): Promise<{
   ]);
 
   const qMap = new Map(qRows.map((r) => [r.status, Number(r.c || 0)]));
-  let syncedMemories = 0;
   let syncedNotes = 0;
   let syncedSessions = 0;
   let softDeleted = 0;
@@ -732,8 +637,7 @@ export async function getLakeSyncStatus(): Promise<{
     if (r.sync_state === 'soft_deleted') {
       softDeleted += c;
     } else if (r.sync_state === 'synced') {
-      if (r.entity_type === 'memory') syncedMemories += c;
-      else if (r.entity_type === 'note') syncedNotes += c;
+      if (r.entity_type === 'note') syncedNotes += c;
       else if (r.entity_type === 'session_summary') syncedSessions += c;
     }
   }
@@ -744,7 +648,6 @@ export async function getLakeSyncStatus(): Promise<{
     retryWait: qMap.get('retry_wait') ?? 0,
     pausedNoEngine: qMap.get('paused_no_engine') ?? 0,
     failed: qMap.get('failed') ?? 0,
-    syncedMemories,
     syncedNotes,
     syncedSessions,
     softDeleted,

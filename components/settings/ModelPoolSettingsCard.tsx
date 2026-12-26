@@ -57,14 +57,14 @@ type EditingProvider = {
 const DISPLAY_SCENES: Array<{ scene: AiScene; badge: string }> = [
   { scene: 'chat_main', badge: '推荐配置' },
   { scene: 'embedding', badge: '语义搜索 · 可选' },
-  { scene: 'rerank', badge: '检索精排 · 可选' },
+  { scene: 'rerank', badge: '搜索排序优化 · 可选' },
   { scene: 'vlm', badge: '看图识 PDF · 可选' },
 ];
 
 const MODEL_CAT_LABEL: Record<RemoteModelItem['category'], string> = {
   chat: '对话',
-  embedding: '向量',
-  rerank: '重排',
+  embedding: '语义搜索',
+  rerank: '结果排序',
 };
 
 function classifyModelCategory(id: string): 'chat' | 'embedding' | 'rerank' {
@@ -96,8 +96,6 @@ export default function ModelPoolSettingsCard() {
   const [providers, setProviders] = useState<ProviderDto[]>([]);
   const [bindings, setBindings] = useState<Record<AiScene, AiSceneBindingRecord | null>>({
     chat_main: null,
-    brain_distill: null,
-    kb_wiki_chat: null,
     embedding: null,
     rerank: null,
     vlm: null,
@@ -161,7 +159,7 @@ export default function ModelPoolSettingsCard() {
 
   const fetchModelsForTarget = useCallback(async (target: EditingProvider) => {
     if (!target.api_base.trim()) {
-      setFetchError('请先填写接口地址 (Base URL)');
+      setFetchError('请先填写接口地址');
       return;
     }
     try {
@@ -182,15 +180,15 @@ export default function ModelPoolSettingsCard() {
       const data = await res.json();
       if (!data.ok) {
         setRemoteModels([]);
-        setFetchError(data.error || '未能拉取到模型列表');
+        setFetchError(data.error || '获取模型列表失败');
         return;
       }
       setRemoteModels((data.models || []) as RemoteModelItem[]);
       if ((data.models || []).length === 0) {
-        setFetchError('该接口返回了空的模型列表，可在下方手动添加');
+        setFetchError('未获取到可用模型，可在下方手动添加');
       }
     } catch (err) {
-      setFetchError(err instanceof Error ? err.message : '拉取模型列表失败');
+      setFetchError(err instanceof Error ? err.message : '获取模型列表失败');
     } finally {
       setFetchingModels(false);
     }
@@ -303,7 +301,7 @@ export default function ModelPoolSettingsCard() {
       setEditing(null);
       resetEditorAuxiliary();
       await load();
-      notify('模型供应商已保存');
+      notify('AI 服务商已保存');
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存失败', true);
     } finally {
@@ -312,7 +310,7 @@ export default function ModelPoolSettingsCard() {
   };
 
   const handleDeleteProvider = async (id: string, name: string) => {
-    if (!window.confirm(`确定移除「${name}」吗？相关模型绑定会一并清空。`)) return;
+    if (!window.confirm(`确定移除「${name}」吗？相关模型配置会一并清空。`)) return;
     const res = await fetch(`/api/models?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (res.ok) {
       await load();
@@ -330,7 +328,7 @@ export default function ModelPoolSettingsCard() {
       });
       const data = await res.json();
       if (!data.reachable) {
-        notify(`未检测到本机 Ollama (${data.baseUrl})，请确认已启动`, true);
+        notify('未检测到本地 Ollama，请确认服务已启动', true);
         return;
       }
       const names = (data.models as Array<{ name: string }>).map((m) => m.name);
@@ -341,7 +339,7 @@ export default function ModelPoolSettingsCard() {
         body: JSON.stringify({
           action: 'upsert_provider',
           id: existingOllama?.id,
-          name: '本机 Ollama',
+          name: '本地 Ollama',
           kind: 'ollama',
           api_base: data.baseUrl,
           models: names,
@@ -349,9 +347,9 @@ export default function ModelPoolSettingsCard() {
         }),
       });
       await load();
-      notify(`已接入本机 Ollama（发现 ${names.length} 个模型）`);
+      notify(`已接入本地 Ollama（发现 ${names.length} 个模型）`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : '探测 Ollama 失败', true);
+      notify(err instanceof Error ? err.message : '检测本地 Ollama 失败', true);
     } finally {
       setDiscoveringOllama(false);
     }
@@ -398,7 +396,7 @@ export default function ModelPoolSettingsCard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || '操作失败');
       if (data.status) setEngineStatus(data.status as EngineRuntimeStatus);
-      notify(action === 'stop' ? '本地语义引擎已暂停' : '本地语义引擎已就绪');
+      notify(action === 'stop' ? '本地搜索服务已暂停' : '本地搜索服务已就绪');
     } catch (err) {
       notify(err instanceof Error ? err.message : '操作失败', true);
     } finally {
@@ -428,15 +426,15 @@ export default function ModelPoolSettingsCard() {
         </div>
       )}
 
-      {/* 1. 模型供应商 */}
+      {/* 1. AI 服务商 */}
       <section className="apple-card p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
-              模型供应商
+              AI 服务商
             </h2>
             <p className="text-[12px] text-gray-400 mt-0.5">
-              API Key 仅保存在本机，填好地址和密钥后可自动拉取并勾选可用模型
+              API 密钥仅保存在本机，填好接口地址和 API 密钥后可获取并勾选可用模型
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -451,7 +449,7 @@ export default function ModelPoolSettingsCard() {
               ) : (
                 <Radar className="h-3.5 w-3.5" />
               )}
-              探测 Ollama
+              检测本地 Ollama
             </button>
             <button
               type="button"
@@ -459,12 +457,12 @@ export default function ModelPoolSettingsCard() {
               className="apple-btn-primary h-8 px-3 text-[12px]"
             >
               <Plus className="h-3.5 w-3.5" />
-              添加供应商
+              添加服务商
             </button>
           </div>
         </div>
 
-        {/* 添加/编辑供应商表单（自动拉取模型列表 + 勾选） */}
+        {/* 添加/编辑服务商表单（获取模型列表 + 勾选） */}
         {editing && (
           <form
             onSubmit={handleSaveProvider}
@@ -472,7 +470,7 @@ export default function ModelPoolSettingsCard() {
           >
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-semibold text-gray-900">
-                {editing.id ? '编辑供应商' : '新增模型供应商'}
+                {editing.id ? '编辑服务商' : '添加 AI 服务商'}
               </span>
               <button
                 type="button"
@@ -514,7 +512,7 @@ export default function ModelPoolSettingsCard() {
                 />
               </div>
               <div>
-                <label className="block text-[11.5px] text-gray-500 mb-1">Base URL</label>
+                <label className="block text-[11.5px] text-gray-500 mb-1">接口地址</label>
                 <input
                   value={editing.api_base}
                   onChange={(e) => setEditing({ ...editing, api_base: e.target.value })}
@@ -528,7 +526,7 @@ export default function ModelPoolSettingsCard() {
             {!editing.is_local && (
               <div>
                 <label className="block text-[11.5px] text-gray-500 mb-1">
-                  API Key {editing.id ? '（留空则沿用已保存密钥）' : ''}
+                  API 密钥{editing.id ? '（留空则保持不变）' : ''}
                 </label>
                 <input
                   type="password"
@@ -540,7 +538,7 @@ export default function ModelPoolSettingsCard() {
               </div>
             )}
 
-            {/* 自动拉取 + 勾选模型选择器 */}
+            {/* 获取模型列表 + 勾选模型选择器 */}
             <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -560,7 +558,7 @@ export default function ModelPoolSettingsCard() {
                   ) : (
                     <RefreshCw className="h-3.5 w-3.5" />
                   )}
-                  {fetchingModels ? '拉取中...' : remoteModels.length > 0 ? '刷新模型列表' : '自动拉取模型列表'}
+                  {fetchingModels ? '获取中...' : remoteModels.length > 0 ? '刷新模型列表' : '获取模型列表'}
                 </button>
               </div>
 
@@ -675,7 +673,7 @@ export default function ModelPoolSettingsCard() {
                       addCustomModel();
                     }
                   }}
-                  placeholder="如果列表未包含某个模型，可在此输入名称回车补充"
+                  placeholder="手动输入模型名称，按回车添加"
                   className="apple-input h-7.5 flex-1 text-[11.5px] font-mono"
                 />
                 <button
@@ -707,7 +705,7 @@ export default function ModelPoolSettingsCard() {
                   }
                   className="rounded accent-gray-900"
                 />
-                本机离线模型（免 API Key）
+                本地模型（无需 API 密钥）
               </label>
               <div className="flex items-center gap-2">
                 <button
@@ -734,7 +732,7 @@ export default function ModelPoolSettingsCard() {
 
         {providers.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--border-control)] py-7 text-center text-[12.5px] text-gray-400">
-            暂未添加模型供应商，点击右上角「添加供应商」或「探测 Ollama」即可配置
+            暂未配置 AI 服务商，点击右上角添加或检测本地 Ollama
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
@@ -754,7 +752,7 @@ export default function ModelPoolSettingsCard() {
                           : 'bg-[var(--surface-subtle)] text-gray-500'
                       }`}
                     >
-                      {p.is_local ? '本机免费' : '云端'}
+                      {p.is_local ? '本地' : '云端'}
                     </span>
                     {p.has_api_key && (
                       <code className="text-[10.5px] font-mono text-gray-400">{p.masked_api_key}</code>
@@ -781,7 +779,7 @@ export default function ModelPoolSettingsCard() {
                   <button
                     type="button"
                     onClick={() => openEditProvider(p)}
-                    title="编辑与勾选模型"
+                    title="编辑"
                     className="flex h-7 w-7 items-center justify-center rounded-md text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
@@ -801,14 +799,14 @@ export default function ModelPoolSettingsCard() {
         )}
       </section>
 
-      {/* 2. 主力对话模型（默认只露核心，高级模型与引擎按需展开） */}
+      {/* 2. 主力对话模型 */}
       <section className="apple-card p-6 space-y-4">
         <div>
           <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-gray-900">
             主力对话模型
           </h2>
           <p className="text-[12px] text-gray-400 mt-0.5">
-            配好这一个模型即可使用 AI 待办提取、知识库问答与自动 Wiki，保存后自动生效
+            配置后即可用于待办拆解、笔记润色与知识库问答和自动整理
           </p>
         </div>
 
@@ -817,7 +815,7 @@ export default function ModelPoolSettingsCard() {
             key={`chat_main:${bindings.chat_main?.provider_id || ''}:${bindings.chat_main?.model_name || ''}`}
             scene="chat_main"
             label={scenesMeta?.chat_main?.label || '主力对话模型'}
-            description={scenesMeta?.chat_main?.description || '用于待办拆解、资料问答与总结'}
+            description={scenesMeta?.chat_main?.description || '用于待办拆解、笔记润色与知识库问答和自动整理'}
             badge="推荐配置"
             providers={providers}
             providerMap={providerMap}
@@ -828,7 +826,7 @@ export default function ModelPoolSettingsCard() {
         </div>
       </section>
 
-      {/* 3. 高级模型能力与本地引擎（默认折叠，非极客零干扰） */}
+      {/* 3. 高级模型配置与本地搜索服务（默认折叠） */}
       <section className="apple-card overflow-hidden">
         <button
           type="button"
@@ -838,7 +836,7 @@ export default function ModelPoolSettingsCard() {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-[13.5px] font-semibold text-gray-900">
-                高级模型配置（向量 / 重排 / 视觉与本地引擎）
+                高级模型与本地搜索服务
               </span>
               {engineStatus && (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] text-gray-500">
@@ -847,12 +845,12 @@ export default function ModelPoolSettingsCard() {
                       engineStatus.healthy ? 'bg-emerald-500' : 'bg-gray-400'
                     }`}
                   />
-                  {engineStatus.healthy ? '引擎运行中' : '引擎休眠'}
+                  {engineStatus.healthy ? '服务运行中' : '服务已休眠'}
                 </span>
               )}
             </div>
             <p className="text-[11.5px] text-gray-400 mt-0.5">
-              可选增强：按需配置语义向量检索、重排精排、看图识 PDF 及手动控制本地引擎
+              按需配置语义搜索、结果排序、视觉识别与本地搜索服务
             </p>
           </div>
           {showAdvancedModels ? (
@@ -888,9 +886,9 @@ export default function ModelPoolSettingsCard() {
               <div className="flex items-center gap-3 min-w-0">
                 <Cpu className="h-4 w-4 text-gray-400 shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-gray-900">本地语义引擎</div>
+                  <div className="text-[13px] font-semibold text-gray-900">本地搜索服务</div>
                   <div className="text-[11.5px] text-gray-400 mt-0.5">
-                    默认按需自动启动，空闲 30 分钟自动休眠释放内存
+                    按需自动启动，空闲 30 分钟后自动休眠
                   </div>
                 </div>
               </div>
@@ -1041,7 +1039,7 @@ function SceneBindingRow({
           </div>
         ) : noCompatibleModels ? (
           <div className="apple-input h-8.5 flex-1 min-w-0 flex items-center text-[11.5px] text-amber-600 dark:text-amber-400 truncate">
-            该供应商未勾选{requiredCatName}模型，请先在上方供应商勾选
+            该服务商尚未启用{requiredCatName}模型，请先在上方编辑勾选
           </div>
         ) : (
           <select

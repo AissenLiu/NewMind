@@ -119,8 +119,8 @@ export default function NoteExplorerPane({
     e.preventDefault();
     e.stopPropagation();
     setDragOverTarget(null);
-    const noteId = e.dataTransfer.getData('application/x-focusflow-note');
-    const folderId = e.dataTransfer.getData('application/x-focusflow-folder');
+    const noteId = e.dataTransfer.getData('application/x-newmind-note');
+    const folderId = e.dataTransfer.getData('application/x-newmind-folder');
     if (noteId) {
       await onMoveNoteToFolder(noteId, targetFolderId);
     } else if (folderId && folderId !== targetFolderId) {
@@ -135,7 +135,9 @@ export default function NoteExplorerPane({
     const displayTitle =
       isActive && activeTitleDraft !== undefined
         ? activeTitleDraft.trim() || '无标题'
-        : note.title || '无标题';
+        : note.title === '未命名笔记' && !note.content.trim()
+          ? '无标题'
+          : note.title || '无标题';
 
     return (
       <div
@@ -143,11 +145,11 @@ export default function NoteExplorerPane({
         draggable={!inFavorites}
         onDragStart={(e) => {
           if (inFavorites) return;
-          e.dataTransfer.setData('application/x-focusflow-note', note.id);
+          e.dataTransfer.setData('application/x-newmind-note', note.id);
           e.dataTransfer.effectAllowed = 'move';
         }}
         style={{ paddingLeft: `${10 + depth * 14}px` }}
-        className={`group relative flex w-full items-center gap-1.5 rounded-lg py-[5px] pr-1.5 text-[13px] transition-colors ${
+        className={`group relative flex w-full items-center gap-1.5 rounded-[var(--radius-sm)] py-1.5 pr-1.5 text-[13px] transition-colors ${
           isActive
             ? 'bg-[var(--surface-sidebar-active)] font-medium text-gray-900'
             : 'text-gray-600 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
@@ -156,10 +158,10 @@ export default function NoteExplorerPane({
         <button
           type="button"
           onClick={() => onSelectNote(note.id)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
         >
           <FileText
-            className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-gray-800' : 'text-gray-400/80'}`}
+            className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-gray-800 icon-active' : 'text-gray-400/80'}`}
           />
           <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
         </button>
@@ -174,8 +176,8 @@ export default function NoteExplorerPane({
             e.stopPropagation();
             setNoteMenuKey(isMenuOpen ? null : rowKey);
           }}
-          title="笔记操作"
-          className={`h-5 w-5 shrink-0 items-center justify-center rounded text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 ${
+          title="更多操作"
+          className={`h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 cursor-pointer ${
             isMenuOpen ? 'flex' : 'hidden group-hover:flex'
           }`}
         >
@@ -191,7 +193,7 @@ export default function NoteExplorerPane({
                 setNoteMenuKey(null);
               }}
             />
-            <div className="apple-popover absolute right-1 top-7 z-30 w-36 p-1 text-[12px] animate-apple-pop">
+            <div className="apple-popover absolute right-1 top-7 z-30 w-40 p-1.5 text-[13px] animate-apple-pop">
               <button
                 type="button"
                 onClick={(e) => {
@@ -199,7 +201,7 @@ export default function NoteExplorerPane({
                   setNoteMenuKey(null);
                   onTogglePinNote(note);
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
+                className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 cursor-pointer"
               >
                 <Star
                   className={`h-3.5 w-3.5 ${
@@ -216,7 +218,7 @@ export default function NoteExplorerPane({
                   setNoteMenuKey(null);
                   onRequestDeleteNote(note);
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50"
+                className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-[var(--apple-red)] hover:bg-[var(--apple-red-soft)] cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 删除笔记
@@ -240,7 +242,7 @@ export default function NoteExplorerPane({
         <div
           draggable={!isRenaming}
           onDragStart={(e) => {
-            e.dataTransfer.setData('application/x-focusflow-folder', folder.id);
+            e.dataTransfer.setData('application/x-newmind-folder', folder.id);
             e.dataTransfer.effectAllowed = 'move';
           }}
           onDragOver={(e) => {
@@ -253,7 +255,7 @@ export default function NoteExplorerPane({
           }}
           onDrop={(e) => void handleDropOnFolder(e, folder.id)}
           style={{ paddingLeft: `${6 + depth * 14}px` }}
-          className={`group relative flex items-center gap-1 rounded-lg py-[5px] pr-1.5 text-[13px] transition-colors ${
+          className={`group relative flex items-center gap-1 rounded-[var(--radius-sm)] py-1.5 pr-1.5 text-[13px] transition-colors ${
             isDropTarget
               ? 'bg-gray-900/5 ring-1 ring-gray-400/40'
               : 'text-gray-700 hover:bg-[var(--surface-sidebar-hover)]'
@@ -340,7 +342,7 @@ export default function NoteExplorerPane({
                   setFolderMenuId(null);
                 }}
               />
-              <div className="apple-popover absolute right-1 top-7 z-30 w-40 p-1 text-[12px] animate-apple-pop">
+              <div className="apple-popover absolute right-1 top-7 z-30 w-44 p-1.5 text-[13px] animate-apple-pop">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -349,7 +351,7 @@ export default function NoteExplorerPane({
                     setCreatingFolderParent(folder.id);
                     setNewFolderName('');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 cursor-pointer"
                 >
                   <FolderPlus className="h-3.5 w-3.5 text-gray-400" />
                   新建子文件夹
@@ -362,7 +364,7 @@ export default function NoteExplorerPane({
                     setRenamingFolderId(folder.id);
                     setRenameDraft(folder.name);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 cursor-pointer"
                 >
                   <Pencil className="h-3.5 w-3.5 text-gray-400" />
                   重命名
@@ -375,7 +377,7 @@ export default function NoteExplorerPane({
                     setFolderMenuId(null);
                     onDeleteFolder(folder);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50"
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-[var(--apple-red)] hover:bg-[var(--apple-red-soft)] cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   删除文件夹
@@ -418,16 +420,16 @@ export default function NoteExplorerPane({
 
   return (
     <div className="flex h-full flex-col bg-[var(--surface-inspector)] select-none">
-      {/* 顶部极简搜索入口 */}
-      <div className="shrink-0 px-2.5 pt-2.5 pb-1.5">
+      {/* 顶部极简搜索入口（与右侧 52px 顶栏高度严格齐平） */}
+      <div className="flex h-[52px] shrink-0 items-center px-3">
         <button
           type="button"
           onClick={onOpenQuickSwitcher}
-          className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[12.5px] text-gray-500 transition-colors hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
+          className="flex h-8 w-full items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/70 px-2.5 text-left text-[13px] text-gray-400 transition-colors hover:border-[var(--border-control)] hover:text-gray-700 cursor-pointer"
         >
-          <Search className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+          <Search className="h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">搜索笔记...</span>
-          <kbd className="rounded px-1 text-[10.5px] font-mono text-gray-400">⌘K</kbd>
+          <kbd className="font-mono text-[11px] text-gray-400">⌘K</kbd>
         </button>
       </div>
 
@@ -501,7 +503,7 @@ export default function NoteExplorerPane({
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
                   >
                     <Upload className="h-3.5 w-3.5 text-gray-400" />
-                    导入 .md / .zip 文件
+                    导入笔记文件
                   </button>
                   <button
                     type="button"
@@ -513,7 +515,7 @@ export default function NoteExplorerPane({
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
                   >
                     <FolderOpen className="h-3.5 w-3.5 text-gray-400" />
-                    导入 Markdown 文件夹
+                    导入文件夹
                   </button>
                   <div className="my-1 border-t border-[var(--border-hairline)]" />
                   <button
@@ -525,10 +527,10 @@ export default function NoteExplorerPane({
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
                   >
                     <Download className="h-3.5 w-3.5 text-gray-400" />
-                    导出全部笔记 (.zip)
+                    导出全部笔记
                   </button>
                   <div className="mt-1 border-t border-[var(--border-hairline)] px-2.5 pt-1.5 pb-0.5 text-[11px] tabular-nums text-gray-400">
-                    共 {notes.length} 篇笔记 · {folders.length} 个目录
+                    共 {notes.length} 篇笔记 · {folders.length} 个文件夹
                   </div>
                 </div>
               </>

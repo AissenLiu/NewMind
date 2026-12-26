@@ -560,10 +560,10 @@ export default function WikiGraphCanvas({
               type="button"
               onClick={() => onFocusEgo(selectedSlug)}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/90 px-2.5 py-1 text-[11px] font-medium text-gray-600 hover:text-gray-900"
-              title="聚焦当前词条的局部邻居图"
+              title="只看当前词条的相关关联"
             >
               <Focus className="h-3 w-3" />
-              局部聚焦
+              只看相关
             </button>
           )}
         </div>
@@ -572,7 +572,7 @@ export default function WikiGraphCanvas({
       {/* Canvas 主体 */}
       {filteredGraph.nodes.length === 0 ? (
         <div className="flex h-full w-full flex-col items-center justify-center text-[12.5px] text-gray-400 px-4 text-center">
-          暂无图谱节点（待 Wiki 编译生成词条后自动构建关系图谱）
+          暂无图谱内容（待 AI 整理生成 Wiki 词条后自动展示词条关联图谱）
         </div>
       ) : (
         <canvas
@@ -598,9 +598,9 @@ export default function WikiGraphCanvas({
           </div>
         ) : (
           <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/90 px-2.5 py-1 text-[11px] text-gray-400 backdrop-blur-sm">
-            {filteredGraph.nodes.length} 节点 · {filteredGraph.edges.length} 关系边
+            {filteredGraph.nodes.length} 个词条 · {filteredGraph.edges.length} 条关联
             {graph.meta.truncated ? `（核心 ${graph.meta.returned}/${graph.meta.total}）` : ''}
-            {' · 点击节点阅读'}
+            {' · 点击词条查看内容'}
           </div>
         )}
       </div>

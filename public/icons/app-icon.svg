@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <clipPath id="nm-squircle">
+      <path d="M 272 0 L 752 0 C 928 0, 1024 96, 1024 272 L 1024 752 C 1024 928, 928 1024, 752 1024 L 272 1024 C 96 1024, 0 928, 0 752 L 0 272 C 0 96, 96 0, 272 0 Z" />
+    </clipPath>
+    <clipPath id="nm-horizon-orb">
+      <circle cx="512" cy="512" r="288" />
+    </clipPath>
+    <linearGradient id="nm-porcelain-bg" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="58%" stop-color="#F7F8FA" />
+      <stop offset="100%" stop-color="#EBEEF4" />
+    </linearGradient>
+    <linearGradient id="nm-ink-dome" x1="512" y1="224" x2="512" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2026" />
+      <stop offset="100%" stop-color="#111216" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#nm-squircle)">
+    <rect width="1024" height="1024" fill="url(#nm-porcelain-bg)" />
+
+    <!-- N1 Sliced Horizon Crest (切圆心湖) -->
+    <g clip-path="url(#nm-horizon-orb)">
+      <rect x="200" y="208" width="624" height="328" fill="url(#nm-ink-dome)" />
+      <rect x="200" y="584" width="624" height="60" fill="#141518" fill-opacity="0.9" />
+      <rect x="200" y="688" width="624" height="48" fill="#141518" fill-opacity="0.64" />
+      <rect x="200" y="772" width="624" height="48" fill="#141518" fill-opacity="0.38" />
+    </g>
+  </g>
+
+  <path
+    d="M 274 6 L 750 6 C 922 6, 1018 102, 1018 274 L 1018 750 C 1018 922, 922 1018, 750 1018 L 274 1018 C 102 1018, 6 922, 6 750 L 6 274 C 6 102, 102 6, 274 6 Z"
+    stroke="rgba(15, 23, 42, 0.11)"
+    stroke-width="12"
+    fill="none"
+  />
+</svg>

@@ -46,6 +46,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (error) {
     console.error('Failed to rollover tasks:', error);
-    return NextResponse.json({ error: '顺延待办失败' }, { status: 500 });
+    return NextResponse.json({ error: '移动待办失败，请稍后重试' }, { status: 500 });
   }
 }

@@ -17,33 +17,33 @@ import ProLicenseGate, { type ProHighlightItem } from '@/components/notes/ProLic
 const CONTEXT_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: MessageSquare,
-    title: '自动收集本机多端 AI 对话',
-    desc: '只读整理 Claude Code、Cursor、Codex、Antigravity 等本机聊天记录，随时可查、绝不修改原文件',
+    title: '自动汇总多端 AI 对话',
+    desc: '自动收集 Claude Code、Cursor、Codex 等本机对话，随时回顾，不修改原文件',
   },
   {
     icon: Layers,
-    title: '让所有外部 AI 读懂你的本地资料',
-    desc: '将待办、笔记、知识库与历史 AI 对话安全连通，新开对话也不必重复介绍背景',
+    title: '让外部 AI 读懂你的本地资料',
+    desc: '打通待办、笔记、知识库与历史对话，新开对话不必重复交代背景',
   },
   {
     icon: FileCode2,
-    title: '一句话轻松接入外部 AI',
-    desc: '无需手动改配置文件，复制一段话发给你的 AI 助手即可自动完成连接',
+    title: '复制一句话即可接入',
+    desc: '无需手动改配置，把连接说明发给 AI 工具，它就能自己连好',
   },
   {
     icon: Wand2,
-    title: '直观的访问权限与隐私保护',
-    desc: '随时一键暂停或按内容控制开放范围，密码、密钥与隐私标签内容自动拦截保护',
+    title: '访问权限与隐私保护',
+    desc: '随时一键暂停或限制可见范围，密码、密钥与隐私笔记自动隐藏保护',
   },
   {
     icon: Activity,
-    title: '透明的访问记录',
-    desc: '清楚看到外部 AI 最近查过什么、参考了哪些笔记和资料，一切尽在掌控',
+    title: '访问记录一目了然',
+    desc: '清楚查看外部 AI 最近搜过什么、引用了哪些笔记和资料',
   },
   {
     icon: Sparkles,
-    title: '一次买断解锁全部 Pro 能力',
-    desc: '含 14 天免费全功能试用，买断后永久拥有笔记、本地知识库与 AI 连接全套功能',
+    title: '一次买断，永久使用',
+    desc: '含 14 天免费试用，解锁笔记、本地知识库与 AI 连接全部功能',
   },
 ];
 
@@ -90,8 +90,8 @@ export default function ContextGate({ children }: { children: React.ReactNode })
   if (!license?.active) {
     const desc =
       previewCount > 0
-        ? `已在你的电脑检测到 ${previewCount} 段历史 AI 对话。激活 NewMind Pro 即可开启 AI 连接，把待办、笔记、知识库与历史对话安全开放给你常用的外部 AI。`
-        : '一次买断、离线激活。开启 AI 连接，让 Claude Code、Cursor 等外部 AI 直接读懂你的待办、笔记与资料。';
+        ? `已在电脑中发现 ${previewCount} 段历史 AI 对话。开启 NewMind Pro 后，可将待办、笔记、知识库与历史对话安全开放给常用外部 AI。`
+        : '开启 AI 连接，让 Claude Code、Cursor 等外部 AI 直接读懂你的待办、笔记与本地资料。';
 
     return (
       <ProLicenseGate

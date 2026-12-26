@@ -16,7 +16,7 @@ export async function POST(req: NextRequest) {
     const paths = formData.getAll('paths').map((p) => (typeof p === 'string' ? p : ''));
 
     if (files.length === 0) {
-      return NextResponse.json({ error: '请选择需要导入的 Markdown 或 ZIP 文件' }, { status: 400 });
+      return NextResponse.json({ error: '请选择要导入的笔记文件或压缩包' }, { status: 400 });
     }
 
     const markdownFiles: Array<{ relativePath: string; content: string }> = [];
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (markdownFiles.length === 0) {
-      return NextResponse.json({ error: '未在所选文件中找到可导入的 Markdown 文件' }, { status: 400 });
+      return NextResponse.json({ error: '所选文件中没有可导入的笔记内容' }, { status: 400 });
     }
 
     const result = await importVaultEntries({
@@ -67,6 +67,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
     console.error('Failed to import notes:', error);
-    return NextResponse.json({ error: '导入笔记失败，请检查文件格式' }, { status: 500 });
+    return NextResponse.json({ error: '导入笔记失败，请确认所选为笔记文件或压缩包后重试' }, { status: 500 });
   }
 }

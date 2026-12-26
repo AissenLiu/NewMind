@@ -52,14 +52,15 @@ pub async fn check_for_update(app: AppHandle) -> Result<UpdateCheckResult, Strin
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let updater = app
-            .updater()
-            .map_err(|e| format!("初始化更新引擎失败: {}", e))?;
+        let updater = app.updater().map_err(|e| {
+            eprintln!("[updater] init failed: {}", e);
+            "暂时无法检查更新，请重启应用后重试".to_string()
+        })?;
 
-        let update = updater
-            .check()
-            .await
-            .map_err(|e| format!("检查更新失败: {}", e))?;
+        let update = updater.check().await.map_err(|e| {
+            eprintln!("[updater] check failed: {}", e);
+            "检查更新失败，请检查网络连接后重试".to_string()
+        })?;
 
         match update {
             Some(found) => {
@@ -123,13 +124,17 @@ async fn run_install_flow(app: &AppHandle) -> Result<(), String> {
     let update = match cached {
         Some(u) => u,
         None => {
-            let updater = app
-                .updater()
-                .map_err(|e| format!("初始化更新引擎失败: {}", e))?;
+            let updater = app.updater().map_err(|e| {
+                eprintln!("[updater] init failed during install: {}", e);
+                "暂时无法检查更新，请重启应用后重试".to_string()
+            })?;
             updater
                 .check()
                 .await
-                .map_err(|e| format!("获取更新包信息失败: {}", e))?
+                .map_err(|e| {
+                    eprintln!("[updater] fetch metadata failed: {}", e);
+                    "获取更新信息失败，请检查网络连接后重试".to_string()
+                })?
                 .ok_or_else(|| "当前已是最新版本".to_string())?
         }
     };
@@ -192,7 +197,10 @@ async fn run_install_flow(app: &AppHandle) -> Result<(), String> {
             },
         )
         .await
-        .map_err(|e| format!("下载或校验更新包失败: {}", e))?;
+        .map_err(|e| {
+            eprintln!("[updater] download/verify failed: {}", e);
+            "更新包下载失败或文件不完整，请检查网络后重试".to_string()
+        })?;
 
     let _ = app.emit(
         "updater://progress",
@@ -209,8 +217,9 @@ async fn run_install_flow(app: &AppHandle) -> Result<(), String> {
     crate::prepare_for_update_shutdown();
 
     if let Err(err) = update.install(bytes) {
+        eprintln!("[updater] install failed: {}", err);
         crate::reset_quit_flag();
-        return Err(format!("安装更新失败（请重新打开应用后重试）: {}", err));
+        return Err("安装更新失败，请重新打开应用后再试".to_string());
     }
 
     app.restart();

@@ -32,18 +32,17 @@ export function openContextConnectModal() {
 }
 
 const SOURCE_OPTIONS: Array<{ key: BrainLayer; label: string }> = [
-  { key: 'sessions', label: 'AI 会话' },
+  { key: 'sessions', label: 'AI 对话' },
   { key: 'notes', label: '笔记' },
   { key: 'kb', label: '知识库' },
   { key: 'tasks', label: '待办' },
 ];
 
 const SOURCE_BADGE: Record<BrainLayer, string> = {
-  brain: '记忆',
   notes: '笔记',
   kb: '知识库',
   tasks: '待办',
-  sessions: '会话',
+  sessions: '对话',
 };
 
 export default function ContextConnectModal() {
@@ -88,7 +87,7 @@ export default function ContextConnectModal() {
     return () => window.removeEventListener(CONTEXT_CONNECT_EVENT, onOpen);
   }, []);
 
-  // 兼容旧链接 /context/connect -> /context?connect=1 自动拉起弹窗
+  // 支持通过 ?connect=1 查询参数自动拉起接入弹窗
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const sp = new URLSearchParams(window.location.search);
@@ -148,7 +147,7 @@ export default function ContextConnectModal() {
   const connectPrompt = useMemo(() => {
     const url = activeUrl || 'http://127.0.0.1:38749/api/mcp';
     const modeNote = readonlyMode
-      ? '（只读模式：仅检索上下文，不会写入或修改数据）'
+      ? '（只读模式：仅查找本地资料，不会写入或修改数据）'
       : '';
 
     return [
@@ -159,8 +158,8 @@ export default function ContextConnectModal() {
       `- 地址：${url}${modeNote}`,
       '',
       `要求：`,
-      `1. 增量添加到现有 MCP 配置中，不要覆盖其他已有的 MCP 服务（可在 URL 上追加你的客户端标识，如 ${readonlyMode ? '&' : '?'}client=claude_code / cursor / codex / antigravity）。`,
-      `2. 以后遇到需要了解我之前的 AI 对话记录、项目背景、笔记、待办或知识库资料的问题时，优先调用 newmind 的 recall_context 检索上下文。`,
+      `1. 增量添加到现有 MCP 配置中，不要覆盖其他已有的 MCP 服务（可在 URL 上追加你的工具标识，如 ${readonlyMode ? '&' : '?'}client=claude_code / cursor / codex / antigravity）。`,
+      `2. 以后遇到需要了解我之前的 AI 对话记录、项目背景、笔记、待办或知识库资料的问题时，优先调用 newmind 的 recall_context 查找本地资料。`,
       `3. 配置完成后，请立即调用一次 recall_context 验证连通性。`,
     ].join('\n');
   }, [activeUrl, readonlyMode]);
@@ -201,10 +200,10 @@ export default function ContextConnectModal() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || '检索失败');
+      if (!res.ok) throw new Error(data?.error || '搜索失败');
       setResult(data as RecallContextResponse);
     } catch (err) {
-      notify(err instanceof Error ? err.message : '检索失败');
+      notify(err instanceof Error ? err.message : '搜索失败');
     } finally {
       setSearching(false);
     }
@@ -272,7 +271,7 @@ export default function ContextConnectModal() {
                       复制这段话发给你的 AI
                     </h3>
                     <p className="text-[11.5px] text-gray-400">
-                      适用于 Claude Code、Cursor、Antigravity、Codex 等常用 AI 客户端
+                      适用于 Claude Code、Cursor、Antigravity、Codex 等常用 AI 工具
                     </p>
                   </div>
                 </div>
@@ -287,6 +286,10 @@ export default function ContextConnectModal() {
                   仅允许读取（只读）
                 </label>
               </div>
+
+              <p className="text-[12px] text-gray-500">
+                下面这段是给 AI 看的连接说明，不用看懂，直接复制发给它就行
+              </p>
 
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-4">
                 <pre className="text-[12.5px] text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-all font-sans leading-relaxed select-all">
@@ -337,7 +340,7 @@ export default function ContextConnectModal() {
                   <span className="font-mono text-gray-600 mr-1">02</span>粘贴发给你的 AI
                 </div>
                 <div>
-                  <span className="font-mono text-gray-600 mr-1">03</span>AI 自动接入并自测
+                  <span className="font-mono text-gray-600 mr-1">03</span>AI 自动接入并测试
                 </div>
               </div>
             </section>
@@ -350,7 +353,7 @@ export default function ContextConnectModal() {
                 className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--surface-inspector)]/50 transition-colors rounded-xl"
               >
                 <span className="text-[12px] font-medium text-gray-500">
-                  手动配置参考（JSON 片段与开放的 {MCP_CORE_TOOLS_CATALOG.length} 个工具）
+                  手动配置与已开放能力（{MCP_CORE_TOOLS_CATALOG.length} 项）
                 </span>
                 {showDeveloper ? (
                   <ChevronDown className="h-4 w-4 text-gray-400 shrink-0" />
@@ -363,7 +366,7 @@ export default function ContextConnectModal() {
                 <div className="px-4 pb-4 pt-2 border-t border-[var(--border-hairline)] space-y-4">
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-[11.5px] font-medium text-gray-600">
-                      <span>标准 JSON 片段</span>
+                      <span>手动配置片段（JSON）</span>
                       <button
                         type="button"
                         onClick={() => void copy('json', mcpSnippet, '已复制 JSON 配置')}
@@ -378,17 +381,17 @@ export default function ContextConnectModal() {
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="text-[11.5px] font-medium text-gray-600">开放的 MCP 工具</div>
+                    <div className="text-[11.5px] font-medium text-gray-600">已开放的能力</div>
                     <div className="flex flex-wrap gap-1.5">
                       {MCP_CORE_TOOLS_CATALOG.map((tool) => (
                         <span
                           key={tool.name}
-                          title={tool.description}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-2 py-0.5 text-[10.5px] font-mono text-gray-600"
+                          title={`${tool.name}：${tool.description}`}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-2 py-0.5 text-[11px] text-gray-700"
                         >
-                          {tool.name}
+                          <span>{tool.label}</span>
                           <span className="text-[9.5px] text-gray-400">
-                            {tool.readOnly ? '只读' : '写入'}
+                            {tool.readOnly ? '只读' : '可写入'}
                           </span>
                         </span>
                       ))}
@@ -399,12 +402,12 @@ export default function ContextConnectModal() {
             </section>
           </div>
 
-          {/* 右侧辅栏（5/12）：检索效果测试 */}
+          {/* 右侧辅栏（5/12）：搜索测试 */}
           <div className="lg:col-span-5 flex flex-col min-h-0 overflow-hidden bg-[var(--surface-inspector)]/40">
             <div className="p-5 border-b border-[var(--border-hairline)] bg-[var(--surface-canvas)] space-y-3 shrink-0">
               <div className="flex items-center justify-between">
-                <span className="text-[13px] font-semibold text-gray-900">检索效果测试</span>
-                <span className="text-[11px] text-gray-400">预览外部 AI 会搜到什么</span>
+                <span className="text-[13px] font-semibold text-gray-900">搜索测试</span>
+                <span className="text-[11px] text-gray-400">试试外部 AI 能搜到什么</span>
               </div>
 
               <form onSubmit={handleSearch} className="space-y-2.5">
@@ -414,7 +417,7 @@ export default function ContextConnectModal() {
                     <input
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      placeholder="输入问题或关键词测试命中..."
+                      placeholder="输入问题或关键词试搜一下..."
                       className="apple-input h-9 pl-8.5 pr-3 text-[12.5px]"
                     />
                   </div>
@@ -433,7 +436,7 @@ export default function ContextConnectModal() {
                     onChange={(e) => setProject(e.target.value)}
                     className="apple-input h-7 w-28 text-[11.5px]"
                   >
-                    <option value="">自动项目</option>
+                    <option value="">全部项目</option>
                     {projects
                       .filter((p) => p.project_key !== 'global')
                       .map((p) => (
@@ -493,39 +496,39 @@ export default function ContextConnectModal() {
             <div className="flex-1 overflow-y-auto">
               {!result ? (
                 <div className="flex h-full items-center justify-center p-8 text-center text-[12px] text-gray-400 leading-relaxed">
-                  在这里输入一个问题，验证外部 AI 调用 NewMind 时会收到哪些本机 AI 对话、笔记、知识库或待办
+                  输入一个问题，看看外部 AI 能查到哪些本地对话、笔记、知识库或待办
                 </div>
               ) : result.degraded_reason === 'mcp_paused' ? (
                 <div className="flex h-full flex-col items-center justify-center p-8 text-center gap-2.5 text-[12.5px] text-red-600 dark:text-red-400">
-                  <span>当前 MCP 服务已在权限管控中暂停，外部 AI 无法检索任何内容</span>
+                  <span>外部 AI 访问已在「访问权限」中暂停，目前无法查找任何内容</span>
                   <button
                     type="button"
-                    onClick={openContextAccessModal}
+                    onClick={() => openContextAccessModal('access')}
                     className="apple-btn-secondary h-7.5 px-3 text-[11.5px]"
                   >
                     <Shield className="h-3.5 w-3.5" />
-                    前往权限管控恢复
+                    前往访问权限恢复
                   </button>
                 </div>
               ) : result.items.length === 0 ? (
                 <div className="flex h-full items-center justify-center p-8 text-[12.5px] text-gray-400">
-                  未命中相关上下文
+                  没有找到相关本地资料
                   {(result.access_summary?.filtered_by_policy ?? 0) > 0
-                    ? `（权限策略已拦截 ${result.access_summary?.filtered_by_policy} 条受限内容）`
+                    ? `（已按访问权限隐藏 ${result.access_summary?.filtered_by_policy} 条受限内容）`
                     : ''}
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--border-hairline)]">
                   <div className="px-5 py-2 bg-[var(--surface-inspector)] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-gray-400">
                     <span>
-                      命中 {result.total} 条
+                      查到 {result.total} 条
                       {result.matched_project ? ` · ${result.matched_project.name}` : ''}
                       {(result.stale_count ?? 0) > 0 ? ` · ${result.stale_count} 条较旧` : ''}
                       {(result.access_summary?.filtered_by_policy ?? 0) > 0
-                        ? ` · 拦截 ${result.access_summary?.filtered_by_policy} 条`
+                        ? ` · 已拦截 ${result.access_summary?.filtered_by_policy} 条`
                         : ''}
                       {(result.access_summary?.redacted_count ?? 0) > 0
-                        ? ` · 脱敏 ${result.access_summary?.redacted_count} 处`
+                        ? ` · 已隐藏敏感信息 ${result.access_summary?.redacted_count} 处`
                         : ''}
                     </span>
                     <span>{result.searched_layers.map((l) => SOURCE_BADGE[l]).join(' / ')}</span>
@@ -580,7 +583,7 @@ export default function ContextConnectModal() {
                             </span>
                           )}
                           <span className="font-mono text-[11px] text-gray-400 tabular-nums">
-                            {Math.round(item.score * 100)}%
+                            相关度 {Math.round(item.score * 100)}%
                           </span>
                         </div>
                       </div>

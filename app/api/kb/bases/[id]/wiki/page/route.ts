@@ -15,7 +15,7 @@ export async function GET(
     const { searchParams } = new URL(req.url);
     const slug = (searchParams.get('slug') || '').trim();
     if (!slug) {
-      return NextResponse.json({ error: '缺少 slug 参数' }, { status: 400 });
+      return NextResponse.json({ error: '未指定要查看的词条' }, { status: 400 });
     }
 
     const [page, rev] = await Promise.all([
@@ -55,7 +55,7 @@ export async function PUT(
     };
     const slug = typeof body.slug === 'string' ? body.slug.trim() : '';
     if (!slug) {
-      return NextResponse.json({ error: '缺少 slug 参数' }, { status: 400 });
+      return NextResponse.json({ error: '未指定要保存的词条' }, { status: 400 });
     }
 
     const updated = await updateWikiPageForKb(id, slug, {
@@ -82,7 +82,7 @@ export async function DELETE(
     const { searchParams } = new URL(req.url);
     const slug = (searchParams.get('slug') || '').trim();
     if (!slug) {
-      return NextResponse.json({ error: '缺少 slug 参数' }, { status: 400 });
+      return NextResponse.json({ error: '未指定要删除的词条' }, { status: 400 });
     }
     await deleteWikiPageForKb(id, slug);
     return NextResponse.json({ success: true });
