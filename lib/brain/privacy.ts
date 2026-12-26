@@ -1,5 +1,5 @@
-import os from 'node:os';
 import path from 'node:path';
+import { expandRuntimeHome } from '@/lib/runtime-paths';
 
 export interface PrivacyRulesConfig {
   redactPii: boolean;
@@ -311,12 +311,7 @@ export function isNotePrivate(
 }
 
 function expandHomeDir(p: string): string {
-  const trimmed = p.trim();
-  if (trimmed === '~') return os.homedir();
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return path.join(os.homedir(), trimmed.slice(2));
-  }
-  return trimmed;
+  return expandRuntimeHome(p);
 }
 
 const BUILTIN_BLOCKED_SEGMENTS = ['/.ssh', '/.gnupg', '/.aws', '/.kube', '/keychains'];

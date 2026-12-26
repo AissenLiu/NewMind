@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getDb } from '@/lib/db';
 import { getOrComputeCached } from '@/lib/cache';
+import { joinRuntimePath, resolveRuntimePath } from '@/lib/runtime-paths';
 import type { BrainProjectSummary } from '@/lib/brain/types';
 
 export interface ResolvedProjectRef {
@@ -34,9 +35,9 @@ function normalizeGitRemoteUrl(rawUrl: string): string | null {
 }
 
 async function readGitRemoteKey(dirPath: string): Promise<string | null> {
-  let current = path.resolve(dirPath);
+  let current = resolveRuntimePath(dirPath);
   for (let depth = 0; depth < 6; depth++) {
-    const gitEntry = path.join(current, '.git');
+    const gitEntry = joinRuntimePath(current, '.git');
     try {
       const stat = await fs.stat(gitEntry);
       let gitDir = gitEntry;
@@ -44,17 +45,17 @@ async function readGitRemoteKey(dirPath: string): Promise<string | null> {
         const pointer = await fs.readFile(gitEntry, 'utf8');
         const m = pointer.match(/^gitdir:\s*(.+)$/im);
         if (m?.[1]) {
-          gitDir = path.resolve(current, m[1].trim());
+          gitDir = resolveRuntimePath(current, m[1].trim());
         }
       }
 
-      let configPath = path.join(gitDir, 'config');
+      let configPath = joinRuntimePath(gitDir, 'config');
       try {
         await fs.access(configPath);
       } catch {
-        const commondirFile = path.join(gitDir, 'commondir');
+        const commondirFile = joinRuntimePath(gitDir, 'commondir');
         const commonRel = (await fs.readFile(commondirFile, 'utf8')).trim();
-        configPath = path.join(path.resolve(gitDir, commonRel), 'config');
+        configPath = joinRuntimePath(resolveRuntimePath(gitDir, commonRel), 'config');
       }
 
       const configText = await fs.readFile(configPath, 'utf8');

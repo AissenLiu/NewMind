@@ -1,7 +1,11 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import {
+  expandRuntimeHome,
+  getRuntimeHomeDir,
+  joinRuntimePath,
+} from '@/lib/runtime-paths';
 import type { AgentSourceType } from '@/lib/brain/types';
 
 export interface TranscriptTurn {
@@ -94,32 +98,25 @@ async function safeStat(target: string) {
 }
 
 function expandHome(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  const home = os.homedir();
-  if (trimmed === '~') return home;
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return path.join(home, trimmed.slice(2));
-  }
-  return trimmed;
+  return expandRuntimeHome(raw);
 }
 
 /** Electron app.getPath('appData') 等价目录（macOS / Windows / Linux） */
 function getAppDataDir(): string {
-  const home = os.homedir();
+  const home = getRuntimeHomeDir();
   if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support');
+    return joinRuntimePath(home, 'Library', 'Application Support');
   }
   if (process.platform === 'win32') {
-    return process.env.APPDATA?.trim() || path.join(home, 'AppData', 'Roaming');
+    return process.env.APPDATA?.trim() || joinRuntimePath(home, 'AppData', 'Roaming');
   }
-  return process.env.XDG_CONFIG_HOME?.trim() || path.join(home, '.config');
+  return process.env.XDG_CONFIG_HOME?.trim() || joinRuntimePath(home, '.config');
 }
 
 function getLocalAppDataDir(): string {
-  const home = os.homedir();
+  const home = getRuntimeHomeDir();
   if (process.platform === 'win32') {
-    return process.env.LOCALAPPDATA?.trim() || path.join(home, 'AppData', 'Local');
+    return process.env.LOCALAPPDATA?.trim() || joinRuntimePath(home, 'AppData', 'Local');
   }
   return getAppDataDir();
 }
@@ -418,18 +415,18 @@ function fileUriToLocalPath(uri: string): string {
 }
 
 function getClaudeProjectRoots(): string[] {
-  const home = os.homedir();
+  const home = getRuntimeHomeDir();
   const candidates: string[] = [];
   const envDir = process.env.CLAUDE_CONFIG_DIR?.trim();
   if (envDir) {
-    candidates.push(path.join(expandHome(envDir), 'projects'));
+    candidates.push(joinRuntimePath(expandHome(envDir), 'projects'));
   }
-  candidates.push(path.join(home, '.claude', 'projects'));
+  candidates.push(joinRuntimePath(home, '.claude', 'projects'));
   const xdgConfig = process.env.XDG_CONFIG_HOME?.trim();
   if (xdgConfig) {
-    candidates.push(path.join(expandHome(xdgConfig), 'claude', 'projects'));
+    candidates.push(joinRuntimePath(expandHome(xdgConfig), 'claude', 'projects'));
   }
-  candidates.push(path.join(home, '.config', 'claude', 'projects'));
+  candidates.push(joinRuntimePath(home, '.config', 'claude', 'projects'));
   return Array.from(new Set(candidates));
 }
 
@@ -544,40 +541,40 @@ function extractClaudeTurns(rows: Array<Record<string, unknown>>): TranscriptTur
 // 与 Linux ($XDG_CONFIG_HOME/Claude[-3p])
 // -----------------------------------------------------------------------------
 async function getClaudeDesktopBaseDirs(): Promise<string[]> {
-  const home = os.homedir();
+  const home = getRuntimeHomeDir();
   const dirs: string[] = [];
 
   if (process.platform === 'darwin') {
-    const base = path.join(home, 'Library', 'Application Support');
-    dirs.push(path.join(base, 'Claude'), path.join(base, 'Claude-3p'));
+    const base = joinRuntimePath(home, 'Library', 'Application Support');
+    dirs.push(joinRuntimePath(base, 'Claude'), joinRuntimePath(base, 'Claude-3p'));
   } else if (process.platform === 'win32') {
     const appData = getAppDataDir();
     const localAppData = getLocalAppDataDir();
     dirs.push(
-      path.join(appData, 'Claude'),
-      path.join(localAppData, 'Claude'),
-      path.join(localAppData, 'Claude-3p')
+      joinRuntimePath(appData, 'Claude'),
+      joinRuntimePath(localAppData, 'Claude'),
+      joinRuntimePath(localAppData, 'Claude-3p')
     );
 
     // Windows MSIX / Microsoft Store 安装包目录：
     // %LOCALAPPDATA%\Packages\Claude_<publisher>\LocalCache\{Roaming,Local}\Claude(-3p)
-    const packagesDir = path.join(localAppData, 'Packages');
+    const packagesDir = joinRuntimePath(localAppData, 'Packages');
     try {
       const entries = await fs.readdir(packagesDir, { withFileTypes: true });
       for (const e of entries) {
         if (!e.isDirectory()) continue;
         if (!/^(?:AnthropicPBC\.)?Claude_/i.test(e.name)) continue;
-        const localCache = path.join(packagesDir, e.name, 'LocalCache');
+        const localCache = joinRuntimePath(packagesDir, e.name, 'LocalCache');
         dirs.push(
-          path.join(localCache, 'Roaming', 'Claude'),
-          path.join(localCache, 'Local', 'Claude'),
-          path.join(localCache, 'Local', 'Claude-3p')
+          joinRuntimePath(localCache, 'Roaming', 'Claude'),
+          joinRuntimePath(localCache, 'Local', 'Claude'),
+          joinRuntimePath(localCache, 'Local', 'Claude-3p')
         );
       }
     } catch {}
   } else {
     const cfg = getAppDataDir();
-    dirs.push(path.join(cfg, 'Claude'), path.join(cfg, 'Claude-3p'));
+    dirs.push(joinRuntimePath(cfg, 'Claude'), joinRuntimePath(cfg, 'Claude-3p'));
   }
 
   const existing: string[] = [];
@@ -929,7 +926,7 @@ export const codexAdapter: LocalSessionAdapter = {
   async discover({ sinceMs, maxSessions }) {
     const codexHome = process.env.CODEX_HOME?.trim()
       ? expandHome(process.env.CODEX_HOME)
-      : path.join(os.homedir(), '.codex');
+      : joinRuntimePath(getRuntimeHomeDir(), '.codex');
 
     // 1. 优先读取新版 Codex SQLite 线程库（过滤 subagent）
     const sqliteSessions = await discoverCodexSqliteSessions(codexHome, {
@@ -942,8 +939,8 @@ export const codexAdapter: LocalSessionAdapter = {
 
     // 2. 补充扫描旧版 JSONL 会话文件并去重（并行 walk + mtime 缓存）
     const roots = [
-      path.join(codexHome, 'sessions'),
-      path.join(codexHome, 'archived_sessions'),
+      joinRuntimePath(codexHome, 'sessions'),
+      joinRuntimePath(codexHome, 'archived_sessions'),
     ];
     const rootResults = await Promise.all(
       roots.map((root) => walkFiles(root, (_fp, name) => name.endsWith('.jsonl'), 5, maxSessions * 2))
@@ -1292,13 +1289,13 @@ async function discoverAntigravityRoots(
 export const antigravityAdapter: LocalSessionAdapter = {
   agentType: 'antigravity',
   async discover(options) {
-    const home = os.homedir();
+    const home = getRuntimeHomeDir();
     return discoverAntigravityRoots(
       'antigravity',
       [
-        { dir: path.join(home, '.gemini', 'antigravity'), prefix: '', skipCliSource: true },
+        { dir: joinRuntimePath(home, '.gemini', 'antigravity'), prefix: '', skipCliSource: true },
         {
-          dir: path.join(home, '.gemini', 'antigravity-insiders'),
+          dir: joinRuntimePath(home, '.gemini', 'antigravity-insiders'),
           prefix: 'insiders-',
           skipCliSource: true,
         },
@@ -1316,12 +1313,12 @@ export const antigravityAdapter: LocalSessionAdapter = {
 export const antigravityCliAdapter: LocalSessionAdapter = {
   agentType: 'antigravity_cli',
   async discover(options) {
-    const home = os.homedir();
+    const home = getRuntimeHomeDir();
     return discoverAntigravityRoots(
       'antigravity_cli',
       [
-        { dir: path.join(home, '.gemini', 'antigravity-cli'), prefix: '' },
-        { dir: path.join(home, '.gemini', 'antigravity'), prefix: 'appcli-', cliOnly: true },
+        { dir: joinRuntimePath(home, '.gemini', 'antigravity-cli'), prefix: '' },
+        { dir: joinRuntimePath(home, '.gemini', 'antigravity'), prefix: 'appcli-', cliOnly: true },
       ],
       options
     );
@@ -1521,10 +1518,10 @@ function extractWorkBuddyTurns(rows: Array<Record<string, unknown>>): Transcript
 export const workbuddyAdapter: LocalSessionAdapter = {
   agentType: 'workbuddy',
   async discover(options) {
-    const home = os.homedir();
+    const home = getRuntimeHomeDir();
     const mainDir = process.env.WORKBUDDY_CONFIG_DIR?.trim()
       ? expandHome(process.env.WORKBUDDY_CONFIG_DIR)
-      : path.join(home, '.workbuddy');
+      : joinRuntimePath(home, '.workbuddy');
     return discoverBuddySessions('workbuddy', [mainDir], options);
   },
   async readTurns(filePath) {
@@ -1536,11 +1533,11 @@ export const workbuddyAdapter: LocalSessionAdapter = {
 export const workbuddyAiAdapter: LocalSessionAdapter = {
   agentType: 'workbuddy_ai',
   async discover(options) {
-    const home = os.homedir();
+    const home = getRuntimeHomeDir();
     const mainDir = process.env.WORKBUDDY_CONFIG_DIR?.trim()
       ? expandHome(process.env.WORKBUDDY_CONFIG_DIR)
-      : path.join(home, '.workbuddy');
-    const intlDir = path.join(home, '.workbuddy-ai');
+      : joinRuntimePath(home, '.workbuddy');
+    const intlDir = joinRuntimePath(home, '.workbuddy-ai');
     if (await isSamePath(mainDir, intlDir)) {
       return [];
     }
@@ -1555,13 +1552,13 @@ export const workbuddyAiAdapter: LocalSessionAdapter = {
 export const codebuddyAdapter: LocalSessionAdapter = {
   agentType: 'codebuddy',
   async discover(options) {
-    const home = os.homedir();
+    const home = getRuntimeHomeDir();
     const wbDir = process.env.WORKBUDDY_CONFIG_DIR?.trim()
       ? expandHome(process.env.WORKBUDDY_CONFIG_DIR)
-      : path.join(home, '.workbuddy');
+      : joinRuntimePath(home, '.workbuddy');
     const cbDir = process.env.CODEBUDDY_CONFIG_DIR?.trim()
       ? expandHome(process.env.CODEBUDDY_CONFIG_DIR)
-      : path.join(home, '.codebuddy');
+      : joinRuntimePath(home, '.codebuddy');
     if (await isSamePath(wbDir, cbDir)) {
       return [];
     }
@@ -1578,15 +1575,15 @@ export const codebuddyAdapter: LocalSessionAdapter = {
 // 优先读 ~/.cursor/projects/*/agent-transcripts/**/*.jsonl + globalStorage cursorDiskKV
 // -----------------------------------------------------------------------------
 function getCursorConfigDir(): string {
-  const home = os.homedir();
+  const home = getRuntimeHomeDir();
   if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'Cursor', 'User');
+    return joinRuntimePath(home, 'Library', 'Application Support', 'Cursor', 'User');
   }
   if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return path.join(appData, 'Cursor', 'User');
+    const appData = process.env.APPDATA || joinRuntimePath(home, 'AppData', 'Roaming');
+    return joinRuntimePath(appData, 'Cursor', 'User');
   }
-  return path.join(home, '.config', 'Cursor', 'User');
+  return joinRuntimePath(home, '.config', 'Cursor', 'User');
 }
 
 async function readCursorGlobalComposers(globalDbPath: string): Promise<
@@ -1636,8 +1633,8 @@ export const cursorAdapter: LocalSessionAdapter = {
   async discover({ sinceMs, maxSessions }) {
     const cursorDataRoot = process.env.CURSOR_DATA_DIR?.trim()
       ? expandHome(process.env.CURSOR_DATA_DIR)
-      : path.join(os.homedir(), '.cursor');
-    const globalDbPath = path.join(getCursorConfigDir(), 'globalStorage', 'state.vscdb');
+      : joinRuntimePath(getRuntimeHomeDir(), '.cursor');
+    const globalDbPath = joinRuntimePath(getCursorConfigDir(), 'globalStorage', 'state.vscdb');
     const composers = await readCursorGlobalComposers(globalDbPath);
     const composerMap = new Map(composers.map((c) => [c.id, c]));
 
@@ -1708,8 +1705,8 @@ function extractCursorTranscriptTurns(rows: Array<Record<string, unknown>>): Tra
 // -----------------------------------------------------------------------------
 function getOpenCodeDataDir(): string {
   const xdg = process.env.XDG_DATA_HOME?.trim();
-  if (xdg) return path.join(expandHome(xdg), 'opencode');
-  return path.join(os.homedir(), '.local', 'share', 'opencode');
+  if (xdg) return joinRuntimePath(expandHome(xdg), 'opencode');
+  return joinRuntimePath(getRuntimeHomeDir(), '.local', 'share', 'opencode');
 }
 
 function getOpenCodeDbPath(): string {
@@ -1999,23 +1996,23 @@ export const opencodeAdapter: LocalSessionAdapter = {
 // 8. Cline / RooCode Adapter
 // -----------------------------------------------------------------------------
 function getVsCodeGlobalStorageDirs(): string[] {
-  const home = os.homedir();
+  const home = getRuntimeHomeDir();
   if (process.platform === 'darwin') {
     return [
-      path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage'),
-      path.join(home, 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage'),
+      joinRuntimePath(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage'),
+      joinRuntimePath(home, 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage'),
     ];
   }
   if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const appData = process.env.APPDATA || joinRuntimePath(home, 'AppData', 'Roaming');
     return [
-      path.join(appData, 'Code', 'User', 'globalStorage'),
-      path.join(appData, 'Cursor', 'User', 'globalStorage'),
+      joinRuntimePath(appData, 'Code', 'User', 'globalStorage'),
+      joinRuntimePath(appData, 'Cursor', 'User', 'globalStorage'),
     ];
   }
   return [
-    path.join(home, '.config', 'Code', 'User', 'globalStorage'),
-    path.join(home, '.config', 'Cursor', 'User', 'globalStorage'),
+    joinRuntimePath(home, '.config', 'Code', 'User', 'globalStorage'),
+    joinRuntimePath(home, '.config', 'Cursor', 'User', 'globalStorage'),
   ];
 }
 
@@ -2085,7 +2082,7 @@ export const clineAdapter: LocalSessionAdapter = {
 export const zcodeAdapter: LocalSessionAdapter = {
   agentType: 'zcode',
   async discover({ sinceMs, maxSessions }) {
-    const dbPath = path.join(os.homedir(), '.zcode', 'cli', 'db', 'db.sqlite');
+    const dbPath = joinRuntimePath(getRuntimeHomeDir(), '.zcode', 'cli', 'db', 'db.sqlite');
     const conn = await openExternalSqliteReadOnly(dbPath);
     if (!conn) return [];
     try {
@@ -2211,8 +2208,8 @@ export const zcodeAdapter: LocalSessionAdapter = {
 // -----------------------------------------------------------------------------
 function getT3StateDbPath(): string {
   const envHome = process.env.T3_HOME?.trim();
-  const base = envHome ? expandHome(envHome) : path.join(os.homedir(), '.t3');
-  return path.join(base, 'userdata', 'statev2.sqlite');
+  const base = envHome ? expandHome(envHome) : joinRuntimePath(getRuntimeHomeDir(), '.t3');
+  return joinRuntimePath(base, 'userdata', 'statev2.sqlite');
 }
 
 export const t3CodeAdapter: LocalSessionAdapter = {
@@ -2381,7 +2378,7 @@ async function resolveDshDir(): Promise<string> {
   if (process.env.DSH_DESKTOP_NEXT_HOME?.trim()) {
     return expandHome(process.env.DSH_DESKTOP_NEXT_HOME);
   }
-  return path.join(os.homedir(), '.dsh');
+  return joinRuntimePath(getRuntimeHomeDir(), '.dsh');
 }
 
 const DSH_SESSION_FILE_RE = /^session(?:\.v(\d+))?\.jsonl(\.zstd)?$/;

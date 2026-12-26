@@ -170,7 +170,9 @@ jobs:
           if (Test-Path "src-tauri/win-resources/weknora") {
             Copy-Item -Recurse -Force "src-tauri/win-resources/weknora" "$OutputDir/weknora"
           }
-          Copy-Item 启动.bat $OutputDir/
+          if (Test-Path "启动.bat") {
+            Copy-Item 启动.bat $OutputDir/
+          }
 
           Compress-Archive -Path $OutputDir -DestinationPath NewMind-windows-x64.zip -Force
           Remove-Item -Force "src-tauri/tauri.win-nsis.conf.json" -ErrorAction SilentlyContinue
@@ -223,7 +225,7 @@ jobs:
           body: |
             ## Windows 使用方法（内置便携 Node.js，开箱即用无需预装环境）
             - **推荐（支持应用内自动更新）**：下载并运行 `NewMind-windows-x64-setup.exe` 完成安装
-            - **便携免安装版**：下载并解压 `NewMind-windows-x64.zip`，双击 `NewMind.exe`（或 `启动.bat`）运行
+            - **便携免安装版**：下载并解压 `NewMind-windows-x64.zip`，双击 `NewMind.exe` 运行
 
       # ── 11. 同步上传至 Cloudflare R2 ──────────────────────────────────
       - name: 同步上传至 Cloudflare R2

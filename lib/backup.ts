@@ -1,8 +1,13 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { zipSync, unzipSync } from 'fflate';
 import { getDb, getDbPath, getNoteAssetsDir } from '@/lib/db';
+import {
+  expandRuntimeHome,
+  getRuntimeTmpDir,
+  joinRuntimePath,
+  resolveRuntimePath,
+} from '@/lib/runtime-paths';
 
 export interface BackupManifest {
   app: 'NewMind';
@@ -21,15 +26,6 @@ function escapeSqlString(raw: string): string {
   return raw.replace(/'/g, "''");
 }
 
-function expandHome(inputPath: string): string {
-  const trimmed = inputPath.trim();
-  if (trimmed === '~') return os.homedir();
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return path.join(os.homedir(), trimmed.slice(2));
-  }
-  return trimmed;
-}
-
 /**
  * 使用 SQLite 原生 `VACUUM INTO` 创建 100% 事务一致的整库快照（不中断 WAL 并发读写），
  * 并与 `note-assets/` 及 `manifest.json` 一起打包为 `.newmind-backup.zip`。
@@ -40,8 +36,8 @@ export async function createConsistentBackupZip(): Promise<{
   manifest: BackupManifest;
 }> {
   const db = await getDb();
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'newmind-backup-'));
-  const snapshotPath = path.join(tmpDir, 'database.sqlite');
+  const tmpDir = fs.mkdtempSync(joinRuntimePath(getRuntimeTmpDir(), 'newmind-backup-'));
+  const snapshotPath = joinRuntimePath(tmpDir, 'database.sqlite');
 
   try {
     // 原子化一致性整库快照：自动合并 WAL 日志并压缩碎片，安全无锁冲突
@@ -111,10 +107,10 @@ export async function exportBackupToDirectory(targetDir: string): Promise<{
   sizeBytes: number;
   manifest: BackupManifest;
 }> {
-  const expanded = path.resolve(expandHome(targetDir));
+  const expanded = resolveRuntimePath(expandRuntimeHome(targetDir));
   fs.mkdirSync(expanded, { recursive: true });
   const { filename, buffer, manifest } = await createConsistentBackupZip();
-  const savedPath = path.join(expanded, filename);
+  const savedPath = joinRuntimePath(expanded, filename);
   const tmpPath = `${savedPath}.tmp.${process.pid}`;
   fs.writeFileSync(tmpPath, buffer);
   fs.renameSync(tmpPath, savedPath);
