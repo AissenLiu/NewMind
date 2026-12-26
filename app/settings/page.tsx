@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
+  ArrowDownToLine,
   Bot as BotIcon,
   Check,
   Cpu,
@@ -22,8 +23,16 @@ import type { LicenseStatus } from '@/lib/license';
 import CommandEditor from '@/components/CommandEditor';
 import BotEditor, { Bot } from '@/components/BotEditor';
 import ModelPoolSettingsCard from '@/components/settings/ModelPoolSettingsCard';
+import UpdateSettingsCard from '@/components/settings/UpdateSettingsCard';
+import {
+  APP_FALLBACK_VERSION,
+  UPDATE_STATUS_EVENT,
+  getDesktopAppVersion,
+  openAppUpdater,
+  type UpdateStatusDetail,
+} from '@/lib/updater';
 
-type SettingsTab = 'models' | 'license' | 'appearance' | 'backup' | 'automation';
+type SettingsTab = 'models' | 'license' | 'appearance' | 'backup' | 'automation' | 'updates';
 
 const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: typeof Cpu; hint: string }> = [
   { id: 'models', label: 'AI 模型', icon: Cpu, hint: '配置模型供应商与默认对话 / 向量模型' },
@@ -31,6 +40,7 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: typeof Cpu; h
   { id: 'appearance', label: '外观与图标', icon: Palette, hint: '切换桌面与应用图标样式' },
   { id: 'backup', label: '数据备份', icon: HardDriveDownload, hint: '导出本地完整数据快照' },
   { id: 'automation', label: '机器人与指令', icon: BotIcon, hint: 'Webhook 提醒与 / 快捷待办模板' },
+  { id: 'updates', label: '软件更新', icon: ArrowDownToLine, hint: '查看当前版本与桌面端自动更新' },
 ];
 
 function SettingsPageInner() {
@@ -65,6 +75,20 @@ function SettingsPageInner() {
   const [archiveDir, setArchiveDir] = useState('');
   const [exportingDir, setExportingDir] = useState(false);
   const [backupMsg, setBackupMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [appVersion, setAppVersion] = useState(APP_FALLBACK_VERSION);
+  const [availableVersion, setAvailableVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    void getDesktopAppVersion().then((v) => setAppVersion(v));
+    const onStatus = (e: Event) => {
+      const detail = (e as CustomEvent<UpdateStatusDetail>).detail;
+      if (!detail) return;
+      if (detail.currentVersion) setAppVersion(detail.currentVersion);
+      setAvailableVersion(detail.available ? detail.version : null);
+    };
+    window.addEventListener(UPDATE_STATUS_EVENT, onStatus);
+    return () => window.removeEventListener(UPDATE_STATUS_EVENT, onStatus);
+  }, []);
 
   useEffect(() => {
     if (tabParam && SETTINGS_TABS.some((t) => t.id === tabParam)) {
@@ -232,7 +256,25 @@ function SettingsPageInner() {
             {currentTabMeta.hint}
           </span>
         </div>
-        <span className="font-mono text-[11px] text-gray-400 shrink-0">v3.0</span>
+        {availableVersion ? (
+          <button
+            type="button"
+            onClick={() => openAppUpdater(false)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15 transition-colors shrink-0"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            可更新至 v{availableVersion}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setActiveTab('updates')}
+            className="font-mono text-[11px] text-gray-400 hover:text-gray-700 transition-colors shrink-0"
+            title="点击查看版本与软件更新"
+          >
+            v{appVersion}
+          </button>
+        )}
       </header>
 
       <div className="flex-1 overflow-y-auto px-7 py-6">
@@ -597,6 +639,8 @@ function SettingsPageInner() {
                 </section>
               </>
             )}
+            {/* Tab 6: 软件更新 */}
+            {activeTab === 'updates' && <UpdateSettingsCard />}
           </div>
         </div>
       </div>

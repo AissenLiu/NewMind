@@ -111,8 +111,11 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ""
 
-      - name: 嵌入内置服务端并打包 DMG
+      - name: 嵌入内置服务端并打包 DMG 与自动更新包
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
 
@@ -161,6 +164,17 @@ jobs:
           codesign --force --deep --sign - "$APP_PATH"
           codesign --verify --deep --strict "$APP_PATH"
 
+          # 生成 Tauri Updater 自动更新包（.app.tar.gz）并在配置私钥时生成 .sig 签名
+          UPDATER_TAR="NewMind-macos-${{ matrix.arch }}.app.tar.gz"
+          rm -f "$UPDATER_TAR" "${UPDATER_TAR}.sig"
+          tar -czf "$UPDATER_TAR" -C "$BUNDLE_DIR" "$(basename "$APP_PATH")"
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            npx tauri signer sign --password="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" "$UPDATER_TAR" < /dev/null
+            echo "✅ 已签名 macOS 自动更新包：$UPDATER_TAR + ${UPDATER_TAR}.sig"
+          else
+            echo "⚠️ 未配置 TAURI_SIGNING_PRIVATE_KEY，跳过自动更新包签名"
+          fi
+
           # 生成带 Applications 快捷方式的 DMG 安装镜像
           STAGING_DIR="dmg-staging-${{ matrix.arch }}"
           rm -rf "$STAGING_DIR" "${{ matrix.dmg_name }}"
@@ -175,13 +189,16 @@ jobs:
             -format UDZO \
             "${{ matrix.dmg_name }}"
 
-          ls -lh "${{ matrix.dmg_name }}"
+          ls -lh "${{ matrix.dmg_name }}" "$UPDATER_TAR"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
           name: NewMind-macos-${{ matrix.arch }}-${{ inputs.tag }}
-          path: ${{ matrix.dmg_name }}
+          path: |
+            ${{ matrix.dmg_name }}
+            NewMind-macos-${{ matrix.arch }}.app.tar.gz
+            NewMind-macos-${{ matrix.arch }}.app.tar.gz.sig
           retention-days: 30
 
   # ── 2. 发布到对应 Tag 的 GitHub Release ──────────────────────────────
@@ -189,6 +206,16 @@ jobs:
     needs: build-macos
     runs-on: ubuntu-latest
     steps:
+      - name: 拉取清单生成脚本
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+
+      - name: 安装 Node.js（生成 latest.json）
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.19.0'
+
       - name: 下载 macOS 构建产物
         uses: actions/download-artifact@v4
         with:
@@ -196,19 +223,45 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: 合并生成 Tauri Updater 清单 (latest.json)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ inputs.tag }}"
+
+          # 若同 Tag 的 Windows 工作流已提前上传 latest.json，则先拉取以便跨平台合并
+          gh release download "${{ inputs.tag }}" -p "latest.json" -O "dist/existing-latest.json" 2>/dev/null || true
+
+          node scripts/update-latest-manifest.mjs \
+            --tag "${{ inputs.tag }}" \
+            --out "dist/latest.json" \
+            --base "dist/existing-latest.json" \
+            --notes "NewMind ${{ inputs.tag }} 桌面端更新（支持应用内自动更新）" \
+            --entry "darwin-aarch64=${BASE_URL}/NewMind-macos-arm64.app.tar.gz::dist/NewMind-macos-arm64.app.tar.gz.sig" \
+            --entry "darwin-x86_64=${BASE_URL}/NewMind-macos-x64.app.tar.gz::dist/NewMind-macos-x64.app.tar.gz.sig"
+
+          rm -f "dist/existing-latest.json"
+
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ inputs.tag }}
-          files: dist/*.dmg
+          files: |
+            dist/*.dmg
+            dist/*.app.tar.gz
+            dist/*.app.tar.gz.sig
+            dist/latest.json
           name: "NewMind ${{ inputs.tag }}"
           body: |
             ## macOS 安装说明
             - **Apple Silicon（M1/M2/M3/M4）**：下载 `NewMind-macos-arm64.dmg`
             - **Intel Mac**：下载 `NewMind-macos-x64.dmg`
+            - 已安装用户可直接在应用内「设置 → 软件更新」或托盘菜单「检查更新...」一键升级。
 
-            ### 使用步骤（内置便携 Node.js，开箱即用无需预装环境）
+            ### 首次安装步骤（内置便携 Node.js，开箱即用无需预装环境）
             1. 双击 `.dmg` 并将 `NewMind.app` 拖入 `Applications` 文件夹
             2. 首次打开若提示「已损坏」或「无法验证开发者」（未经过 Apple 公证），可在终端执行一次：
                ```bash
@@ -221,6 +274,7 @@ jobs:
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
@@ -250,4 +304,44 @@ jobs:
               --content-disposition 'attachment; filename="NewMind-macos-x64.dmg"' \
               --cache-control "public, max-age=300"
             echo "✅ Uploaded macOS x64 -> latest/NewMind-macos-x64.dmg"
+          fi
+
+          for ARCH in arm64 x64; do
+            TAR_FILE="dist/NewMind-macos-${ARCH}.app.tar.gz"
+            if [ -f "$TAR_FILE" ]; then
+              aws s3 cp "$TAR_FILE" "s3://${R2_BUCKET}/latest/NewMind-macos-${ARCH}.app.tar.gz" \
+                --endpoint-url "$ENDPOINT" \
+                --content-type "application/gzip" \
+                --cache-control "public, max-age=300"
+            fi
+            if [ -f "${TAR_FILE}.sig" ]; then
+              aws s3 cp "${TAR_FILE}.sig" "s3://${R2_BUCKET}/latest/NewMind-macos-${ARCH}.app.tar.gz.sig" \
+                --endpoint-url "$ENDPOINT" \
+                --content-type "text/plain" \
+                --cache-control "public, max-age=60"
+            fi
+          done
+
+          if [ -f "dist/NewMind-macos-arm64.app.tar.gz.sig" ] || [ -f "dist/NewMind-macos-x64.app.tar.gz.sig" ]; then
+            R2_BASE="${R2_PUBLIC_BASE_URL:-https://dl.aixiaopu.top}"
+            R2_CLEAN="${R2_BASE%/}"
+            aws s3 cp "s3://${R2_BUCKET}/latest/latest.json" "dist/r2-existing-latest.json" \
+              --endpoint-url "$ENDPOINT" 2>/dev/null || true
+
+            # 覆盖写入 latest/ 节省 R2 10GB 免费空间，同时在 URL 附加 ?v=<tag> 穿透 Cloudflare CDN 缓存避免签名错配
+            node scripts/update-latest-manifest.mjs \
+              --tag "${{ inputs.tag }}" \
+              --out "dist/latest-r2.json" \
+              --base "dist/r2-existing-latest.json" \
+              --notes "NewMind ${{ inputs.tag }} 桌面端更新（支持应用内自动更新）" \
+              --entry "darwin-aarch64=${R2_CLEAN}/latest/NewMind-macos-arm64.app.tar.gz?v=${{ inputs.tag }}::dist/NewMind-macos-arm64.app.tar.gz.sig" \
+              --entry "darwin-x86_64=${R2_CLEAN}/latest/NewMind-macos-x64.app.tar.gz?v=${{ inputs.tag }}::dist/NewMind-macos-x64.app.tar.gz.sig"
+
+            if [ -f "dist/latest-r2.json" ]; then
+              aws s3 cp "dist/latest-r2.json" "s3://${R2_BUCKET}/latest/latest.json" \
+                --endpoint-url "$ENDPOINT" \
+                --content-type "application/json" \
+                --cache-control "no-cache, no-store, max-age=0"
+              echo "✅ Uploaded R2 latest.json -> ${R2_CLEAN}/latest/latest.json"
+            fi
           fi

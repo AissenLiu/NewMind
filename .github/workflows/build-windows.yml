@@ -79,34 +79,19 @@ jobs:
       - name: 构建 WeKnora Lite 无头知识库引擎
         run: npm run kb:build-engine
 
-      # ── 7. 编译 Tauri（仅生成 exe，不打包 installer）────────────────
-      - name: 构建 Tauri 可执行文件
-        run: npx tauri build --no-bundle
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ""
-
-      # ── 8. 打包成可分发的 zip ─────────────────────────────────────────
-      - name: 打包成 zip
+      # ── 7. 整理内置运行时资源、冒烟验活并构建 NSIS 安装包 ─────────────
+      - name: 准备 Windows 内置运行时资源并冒烟验活
         shell: pwsh
         run: |
-          $OutputDir = "NewMind-windows"
-          New-Item -ItemType Directory -Force $OutputDir | Out-Null
-          
-          # 复制 Tauri exe
-          $ExePath = "src-tauri/target/release/NewMind.exe"
-          if (-not (Test-Path $ExePath)) {
-            # Cargo.toml name 字段决定实际 exe 名，尝试 app.exe
-            $ExePath = "src-tauri/target/release/app.exe"
-          }
-          Copy-Item $ExePath "$OutputDir/NewMind.exe"
-          
-          # 复制 Next.js standalone、同 ABI 便携 Node.js 与 WeKnora Lite 引擎
-          Copy-Item -Recurse -Force .next/standalone "$OutputDir/server"
-          New-Item -ItemType Directory -Force "$OutputDir/runtime" | Out-Null
+          $StageDir = "src-tauri/win-resources"
+          if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
+          New-Item -ItemType Directory -Force "$StageDir/runtime" | Out-Null
+
+          Copy-Item -Recurse -Force .next/standalone "$StageDir/server"
           $NodeExe = (Get-Command node.exe).Source
-          Copy-Item $NodeExe "$OutputDir/runtime/node.exe"
+          Copy-Item $NodeExe "$StageDir/runtime/node.exe"
           if (Test-Path ".weknora-runtime") {
-            Copy-Item -Recurse -Force .weknora-runtime "$OutputDir/weknora"
+            Copy-Item -Recurse -Force .weknora-runtime "$StageDir/weknora"
           }
 
           # 冒烟验证：用内嵌 node.exe 启动 server.js 并验证 SQLite ABI 与 /api/license
@@ -114,7 +99,7 @@ jobs:
           $env:HOSTNAME = "127.0.0.1"
           $env:DATABASE_PATH = "$env:TEMP\newmind-ci-smoke.sqlite"
           $env:NEWMIND_DISABLE_DAEMON = "1"
-          $proc = Start-Process -FilePath "$OutputDir\runtime\node.exe" -ArgumentList "$OutputDir\server\server.js" -PassThru -NoNewWindow
+          $proc = Start-Process -FilePath "$StageDir\runtime\node.exe" -ArgumentList "$StageDir\server\server.js" -PassThru -NoNewWindow
           $ok = $false
           for ($i = 0; $i -lt 30; $i++) {
             try {
@@ -127,22 +112,100 @@ jobs:
           Remove-Item "$env:TEMP\newmind-ci-smoke.sqlite*" -Force -ErrorAction SilentlyContinue
           if (-not $ok) { throw "内嵌便携 Node.js 冒烟验证失败" }
           Write-Host "✅ 内嵌便携 Node.js + SQLite ABI 冒烟验活通过"
-          
-          # 复制启动脚本
+
+          # 生成 Windows NSIS 临时配置，将 server / runtime / weknora 一并打进安装目录
+          $ResourcesMap = @{
+            "win-resources/server/"  = "server/"
+            "win-resources/runtime/" = "runtime/"
+          }
+          if (Test-Path "$StageDir/weknora") {
+            $ResourcesMap["win-resources/weknora/"] = "weknora/"
+          }
+          $NsisConfig = @{
+            build  = @{ beforeBuildCommand = "" }
+            bundle = @{ resources = $ResourcesMap }
+          } | ConvertTo-Json -Depth 5
+          Set-Content -Path "src-tauri/tauri.win-nsis.conf.json" -Value $NsisConfig -Encoding UTF8
+
+      - name: 构建 Tauri Windows NSIS 安装包
+        run: npx tauri build --bundles nsis --config src-tauri/tauri.win-nsis.conf.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ""
+
+      # ── 8. 整理 NSIS 安装包（自动更新目标）+ 便携 zip + 签名 ──────────
+      - name: 打包 NSIS 安装包、便携 zip 并签名更新包
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $NsisExe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $NsisExe) {
+            throw "未找到 Tauri 生成的 NSIS 安装包 (*-setup.exe)"
+          }
+          $SetupTarget = "NewMind-windows-x64-setup.exe"
+          Copy-Item -Force $NsisExe.FullName $SetupTarget
+
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            $SignPwd = if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD } else { "" }
+            npx tauri signer sign "--password=$SignPwd" $SetupTarget
+            if ($LASTEXITCODE -ne 0) { throw "Windows NSIS 安装包签名失败" }
+            Write-Host "✅ 已签名 Windows 自动更新包：$SetupTarget + ${SetupTarget}.sig"
+          } else {
+            Write-Host "⚠️ 未配置 TAURI_SIGNING_PRIVATE_KEY，跳过 Windows 更新包签名"
+          }
+
+          # 同步保留便携 zip 包作为免安装备选
+          $OutputDir = "NewMind-windows"
+          if (Test-Path $OutputDir) { Remove-Item -Recurse -Force $OutputDir }
+          New-Item -ItemType Directory -Force $OutputDir | Out-Null
+
+          $ExePath = "src-tauri/target/release/NewMind.exe"
+          if (-not (Test-Path $ExePath)) {
+            $ExePath = "src-tauri/target/release/app.exe"
+          }
+          Copy-Item $ExePath "$OutputDir/NewMind.exe"
+          Copy-Item -Recurse -Force "src-tauri/win-resources/server" "$OutputDir/server"
+          Copy-Item -Recurse -Force "src-tauri/win-resources/runtime" "$OutputDir/runtime"
+          if (Test-Path "src-tauri/win-resources/weknora") {
+            Copy-Item -Recurse -Force "src-tauri/win-resources/weknora" "$OutputDir/weknora"
+          }
           Copy-Item 启动.bat $OutputDir/
-          
-          # 生成 zip
+
           Compress-Archive -Path $OutputDir -DestinationPath NewMind-windows-x64.zip -Force
-          
-          echo "打包完成，文件列表："
-          Get-ChildItem $OutputDir -Recurse | Select-Object FullName
+          Remove-Item -Force "src-tauri/tauri.win-nsis.conf.json" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "src-tauri/win-resources" -ErrorAction SilentlyContinue
+
+      - name: 合并生成 Tauri Updater 清单 (latest.json)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ inputs.tag }}"
+
+          # 若同 Tag 的 macOS 工作流已提前上传 latest.json，先拉取合并避免覆盖
+          gh release download "${{ inputs.tag }}" -p "latest.json" -O "existing-latest.json" 2>/dev/null || true
+
+          node scripts/update-latest-manifest.mjs \
+            --tag "${{ inputs.tag }}" \
+            --out "latest.json" \
+            --base "existing-latest.json" \
+            --notes "NewMind ${{ inputs.tag }} 桌面端更新（支持应用内自动更新）" \
+            --entry "windows-x86_64=${BASE_URL}/NewMind-windows-x64-setup.exe::NewMind-windows-x64-setup.exe.sig"
+
+          rm -f "existing-latest.json"
 
       # ── 9. 上传 artifact ────────────────────────────────────────────
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
           name: NewMind-windows-${{ inputs.tag }}
-          path: NewMind-windows-x64.zip
+          path: |
+            NewMind-windows-x64-setup.exe
+            NewMind-windows-x64-setup.exe.sig
+            NewMind-windows-x64.zip
+            latest.json
           retention-days: 30
 
       # ── 10. 根据手动输入的 Tag 创建 Release ─────────────────────────
@@ -151,12 +214,16 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ inputs.tag }}
-          files: NewMind-windows-x64.zip
+          files: |
+            NewMind-windows-x64-setup.exe
+            NewMind-windows-x64-setup.exe.sig
+            NewMind-windows-x64.zip
+            latest.json
           name: "NewMind ${{ inputs.tag }}"
           body: |
-            ## 使用方法（内置便携 Node.js，开箱即用无需预装环境）
-            1. 下载并解压 `NewMind-windows-x64.zip`
-            2. 双击 `NewMind.exe`（或 `启动.bat`）即可直接运行
+            ## Windows 使用方法（内置便携 Node.js，开箱即用无需预装环境）
+            - **推荐（支持应用内自动更新）**：下载并运行 `NewMind-windows-x64-setup.exe` 完成安装
+            - **便携免安装版**：下载并解压 `NewMind-windows-x64.zip`，双击 `NewMind.exe`（或 `启动.bat`）运行
 
       # ── 11. 同步上传至 Cloudflare R2 ──────────────────────────────────
       - name: 同步上传至 Cloudflare R2
@@ -164,6 +231,7 @@ jobs:
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
@@ -177,9 +245,48 @@ jobs:
           fi
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 
+          if [ -f "NewMind-windows-x64-setup.exe" ]; then
+            aws s3 cp "NewMind-windows-x64-setup.exe" "s3://${R2_BUCKET}/latest/NewMind-windows-x64-setup.exe" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "application/vnd.microsoft.portable-executable" \
+              --content-disposition 'attachment; filename="NewMind-windows-x64-setup.exe"' \
+              --cache-control "public, max-age=300"
+            echo "✅ Uploaded Windows x64 NSIS -> latest/NewMind-windows-x64-setup.exe"
+          fi
+
+          if [ -f "NewMind-windows-x64-setup.exe.sig" ]; then
+            aws s3 cp "NewMind-windows-x64-setup.exe.sig" "s3://${R2_BUCKET}/latest/NewMind-windows-x64-setup.exe.sig" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "text/plain" \
+              --cache-control "public, max-age=60"
+          fi
+
           aws s3 cp "NewMind-windows-x64.zip" "s3://${R2_BUCKET}/latest/NewMind-windows-x64.zip" \
             --endpoint-url "$ENDPOINT" \
             --content-type "application/zip" \
             --content-disposition 'attachment; filename="NewMind-windows-x64.zip"' \
             --cache-control "public, max-age=300"
-          echo "✅ Uploaded Windows x64 -> latest/NewMind-windows-x64.zip"
+          echo "✅ Uploaded Windows x64 zip -> latest/NewMind-windows-x64.zip"
+
+          if [ -f "NewMind-windows-x64-setup.exe.sig" ]; then
+            R2_BASE="${R2_PUBLIC_BASE_URL:-https://dl.aixiaopu.top}"
+            R2_CLEAN="${R2_BASE%/}"
+            aws s3 cp "s3://${R2_BUCKET}/latest/latest.json" "r2-existing-latest.json" \
+              --endpoint-url "$ENDPOINT" 2>/dev/null || true
+
+            # 覆盖写入 latest/ 节省 R2 10GB 免费空间，同时在 URL 附加 ?v=<tag> 穿透 Cloudflare CDN 缓存避免签名错配
+            node scripts/update-latest-manifest.mjs \
+              --tag "${{ inputs.tag }}" \
+              --out "latest-r2.json" \
+              --base "r2-existing-latest.json" \
+              --notes "NewMind ${{ inputs.tag }} 桌面端更新（支持应用内自动更新）" \
+              --entry "windows-x86_64=${R2_CLEAN}/latest/NewMind-windows-x64-setup.exe?v=${{ inputs.tag }}::NewMind-windows-x64-setup.exe.sig"
+
+            if [ -f "latest-r2.json" ]; then
+              aws s3 cp "latest-r2.json" "s3://${R2_BUCKET}/latest/latest.json" \
+                --endpoint-url "$ENDPOINT" \
+                --content-type "application/json" \
+                --cache-control "no-cache, no-store, max-age=0"
+              echo "✅ Uploaded R2 latest.json -> ${R2_CLEAN}/latest/latest.json"
+            fi
+          fi

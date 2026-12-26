@@ -37,8 +37,8 @@ const KB_PRO_HIGHLIGHTS: ProHighlightItem[] = [
   },
   {
     icon: RefreshCw,
-    title: '直入 L5 Context Lake 统一召回',
-    desc: '外部文档与双链笔记、多端 AI 会话各自独立入湖，统一供外部 Agent 精准检索与百科编织',
+    title: '内置自动百科与知识图谱',
+    desc: '每个知识库独立编织结构化 Wiki 词条与实体关系图谱，并统一接入 Context Lake 供外部 AI 检索',
   },
   {
     icon: FileSearch,

@@ -358,3 +358,29 @@ export function isPathBlocked(
 
   return false;
 }
+
+/**
+ * MCP 出站统一脱敏：
+ * - L0 硬密钥（API Key、私钥、数据库密码、JWT 等）永远强制拦截，不受开关影响；
+ * - 开启 egressRedactEnabled 时，同时执行 L1 个人敏感信息（手机号、身份证、银行卡）与自定义敏感词脱敏。
+ */
+export function redactForMcpEgress(
+  text: string,
+  options: {
+    policy: { egress_redact_enabled: boolean };
+    privacyRules: PrivacyRulesConfig;
+    privacyRedactEnabled: boolean;
+  }
+): { text: string; redactedCount: number } {
+  if (!text) return { text: '', redactedCount: 0 };
+  if (options.policy.egress_redact_enabled) {
+    const res = redactForExternalLlm(text, {
+      enabled: options.privacyRedactEnabled,
+      rules: options.privacyRules,
+      isLocalModel: false,
+    });
+    return { text: res.text, redactedCount: res.redactedCount };
+  }
+  const l0 = redactHardSecrets(text);
+  return { text: l0.text, redactedCount: l0.redactedCount };
+}

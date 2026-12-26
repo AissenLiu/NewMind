@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getDb, getNoteAssetsDir } from '@/lib/db';
+import { bumpDomainVersion } from '@/lib/cache';
 import {
   buildFolderPathMap,
   countNoteWords,
@@ -593,6 +594,7 @@ export async function createNote(input: {
     tags: extractNoteTags(content),
   }).catch(() => {});
   void enqueueLakeSync({ entityType: 'note', entityId: id, op: 'upsert', priority: 2, debounceSec: 15 });
+  bumpDomainVersion('notes');
 
   const created = await getNote(id);
   return created!;
@@ -659,6 +661,7 @@ export async function updateNote(
     tags: extractNoteTags(content),
   }).catch(() => {});
   void enqueueLakeSync({ entityType: 'note', entityId: id, op: 'upsert', priority: 2, debounceSec: 15 });
+  bumpDomainVersion('notes');
   return getNote(id);
 }
 
@@ -670,6 +673,7 @@ export async function deleteNote(id: string): Promise<boolean> {
   const res = await db.run('DELETE FROM notes WHERE id = ?', [id]);
   if ((res.changes ?? 0) > 0) {
     await deleteFtsNote(id).catch(() => {});
+    bumpDomainVersion('notes');
     void enqueueLakeSync({ entityType: 'note', entityId: id, op: 'hard_delete', priority: 2, debounceSec: 0 });
     return true;
   }

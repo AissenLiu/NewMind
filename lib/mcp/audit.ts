@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion } from '@/lib/cache';
 
 export type McpTraceLayer = 'tasks' | 'notes' | 'kb' | 'sessions' | 'brain';
 
@@ -450,6 +451,7 @@ export async function recordToolCall(entry: AuditEntry): Promise<void> {
         entry.client_origin ?? null,
       ]
     );
+    bumpDomainVersion('mcp');
   } catch (error) {
     console.error('[mcp] 写入审计日志失败:', error);
   }

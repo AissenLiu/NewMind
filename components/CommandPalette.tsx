@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import {
   Activity,
   ArrowRight,
-  BookOpen,
   Check,
   Database,
   LayoutList,
@@ -18,9 +17,13 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Shield,
   Sparkles,
 } from 'lucide-react';
 import type { BrainLayer, RecallResultItem } from '@/lib/brain/types';
+import { openContextConnectModal } from '@/components/context/ContextConnectModal';
+import { openAppUpdater } from '@/lib/updater';
+import { openContextAccessModal } from '@/components/context/ContextAccessModal';
 
 type QuickAction = {
   id: string;
@@ -42,15 +45,15 @@ const LAYER_BADGE: Record<BrainLayer, string> = {
 function layerToRoute(item: RecallResultItem): string {
   switch (item.layer) {
     case 'brain':
-      return '/context/memory';
+      return '/context';
     case 'notes':
       return '/notes';
     case 'kb':
-      return item.id.startsWith('wiki:') ? '/context/memory?view=wiki' : '/knowledge';
+      return '/knowledge';
     case 'tasks':
       return '/';
     case 'sessions':
-      return '/context/sources';
+      return `/context?sessions=1&sessionId=${encodeURIComponent(item.id)}`;
   }
 }
 
@@ -60,7 +63,7 @@ export default function CommandPalette() {
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [mode, setMode] = useState<'search' | 'quick_memory' | 'quick_task'>('search');
+  const [mode, setMode] = useState<'search' | 'quick_task'>('search');
   const [quickInput, setQuickInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -107,7 +110,7 @@ export default function CommandPalette() {
     }
   }, [open, mode]);
 
-  // 防抖全脑 FTS5 检索
+  // 防抖全脑 FTS5 极速检索（fast 模式亚毫秒本地倒排 + AbortController 取消过期请求）
   useEffect(() => {
     if (!open || mode !== 'search') return;
     const trimmed = query.trim();
@@ -118,13 +121,15 @@ export default function CommandPalette() {
     }
 
     let cancelled = false;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
         setSearching(true);
         const res = await fetch('/api/brain/recall', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: trimmed, mode: 'compact', limit: 8 }),
+          body: JSON.stringify({ query: trimmed, mode: 'fast', limit: 8 }),
+          signal: controller.signal,
         });
         if (!res.ok || cancelled) return;
         const data = await res.json();
@@ -132,13 +137,16 @@ export default function CommandPalette() {
           setHits(Array.isArray(data.items) ? data.items : []);
           setSelectedIdx(0);
         }
+      } catch {
+        // ignore abort
       } finally {
         if (!cancelled) setSearching(false);
       }
-    }, 160);
+    }, 60);
 
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [open, mode, query]);
@@ -146,39 +154,47 @@ export default function CommandPalette() {
   const actions: QuickAction[] = useMemo(
     () => [
       {
-        id: 'new_memory',
-        label: '记住一条长期记忆',
-        hint: '写入 L5 One Brain（所有外部 AI 立即共享）',
-        icon: Sparkles,
-        keywords: '记住 记忆 memory save rule 规则',
-        run: () => setMode('quick_memory'),
-      },
-      {
         id: 'new_task',
         label: '快速新增今日待办',
-        hint: '直接写入 L1 今日待办列表',
+        hint: '直接写入今日待办列表',
         icon: Plus,
         keywords: '待办 task todo 新建',
         run: () => setMode('quick_task'),
       },
       {
-        id: 'ingest_all',
-        label: '执行四源一键入湖',
-        hint: '增量同步待办、笔记、资料库与本机 AI 对话',
+        id: 'scan_sessions',
+        label: '扫描本机 AI 对话',
+        hint: '扫描 14 端本机对话并刷新 FTS5 全文索引',
         icon: Database,
-        keywords: '入湖 扫描 ingest sync',
+        keywords: '扫描 对话 会话 sessions scan sync',
         run: async () => {
           setSubmitting(true);
           try {
-            const res = await fetch('/api/brain/ingest', {
+            const res = await fetch('/api/brain/sessions', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ source: 'all' }),
+              body: JSON.stringify({ action: 'scan' }),
             });
-            setFeedback(res.ok ? '上下文同步已完成' : '请先激活 Pro 或开启 14 天试用');
+            const j = await res.json().catch(() => null);
+            setFeedback(
+              res.ok
+                ? `扫描完成：共 ${j?.discovered ?? 0} 段对话`
+                : '请先激活 Pro 或开启 14 天试用'
+            );
           } finally {
             setSubmitting(false);
           }
+        },
+      },
+      {
+        id: 'go_sessions',
+        label: '浏览本机 AI 会话',
+        hint: '查看 14 端本机 AI 聊天记录',
+        icon: Sparkles,
+        keywords: '对话 会话 sessions ai',
+        run: () => {
+          router.push('/context?sessions=1');
+          close();
         },
       },
       {
@@ -195,7 +211,7 @@ export default function CommandPalette() {
       {
         id: 'go_notes',
         label: '前往双链笔记',
-        hint: 'L2 Obsidian 风格写作',
+        hint: 'Obsidian 风格写作',
         icon: NotebookText,
         keywords: '笔记 notes markdown',
         run: () => {
@@ -206,7 +222,7 @@ export default function CommandPalette() {
       {
         id: 'go_kb',
         label: '前往知识库',
-        hint: 'L3 外部资料入库与查询',
+        hint: '外部资料解析与查询',
         icon: Library,
         keywords: '知识库 kb pdf 文档',
         run: () => {
@@ -216,45 +232,45 @@ export default function CommandPalette() {
       },
       {
         id: 'go_context',
-        label: '前往 Context 概览',
-        hint: 'L5 全局流向大屏',
+        label: '前往上下文网关',
+        hint: '四源实时全文索引与统一 MCP 出口',
         icon: Activity,
-        keywords: 'context lake 概览 overview',
+        keywords: '上下文 网关 context lake gateway mcp 概览',
         run: () => {
           router.push('/context');
           close();
         },
       },
       {
-        id: 'go_wiki',
-        label: '前往个人百科（Auto-Wiki）',
-        hint: 'One Brain 全脑百科词条',
-        icon: BookOpen,
-        keywords: '百科 wiki 记忆',
-        run: () => {
-          router.push('/context/memory?view=wiki');
-          close();
-        },
-      },
-      {
         id: 'go_connect',
-        label: '前往一键接入 MCP',
+        label: '接入外部 AI（MCP）',
         hint: 'Claude Code / Cursor / Antigravity / Codex',
         icon: Plug,
         keywords: '接入 mcp hook connect',
         run: () => {
-          router.push('/context/connect');
           close();
+          openContextConnectModal();
+        },
+      },
+      {
+        id: 'go_access_policy',
+        label: 'MCP 权限管控与熔断设置',
+        hint: '全局只读 / 数据源与项目隔离 / 出站脱敏',
+        icon: Shield,
+        keywords: '权限 管控 安全 熔断 只读 脱敏 access policy mcp',
+        run: () => {
+          close();
+          openContextAccessModal();
         },
       },
       {
         id: 'go_observe',
-        label: '前往调用观测与账本',
-        hint: 'MCP 追踪与 BrainDaemon 状态',
+        label: '查看 MCP 调用记录',
+        hint: '查看外部 AI 检索追踪与后台状态',
         icon: Radar,
-        keywords: '观测 observe ledger daemon',
+        keywords: '记录 观测 observe daemon 调用',
         run: () => {
-          router.push('/context/observe');
+          router.push('/context?observe=1');
           close();
         },
       },
@@ -267,6 +283,17 @@ export default function CommandPalette() {
         run: () => {
           router.push('/settings');
           close();
+        },
+      },
+      {
+        id: 'check_update',
+        label: '检查软件更新',
+        hint: '检测 NewMind 桌面端新版本并自动升级',
+        icon: RefreshCw,
+        keywords: '更新 update upgrade 版本 version 自动更新',
+        run: () => {
+          close();
+          openAppUpdater(true);
         },
       },
     ],
@@ -302,29 +329,16 @@ export default function CommandPalette() {
     if (!val) return;
     setSubmitting(true);
     try {
-      if (mode === 'quick_memory') {
-        const res = await fetch('/api/brain/memories', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: val, kind: 'rule', scope: 'global' }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || '写入记忆失败');
-        setFeedback('已写入 L5 长期记忆');
-        setQuickInput('');
-        window.setTimeout(close, 900);
-      } else if (mode === 'quick_task') {
-        const today = new Date().toISOString().slice(0, 10);
-        const res = await fetch('/api/tasks', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: val, date: today }),
-        });
-        if (!res.ok) throw new Error('新增待办失败');
-        setFeedback('已添加至今日待办');
-        setQuickInput('');
-        window.setTimeout(close, 900);
-      }
+      const today = new Date().toISOString().slice(0, 10);
+      const res = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: val, date: today }),
+      });
+      if (!res.ok) throw new Error('新增待办失败');
+      setFeedback('已添加至今日待办');
+      setQuickInput('');
+      window.setTimeout(close, 900);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : '操作失败');
     } finally {
@@ -372,7 +386,7 @@ export default function CommandPalette() {
                     executeSelected();
                   }
                 }}
-                placeholder="搜全脑（记忆 / 笔记 / 资料库 / 待办 / 会话）或输入快捷动作..."
+                placeholder="搜上下文（AI 会话 / 笔记 / 知识库 / 待办）或输入快捷动作..."
                 className="flex-1 bg-transparent text-[13.5px] text-gray-900 placeholder:text-gray-400 focus:outline-none"
               />
               <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-gray-400">
@@ -467,14 +481,14 @@ export default function CommandPalette() {
 
             <div className="px-4 py-2 border-t border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 flex items-center justify-between text-[10.5px] font-mono text-gray-400 shrink-0">
               <span>↑/↓ 选择 · Enter 执行</span>
-              <span>⌘K 呼出 · ⌘⇧K 切换工作台/Context</span>
+              <span>⌘K 呼出命令面板</span>
             </div>
           </>
         ) : (
           <form onSubmit={handleQuickSubmit} className="p-4 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-semibold text-gray-900">
-                {mode === 'quick_memory' ? '记住一条长期记忆（L5 One Brain）' : '快速新增今日待办（L1）'}
+                快速新增今日待办
               </span>
               <button
                 type="button"
@@ -488,11 +502,7 @@ export default function CommandPalette() {
               ref={inputRef}
               value={quickInput}
               onChange={(e) => setQuickInput(e.target.value)}
-              placeholder={
-                mode === 'quick_memory'
-                  ? '输入想让所有外部 AI 记住的偏好、红线规则或结论...'
-                  : '输入今天要完成的事...'
-              }
+              placeholder="输入今天要完成的事..."
               className="apple-input h-10 text-[13px]"
             />
             {feedback && (

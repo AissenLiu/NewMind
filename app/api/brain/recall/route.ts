@@ -30,9 +30,15 @@ export async function POST(request: Request) {
       dateFrom: typeof body?.date_from === 'string' ? body.date_from : undefined,
       dateTo: typeof body?.date_to === 'string' ? body.date_to : undefined,
       agentType: typeof body?.agent_type === 'string' ? (body.agent_type as AgentSourceType) : undefined,
-      mode: body?.mode === 'deep' ? 'deep' : 'compact',
+      mode:
+        body?.mode === 'deep'
+          ? 'deep'
+          : body?.mode === 'fast'
+          ? 'fast'
+          : 'compact',
       limit: typeof body?.limit === 'number' ? body.limit : 12,
       origin,
+      enforceAccessPolicy: Boolean(body?.enforce_access_policy),
     });
 
     return NextResponse.json(result);

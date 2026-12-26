@@ -19,11 +19,6 @@ type TaskLike = {
   is_reminded?: boolean;
 };
 
-type TaskGroupLike = {
-  date: string;
-  tasks: TaskLike[];
-};
-
 type ActiveAlert = {
   id: string;
   taskId: string;
@@ -43,33 +38,37 @@ export default function ReminderCenter() {
 
   const checkDueReminders = useCallback(async () => {
     try {
-      const res = await fetch('/api/tasks', { cache: 'no-store' });
-      if (!res.ok) return;
-      const groups = (await res.json()) as TaskGroupLike[];
-      if (!Array.isArray(groups)) return;
+      const res = await fetch('/api/reminders/due', { cache: 'no-store' });
+      if (!res.ok) return null;
+      const payload = (await res.json()) as { reminders?: TaskLike[] };
+      const pending = Array.isArray(payload?.reminders) ? payload.reminders : [];
 
       const nowMs = Date.now();
       const dueTasks: TaskLike[] = [];
+      let nextFutureMs: number | null = null;
 
-      for (const group of groups) {
-        if (!Array.isArray(group.tasks)) continue;
-        for (const task of group.tasks) {
-          if (
-            task.completed ||
-            task.is_reminded ||
-            !task.reminder_time ||
-            !task.reminder_type ||
-            task.reminder_type === 'none'
-          ) {
-            continue;
-          }
-          const dueMs = new Date(task.reminder_time).getTime();
-          if (Number.isNaN(dueMs) || dueMs > nowMs) continue;
-          const key = `${task.id}:${task.reminder_time}`;
-          if (processingRef.current.has(key)) continue;
-          processingRef.current.add(key);
-          dueTasks.push(task);
+      for (const task of pending) {
+        if (
+          task.completed ||
+          task.is_reminded ||
+          !task.reminder_time ||
+          !task.reminder_type ||
+          task.reminder_type === 'none'
+        ) {
+          continue;
         }
+        const dueMs = new Date(task.reminder_time).getTime();
+        if (Number.isNaN(dueMs)) continue;
+        if (dueMs > nowMs) {
+          if (nextFutureMs === null || dueMs < nextFutureMs) {
+            nextFutureMs = dueMs;
+          }
+          continue;
+        }
+        const key = `${task.id}:${task.reminder_time}`;
+        if (processingRef.current.has(key)) continue;
+        processingRef.current.add(key);
+        dueTasks.push(task);
       }
 
       for (const task of dueTasks) {
@@ -142,28 +141,52 @@ export default function ReminderCenter() {
           notifyTasksChanged();
         }
       }
+      return nextFutureMs;
     } catch {
       // 网络瞬时抖动静默忽略
+      return null;
     }
   }, []);
 
   useEffect(() => {
-    const initialTimer = window.setTimeout(() => {
-      void checkDueReminders();
-    }, 0);
-    const timer = window.setInterval(() => {
-      void checkDueReminders();
-    }, 10000);
+    let nextTimer: number | null = null;
+    let disposed = false;
 
-    const onTasksChanged = () => {
-      void checkDueReminders();
+    const scheduleCheck = async () => {
+      if (disposed) return;
+      if (nextTimer !== null) {
+        window.clearTimeout(nextTimer);
+        nextTimer = null;
+      }
+      const nextFutureMs = await checkDueReminders();
+      if (disposed) return;
+      // 精准定时触发：无待提醒任务时零后台轮询；有待提醒任务时在到期点唤醒（最多 60s 校时一次）
+      if (nextFutureMs !== null) {
+        const delay = Math.max(1000, Math.min(60_000, nextFutureMs - Date.now() + 200));
+        nextTimer = window.setTimeout(() => {
+          void scheduleCheck();
+        }, delay);
+      }
     };
-    window.addEventListener(TASKS_CHANGED_EVENT, onTasksChanged);
+
+    const initialTimer = window.setTimeout(() => {
+      void scheduleCheck();
+    }, 300);
+
+    const onWake = () => {
+      if (!document.hidden) {
+        void scheduleCheck();
+      }
+    };
+    window.addEventListener(TASKS_CHANGED_EVENT, onWake);
+    window.addEventListener('focus', onWake);
 
     return () => {
+      disposed = true;
       window.clearTimeout(initialTimer);
-      window.clearInterval(timer);
-      window.removeEventListener(TASKS_CHANGED_EVENT, onTasksChanged);
+      if (nextTimer !== null) window.clearTimeout(nextTimer);
+      window.removeEventListener(TASKS_CHANGED_EVENT, onWake);
+      window.removeEventListener('focus', onWake);
     };
   }, [checkDueReminders]);
 

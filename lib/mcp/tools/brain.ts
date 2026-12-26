@@ -2,19 +2,19 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { getLicenseStatus } from '@/lib/license';
 import { failure, jsonResult } from '@/lib/mcp/result';
-import type {
-  AgentSourceType,
-  BrainLayer,
-  MemoryKind,
-  MemoryPrivacyLevel,
-  MemoryScope,
-} from '@/lib/brain/types';
-import { listBrainProjects, saveBrainMemory } from '@/lib/brain/memory-service';
+import type { AgentSourceType, BrainLayer } from '@/lib/brain/types';
+import { listBrainProjects } from '@/lib/brain/sessions/project';
 import { getLakeSyncStatus } from '@/lib/brain/lake-sync';
-import { getPersonalWikiOverview } from '@/lib/brain/wiki-bridge';
 import { isEngineWarm } from '@/lib/weknora/runtime';
 import { resolveModelForScene } from '@/lib/models/registry';
 import { getWorkingState, readContextItem, recallContext } from '@/lib/brain/recall';
+import { getBrainSettings } from '@/lib/brain/settings';
+import {
+  isLayerAllowed,
+  isProjectAllowed,
+  LAYER_DISPLAY_NAME,
+} from '@/lib/brain/access';
+import { redactForMcpEgress } from '@/lib/brain/privacy';
 import { createNote, ensureFolderPath } from '@/lib/services/notes';
 import {
   createTask,
@@ -37,24 +37,22 @@ const ANNOTATION_WRITE = {
   openWorldHint: false,
 };
 
-const LAYER_ENUM = z.enum(['tasks', 'notes', 'kb', 'sessions', 'brain']);
-const KIND_ENUM = z.enum([
-  'profile',
-  'preference',
-  'rule',
-  'reference',
-  'fact',
-  'procedure',
-  'episode',
-]);
+const LAYER_ENUM = z.enum(['tasks', 'notes', 'kb', 'sessions']);
+const ACTIVE_SOURCE_LAYERS: BrainLayer[] = ['tasks', 'notes', 'kb', 'sessions'];
 
 const AGENT_ENUM = z.enum([
   'claude_code',
+  'claude_desktop',
   'cursor',
   'antigravity',
+  'antigravity_cli',
   'codex',
   'workbuddy',
+  'workbuddy_ai',
   'codebuddy',
+  'zcode',
+  't3_code',
+  'deepseek_harness',
   'opencode',
   'cline',
   'web_import',
@@ -73,9 +71,9 @@ export function registerBrainCoreTools(
   server.registerTool(
     'recall_context',
     {
-      title: '检索个人上下文（记忆 / 笔记 / 知识库 / 待办 / AI 会话）',
+      title: '检索个人上下文（AI 会话 / 笔记 / 知识库 / 待办）',
       description:
-        '统一检索窗口：既支持按关键词/语义模糊搜索，也支持按 date_from/date_to 日期范围与 agent_type 精准筛选（按日期或 Agent 查记录时 query 可留空）。返回结果自带 citation.origin_layer / origin_ref_id 与 open_url；如需查看完整原文，请用返回结果的 layer 与 id（或记忆的 origin_layer / origin_ref_id）继续调用 read_item，并把 open_url 提供给用户以便一键打开。',
+        '统一检索窗口：基于 SQLite 双语 FTS5 与 WeKnora 语义检索，支持关键词搜索、date_from/date_to 日期范围与 agent_type 客户端筛选（按日期或 Agent 查记录时 query 可留空）。如需查看完整原文或完整对话记录，用返回的 layer 与 id 调用 read_item，并附带 open_url 方便用户一键打开。',
       inputSchema: z.object({
         query: z
           .string()
@@ -85,12 +83,12 @@ export function registerBrainCoreTools(
         project: z
           .string()
           .optional()
-          .describe('可选：当前项目名或本地目录路径（用于优先命中当前项目记忆）'),
+          .describe('可选：当前项目名或本地目录路径（用于优先命中当前项目会话与资料）'),
         layers: z
           .array(LAYER_ENUM)
           .optional()
           .describe(
-            '可选：显式指定只查哪些来源（tasks=待办, notes=笔记, kb=知识库与百科, sessions=AI会话, brain=长期记忆）'
+            '可选：显式指定只查哪些来源（sessions=AI会话, notes=笔记, kb=知识库, tasks=待办）'
           ),
         date_from: z
           .string()
@@ -103,14 +101,6 @@ export function registerBrainCoreTools(
         agent_type: AGENT_ENUM.optional().describe(
           '可选：仅过滤特定 AI 客户端的历史会话（如 claude_code / cursor / antigravity / codex / workbuddy）'
         ),
-        kinds: z
-          .array(KIND_ENUM)
-          .optional()
-          .describe('可选：仅过滤长期记忆的特定类型（如 rule / episode / fact）'),
-        include_wiki: z
-          .boolean()
-          .optional()
-          .describe('可选：是否包含个人百科词条召回，默认 true'),
         mode: z
           .enum(['compact', 'deep'])
           .optional()
@@ -128,10 +118,9 @@ export function registerBrainCoreTools(
           dateFrom: args.date_from,
           dateTo: args.date_to,
           agentType: args.agent_type as AgentSourceType | undefined,
-          kinds: args.kinds as MemoryKind[] | undefined,
-          includeWiki: args.include_wiki,
           mode: args.mode,
           limit: args.limit,
+          enforceAccessPolicy: true,
         });
         return jsonResult(res);
       } catch (err) {
@@ -165,6 +154,7 @@ export function registerBrainCoreTools(
           layer: args.layer as BrainLayer,
           id: args.id,
           page: args.page,
+          enforceAccessPolicy: true,
         });
         return jsonResult(detail);
       } catch (err) {
@@ -187,59 +177,68 @@ export function registerBrainCoreTools(
     },
     async (args) => {
       try {
-        return jsonResult(await getWorkingState({ project: args.project }));
+        return jsonResult(
+          await getWorkingState({ project: args.project, enforceAccessPolicy: true })
+        );
       } catch (err) {
         return failure(err instanceof Error ? err.message : '获取实时工作态失败');
       }
     }
   );
 
-  // 4. 查看 One Brain 状态与活跃项目列表
+  // 4. 查看 Context 网关状态与活跃项目列表
   server.registerTool(
     'brain_context',
     {
-      title: '查看 NewMind 个人大脑与活跃项目状态',
-      description: '返回当前激活状态、可用五层列表以及自动识别的活跃项目与记忆统计。',
+      title: '查看 NewMind 上下文网关与活跃项目状态',
+      description: '返回当前可用数据源列表、权限策略以及自动识别的活跃项目与本地会话统计。',
       inputSchema: z.object({}),
       annotations: ANNOTATION_READ,
     },
     async () => {
       try {
-        const license = await getLicenseStatus();
-        const [projects, syncStatus, wikiOverview, embedModel] = license.active
+        const [license, settings] = await Promise.all([
+          getLicenseStatus(),
+          getBrainSettings(),
+        ]);
+        const policy = settings.access_policy;
+        const [projects, syncStatus, embedModel] = license.active
           ? await Promise.all([
               listBrainProjects(),
               getLakeSyncStatus().catch(() => null),
-              getPersonalWikiOverview().catch(() => null),
               resolveModelForScene('embedding').catch(() => null),
             ])
-          : [[], null, null, null];
+          : [[], null, null];
+
+        const baseLayers: BrainLayer[] = license.active ? ACTIVE_SOURCE_LAYERS : ['tasks'];
+        const allowedLayers = baseLayers.filter((l) => isLayerAllowed(l, policy));
+        const visibleProjects = projects.filter((p) => isProjectAllowed(p.project_key, policy));
 
         return jsonResult({
           pro_active: license.active,
-          available_layers: license.active
-            ? ['brain', 'kb', 'notes', 'tasks', 'sessions']
-            : ['tasks'],
-          lake_health: {
+          available_layers: allowedLayers,
+          access_policy: {
+            write_mode: policy.write_mode,
+            project_scope_mode: policy.project_scope_mode,
+            egress_redact_enabled: policy.egress_redact_enabled,
+          },
+          index_health: {
+            fts5_fulltext_ready: true,
             semantic_engine_warm: isEngineWarm(),
             embedding_configured: Boolean(embedModel),
             pending_sync_count: syncStatus
               ? syncStatus.pending + syncStatus.retryWait
               : 0,
-            synced_memories: syncStatus?.syncedMemories ?? 0,
             synced_notes: syncStatus?.syncedNotes ?? 0,
-            wiki_pages_count: wikiOverview?.pages.length ?? 0,
           },
-          projects: projects.map((p) => ({
+          projects: visibleProjects.map((p) => ({
             project_key: p.project_key,
             name: p.name,
-            memory_count: p.memory_count,
-            candidate_count: p.candidate_count,
             session_count: p.session_count,
           })),
         });
       } catch (err) {
-        return failure(err instanceof Error ? err.message : '读取大脑状态失败');
+        return failure(err instanceof Error ? err.message : '读取上下文状态失败');
       }
     }
   );
@@ -248,66 +247,7 @@ export function registerBrainCoreTools(
     return;
   }
 
-  // 5. 兜底显式写入 L5 原子记忆
-  server.registerTool(
-    'save_memory',
-    {
-      title: '保存一条长期原子记忆',
-      description:
-        '仅当用户明确要求「记住某条偏好/规则/架构决策」时调用。严禁写入 API Key / 密码等密钥。',
-      inputSchema: z.object({
-        text: z.string().min(4).max(1200).describe('简洁、独立、脱离开当前对话也能看懂的记忆内容'),
-        kind: KIND_ENUM.optional().describe(
-          '记忆类型：profile / rule / preference / procedure / fact / reference / episode'
-        ),
-        scope: z.enum(['global', 'project']).optional().describe('global=通用个人记忆，project=归属指定项目'),
-        project: z.string().optional().describe('可选：归属项目标识或项目名（scope=project 时填写）'),
-        why: z.string().max(400).optional().describe('可选：为什么记住这条的背景原因'),
-        tags: z.array(z.string()).max(8).optional().describe('可选：主题标签'),
-        privacy_level: z
-          .enum(['normal', 'local_only'])
-          .optional()
-          .describe('local_only 表示仅留本地 FTS5 索引，绝不上云向量化'),
-      }),
-      annotations: ANNOTATION_WRITE,
-    },
-    async (args) => {
-      try {
-        const license = await getLicenseStatus();
-        if (!license.active) {
-          return failure('写入长期记忆需要激活 NewMind Pro 专业版授权');
-        }
-        const projectKey =
-          args.scope === 'global' || !args.project ? '' : args.project.trim();
-        const saved = await saveBrainMemory({
-          text: args.text,
-          kind: args.kind as MemoryKind | undefined,
-          scope: (args.scope as MemoryScope | undefined) ?? (projectKey ? 'project' : 'global'),
-          projectKey,
-          why: args.why,
-          tags: args.tags,
-          privacyLevel: args.privacy_level as MemoryPrivacyLevel | undefined,
-          origin: 'agent',
-          status: 'active',
-        });
-        return jsonResult({
-          action: saved.action,
-          memory: {
-            id: saved.memory.id,
-            project_key: saved.memory.project_key,
-            project_name: saved.memory.project_name || '通用',
-            kind: saved.memory.kind,
-            status: saved.memory.status,
-            text: saved.memory.text,
-          },
-        });
-      } catch (err) {
-        return failure(err instanceof Error ? err.message : '保存长期记忆失败');
-      }
-    }
-  );
-
-  // 6. 沉淀长文至 L2 双链笔记
+  // 5. 沉淀长文至 L2 双链笔记
   server.registerTool(
     'capture_note',
     {
@@ -323,9 +263,23 @@ export function registerBrainCoreTools(
     },
     async (args) => {
       try {
-        const license = await getLicenseStatus();
+        const [license, settings] = await Promise.all([
+          getLicenseStatus(),
+          getBrainSettings(),
+        ]);
         if (!license.active) {
           return failure('创建双链笔记需要激活 NewMind Pro 专业版授权');
+        }
+        const policy = settings.access_policy;
+        if (!policy.mcp_enabled || policy.write_mode !== 'full') {
+          return failure(
+            policy.write_mode === 'review_only'
+              ? '权限拦截：当前为「建议写入」模式，仅允许写入待审记忆，禁止外部 AI 直接创建笔记'
+              : '权限拦截：当前为只读模式，禁止外部 AI 创建笔记'
+          );
+        }
+        if (!isLayerAllowed('notes', policy)) {
+          return failure(`权限拦截：来源「${LAYER_DISPLAY_NAME.notes}」已禁止外部 AI 访问`);
         }
         let folderId: string | null = null;
         if (args.folder && args.folder.trim()) {
@@ -371,18 +325,37 @@ export function registerBrainCoreTools(
     },
     async (args) => {
       try {
+        const settings = await getBrainSettings();
+        const policy = settings.access_policy;
+        if (!policy.mcp_enabled) {
+          return failure('权限拦截：NewMind MCP 服务已暂停');
+        }
+        if (!isLayerAllowed('tasks', policy)) {
+          return failure(`权限拦截：来源「${LAYER_DISPLAY_NAME.tasks}」已禁止外部 AI 访问`);
+        }
         if (args.action === 'list') {
           const tasks = await listTasks({ completed: false, limit: 25 });
           return jsonResult({
             total: tasks.length,
             tasks: tasks.map((t) => ({
               id: t.id,
-              text: t.text,
+              text: redactForMcpEgress(t.text, {
+                policy,
+                privacyRules: settings.privacy_rules,
+                privacyRedactEnabled: settings.privacy_redact_enabled,
+              }).text,
               date: t.date,
               is_pinned: t.is_pinned,
               tag: t.tag_text,
             })),
           });
+        }
+        if (policy.write_mode !== 'full') {
+          return failure(
+            policy.write_mode === 'review_only'
+              ? '权限拦截：当前为「建议写入」模式，禁止外部 AI 直接修改待办'
+              : '权限拦截：当前为只读模式，禁止外部 AI 修改待办'
+          );
         }
         if (args.action === 'create') {
           if (!args.text || !args.text.trim()) {

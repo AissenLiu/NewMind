@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, FileText, Folder, Plus, Search, Sparkles } from 'lucide-react';
+import { FileText, Folder, Plus, Search } from 'lucide-react';
 import {
   buildFolderPathMap,
   formatNoteTime,
@@ -45,12 +45,10 @@ function NoteQuickSwitcherDialog({
         const titleLower = note.title.toLowerCase();
         const folderPath = (note.folder_id ? folderPaths.get(note.folder_id)?.join('/') : '') || '';
         const folderLower = folderPath.toLowerCase();
-        const tagsStr = note.tags.join(' ').toLowerCase();
         let score = 0;
         if (titleLower === q) score += 100;
         else if (titleLower.startsWith(q)) score += 60;
         else if (titleLower.includes(q)) score += 40;
-        if (tagsStr.includes(q)) score += 25;
         if (folderLower.includes(q)) score += 15;
         if (note.content.toLowerCase().includes(q)) score += 10;
         return { note, score };
@@ -114,7 +112,7 @@ function NoteQuickSwitcherDialog({
       }}
     >
       <div
-        className="apple-sheet w-full max-w-[560px] mx-4 overflow-hidden animate-apple-sheet"
+        className="apple-sheet w-full max-w-[540px] mx-4 overflow-hidden animate-apple-sheet"
         onKeyDown={handleKeyDown}
       >
         <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3">
@@ -126,7 +124,7 @@ function NoteQuickSwitcherDialog({
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder="快速打开或新建笔记（按标题、标签、目录搜索）..."
+            placeholder="搜索笔记标题、正文或目录，或输入新建..."
             className="min-w-0 flex-1 bg-transparent text-[14px] text-gray-900 outline-none placeholder:text-gray-400"
           />
           <kbd className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-gray-400">
@@ -134,10 +132,10 @@ function NoteQuickSwitcherDialog({
           </kbd>
         </div>
 
-        <div className="max-h-[380px] overflow-y-auto p-1.5">
+        <div className="max-h-[360px] overflow-y-auto p-1.5">
           {matches.length === 0 && !trimmed && (
             <div className="px-4 py-8 text-center text-[12.5px] text-gray-400">
-              还没有笔记，直接输入标题后按 Enter 新建
+              还没有笔记，直接输入标题按 Enter 新建
             </div>
           )}
 
@@ -154,15 +152,11 @@ function NoteQuickSwitcherDialog({
                   active ? 'bg-[var(--surface-sidebar-active)]' : 'hover:bg-[var(--surface-hover)]'
                 }`}
               >
-                {note.is_daily ? (
-                  <CalendarDays className="h-4 w-4 shrink-0 text-emerald-500" />
-                ) : (
-                  <FileText className="h-4 w-4 shrink-0 text-gray-400" />
-                )}
+                <FileText className="h-4 w-4 shrink-0 text-gray-400" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-[13px] font-medium text-gray-900">
-                      {note.title}
+                      {note.title || '无标题'}
                     </span>
                     {pathStr && (
                       <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-gray-500">
@@ -193,20 +187,17 @@ function NoteQuickSwitcherDialog({
                   : 'hover:bg-[var(--surface-hover)]'
               }`}
             >
-              <Plus className="h-4 w-4 shrink-0 text-indigo-500" />
+              <Plus className="h-4 w-4 shrink-0 text-gray-500" />
               <span className="text-[13px] font-medium text-gray-900">
                 新建笔记「{trimmed}」
               </span>
-              <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-gray-400">
-                <Sparkles className="h-3 w-3" />
-                Enter
-              </span>
+              <span className="ml-auto text-[11px] text-gray-400">Enter</span>
             </button>
           )}
         </div>
 
         <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-4 py-1.5 text-[11px] text-gray-400">
-          <span>↑↓ 导航 · Enter 打开或新建</span>
+          <span>↑↓ 选择 · Enter 打开或新建</span>
           <span>共 {notes.length} 篇笔记</span>
         </div>
       </div>

@@ -472,17 +472,21 @@ npm run lint              # 代码检查
 
 v3.0 起，GitHub Actions 构建工作流（`.github/workflows/build-macos.yml` 与 `.github/workflows/build-windows.yml`）已将与构建环境**严格同版本同 ABI 的便携 Node.js（`20.19.0`）**打包进安装包，并在 CI 末尾自动执行「用内嵌 Node 启动 `server.js` 并验证 `sqlite3` ABI 与 `/api/license`」冒烟测试——**最终用户无需预装 Node.js 或 Docker，下载双击即可运行**：
 
-- **macOS 分发包**：`NewMind-macos-arm64.dmg`（Apple Silicon M1–M4）与 `NewMind-macos-x64.dmg`（Intel），自包含 `runtime/node`、`server/` 与 `weknora/`。首次打开如遇 Gatekeeper 提示，终端执行 `xattr -cr /Applications/NewMind.app` 即可放行。
-- **Windows 分发包**：`NewMind-windows-x64.zip`，完整解压后同级包含 `NewMind.exe`、`runtime/node.exe`、`server/`、`weknora/` 与 `启动.bat`，双击 `启动.bat` 即可运行。
+- **macOS 分发包**：`NewMind-macos-arm64.dmg`（Apple Silicon M1–M4）与 `NewMind-macos-x64.dmg`（Intel），以及供应用内自动更新使用的 `NewMind-macos-{arm64,x64}.app.tar.gz` + `.sig`，自包含 `runtime/node`、`server/` 与 `weknora/`。首次打开如遇 Gatekeeper 提示，终端执行 `xattr -cr /Applications/NewMind.app` 即可放行。
+- **Windows 分发包**：推荐使用支持应用内自动更新的 NSIS 安装包 `NewMind-windows-x64-setup.exe`（自包含 `runtime/node.exe`、`server/` 与 `weknora/`），同时保留便携免安装版 `NewMind-windows-x64.zip`。
 
-### 发布与 Cloudflare R2 同步
+### 发布、Tauri Updater 自动更新与 Cloudflare R2 同步
 
-1. 本地打 Tag 并推送：
+1. **一次性配置更新签名私钥（首次启用自动更新）**：
+   - 将本地生成的私钥文件 `.license-secrets/updater.key`（已在 `.gitignore` 排除，严禁提交）全文粘贴至 GitHub 仓库 Secrets 的 `TAURI_SIGNING_PRIVATE_KEY`；若设置了私钥密码，再配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（公钥已内置于 `src-tauri/tauri.conf.json`）。
+   - 更新源已默认指向 Cloudflare R2 公网域名 `https://dl.aixiaopu.top/latest/latest.json`（如需更换域名，同步更新 `src-tauri/tauri.conf.json` 与可选 Secret `R2_PUBLIC_BASE_URL`）。
+2. **发布新版本**：
+   - 同步递增 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `lib/updater.ts` 的版本号后打 Tag 并推送：
    ```bash
-   git tag v3.0.0
-   git push origin v3.0.0
+   git tag v3.1.0
+   git push origin v3.1.0
    ```
-2. 在 GitHub Actions 触发对应平台构建工作流并填入 Tag；完成后自动发布至 GitHub Release，并在配置 `R2_*` Secrets 时自动覆盖同步至 Cloudflare R2 `latest/` 供官网直链高速下载。
+3. 在 GitHub Actions 触发 macOS / Windows 构建工作流并填入 Tag；工作流会自动签名更新包、直接覆盖上传至 R2 `latest/`（不累积历史版本占用免费额度），并通过 `scripts/update-latest-manifest.mjs` 从 R2 拉取并合并跨平台 `latest/latest.json`（下载 URL 自动附加 `?v=<tag>` 穿透 Cloudflare CDN 缓存避免签名错配）。桌面端启动后每 6 小时自动静默检查更新，也可在「设置 → 软件更新」或系统托盘「检查更新...」手动触发一键升级。
 
 ---
 

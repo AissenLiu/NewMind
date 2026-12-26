@@ -99,10 +99,12 @@ export default function WikiGraphCanvas({
     return { ...graph, nodes: keptNodes, edges: keptEdges };
   }, [graph, activeTypeFilter]);
 
-  edgesRef.current = filteredGraph.edges;
-  selectedSlugRef.current = selectedSlug;
-  egoCenterRef.current = egoCenter;
-  sizeRef.current = size;
+  useEffect(() => {
+    edgesRef.current = filteredGraph.edges;
+    selectedSlugRef.current = selectedSlug;
+    egoCenterRef.current = egoCenter;
+    sizeRef.current = size;
+  }, [filteredGraph.edges, selectedSlug, egoCenter, size]);
 
   const scheduleRender = useCallback((reheatFrame?: number) => {
     if (typeof reheatFrame === 'number') {

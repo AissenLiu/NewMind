@@ -812,7 +812,7 @@ export default function ModelPoolSettingsCard() {
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 px-4 py-3 text-[11.5px] text-gray-600 leading-relaxed space-y-1">
           <div>
             <strong className="text-gray-900">· 只配「对话模型」</strong>
-            ：NewMind 内部所有 AI 功能与后台记忆提炼都能运行；外部 AI 调 MCP 检索时走免费本地关键词搜索，且不会重复消耗你的对话模型。
+            ：NewMind 内部待办拆解、笔记辅助、知识库问答与百科图谱都能运行；外部 AI 调 MCP 检索时走免费本地 FTS5 全文搜索，不消耗你的对话模型。
           </div>
           <div>
             <strong className="text-gray-900">· 再配「向量 / 重排模型」</strong>

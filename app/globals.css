@@ -467,205 +467,391 @@ button {
   --tw-prose-td-borders: var(--color-gray-200);
 }
 
-/* Obsidian-style CodeMirror 6 Live Preview styles */
-.obsidian-cm-host.is-source-mode .cm-editor {
-  font-family: var(--font-apple-mono);
-  font-size: 13.5px;
+/* ==================== Notion-style TipTap WYSIWYG Prose ==================== */
+
+.nm-tiptap-prose {
+  color: var(--color-gray-800);
+  font-size: 15px;
+  line-height: 1.8;
+  word-break: break-word;
 }
 
-.obsidian-cm-host .cm-ob-h {
-  font-weight: 700;
-  color: var(--color-gray-900);
-  letter-spacing: -0.02em;
-}
-.obsidian-cm-host .cm-ob-h1 {
-  font-size: 1.65em;
-  line-height: 1.35;
-  padding-top: 10px;
-  padding-bottom: 4px;
-}
-.obsidian-cm-host .cm-ob-h2 {
-  font-size: 1.35em;
-  line-height: 1.4;
-  padding-top: 8px;
-  padding-bottom: 2px;
-}
-.obsidian-cm-host .cm-ob-h3 {
-  font-size: 1.15em;
-  line-height: 1.45;
-  padding-top: 6px;
-}
-.obsidian-cm-host .cm-ob-h4,
-.obsidian-cm-host .cm-ob-h5,
-.obsidian-cm-host .cm-ob-h6 {
-  font-size: 1.02em;
-  font-weight: 600;
+.nm-tiptap-prose > *:first-child {
+  margin-top: 0;
 }
 
-.obsidian-cm-host .cm-ob-syntax-muted {
+.nm-tiptap-prose p {
+  margin: 0.45em 0;
+}
+
+.nm-tiptap-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
   color: var(--color-gray-400);
-  font-weight: 400;
 }
 
-.obsidian-cm-host .cm-ob-quote {
-  border-left: 3px solid var(--border-control);
-  padding-left: 12px !important;
-  color: var(--color-gray-600);
-}
-
-.obsidian-cm-host .cm-ob-callout {
-  background-color: var(--surface-subtle);
-  border-left-color: #6366f1;
-  border-radius: 0 8px 8px 0;
-  padding-top: 4px !important;
-  padding-bottom: 4px !important;
-}
-
-.obsidian-cm-host .cm-ob-codeblock-line {
-  font-family: var(--font-apple-mono);
-  font-size: 13px;
-  background-color: var(--surface-subtle);
-  padding-left: 10px !important;
-  padding-right: 10px !important;
-}
-
-.obsidian-cm-host .cm-ob-inline-code {
-  font-family: var(--font-apple-mono);
-  font-size: 0.88em;
-  background-color: var(--surface-subtle);
-  border-radius: 5px;
-  padding: 1px 5px;
+.nm-tiptap-prose h1 {
+  margin: 1.35em 0 0.45em;
+  font-size: 1.6em;
+  font-weight: 700;
+  line-height: 1.32;
+  letter-spacing: -0.025em;
   color: var(--color-gray-900);
 }
 
-.obsidian-cm-host .cm-ob-bold {
+.nm-tiptap-prose h2 {
+  margin: 1.2em 0 0.4em;
+  font-size: 1.32em;
+  font-weight: 700;
+  line-height: 1.38;
+  letter-spacing: -0.02em;
+  color: var(--color-gray-900);
+}
+
+.nm-tiptap-prose h3 {
+  margin: 1em 0 0.32em;
+  font-size: 1.12em;
+  font-weight: 650;
+  line-height: 1.42;
+  letter-spacing: -0.015em;
+  color: var(--color-gray-900);
+}
+
+.nm-tiptap-prose h4,
+.nm-tiptap-prose h5,
+.nm-tiptap-prose h6 {
+  margin: 0.85em 0 0.25em;
+  font-size: 1em;
+  font-weight: 600;
+  color: var(--color-gray-900);
+}
+
+.nm-tiptap-prose strong {
   font-weight: 650;
   color: var(--color-gray-900);
 }
 
-.obsidian-cm-host .cm-ob-italic {
+.nm-tiptap-prose em {
   font-style: italic;
 }
 
-.obsidian-cm-host .cm-ob-strike {
-  text-decoration: line-through;
+.nm-tiptap-prose s {
   color: var(--color-gray-400);
+  text-decoration: line-through;
 }
 
-.obsidian-cm-host .cm-ob-highlight {
+.nm-tiptap-prose mark {
   background-color: rgba(250, 204, 21, 0.32);
-  border-radius: 3px;
-  padding: 0 2px;
+  color: inherit;
+  border-radius: 4px;
+  padding: 0.05em 0.22em;
 }
 
-[data-theme='dark'] .obsidian-cm-host .cm-ob-highlight {
+[data-theme='dark'] .nm-tiptap-prose mark {
   background-color: rgba(250, 204, 21, 0.22);
 }
 
-.obsidian-cm-host .cm-ob-wikilink {
-  cursor: pointer;
-  font-weight: 500;
-  border-radius: 4px;
-  padding: 0 2px;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.obsidian-cm-host .cm-ob-wikilink.is-existing {
-  color: #4f46e5;
+.nm-tiptap-prose a {
+  color: #3b82f6;
   text-decoration: underline;
-  text-decoration-color: rgba(79, 70, 229, 0.35);
+  text-decoration-color: rgba(59, 130, 246, 0.35);
   text-underline-offset: 3px;
-}
-
-.obsidian-cm-host .cm-ob-wikilink.is-existing:hover {
-  background-color: rgba(79, 70, 229, 0.08);
-}
-
-[data-theme='dark'] .obsidian-cm-host .cm-ob-wikilink.is-existing {
-  color: #818cf8;
-  text-decoration-color: rgba(129, 140, 248, 0.45);
-}
-
-.obsidian-cm-host .cm-ob-wikilink.is-unresolved {
-  color: var(--color-gray-400);
-  border-bottom: 1px dashed var(--color-gray-400);
-}
-
-.obsidian-cm-host .cm-ob-wikilink.is-unresolved:hover {
-  color: #4f46e5;
-  border-bottom-color: #4f46e5;
-}
-
-.obsidian-cm-host .cm-ob-wikilink-editing {
-  color: #4f46e5;
-  background-color: rgba(79, 70, 229, 0.08);
-  border-radius: 4px;
-}
-
-[data-theme='dark'] .obsidian-cm-host .cm-ob-wikilink-editing {
-  color: #a5b4fc;
-  background-color: rgba(129, 140, 248, 0.14);
-}
-
-.obsidian-cm-host .cm-ob-tag {
-  display: inline-block;
-  border-radius: 9999px;
-  background-color: var(--surface-subtle);
-  color: #4f46e5;
-  padding: 0 7px;
-  font-size: 0.88em;
-  font-weight: 500;
   cursor: pointer;
 }
 
-[data-theme='dark'] .obsidian-cm-host .cm-ob-tag {
-  color: #a5b4fc;
+[data-theme='dark'] .nm-tiptap-prose a {
+  color: #60a5fa;
 }
 
-.obsidian-cm-host .cm-ob-checkbox {
-  display: inline-flex;
+.nm-tiptap-prose code {
+  font-family: var(--font-apple-mono);
+  font-size: 0.86em;
+  background-color: var(--surface-subtle);
+  color: var(--color-gray-900);
+  border-radius: 5px;
+  padding: 0.14em 0.4em;
+}
+
+.nm-tiptap-prose pre {
+  margin: 0.9em 0;
+  padding: 0.9rem 1.05rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--surface-inspector);
+  overflow-x: auto;
+  font-family: var(--font-apple-mono);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.nm-tiptap-prose pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+  color: var(--color-gray-800);
+}
+
+.nm-tiptap-prose blockquote {
+  margin: 0.85em 0;
+  padding: 0.15em 0 0.15em 1rem;
+  border-left: 3px solid var(--border-control);
+  color: var(--color-gray-600);
+}
+
+.nm-tiptap-prose blockquote p {
+  margin: 0.25em 0;
+}
+
+.nm-tiptap-prose hr {
+  margin: 1.5em 0;
+  border: none;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.nm-tiptap-prose ul:not([data-type='taskList']) {
+  margin: 0.5em 0;
+  padding-left: 1.4em;
+  list-style-type: disc;
+}
+
+.nm-tiptap-prose ol {
+  margin: 0.5em 0;
+  padding-left: 1.45em;
+  list-style-type: decimal;
+}
+
+.nm-tiptap-prose li {
+  margin: 0.2em 0;
+}
+
+.nm-tiptap-prose li > p {
+  margin: 0.15em 0;
+}
+
+/* Task list (interactive Notion checkboxes) */
+.nm-tiptap-prose ul[data-type='taskList'] {
+  margin: 0.55em 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.nm-tiptap-prose ul[data-type='taskList'] ul[data-type='taskList'] {
+  padding-left: 1.5rem;
+}
+
+.nm-tiptap-prose ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin: 0.28em 0;
+}
+
+.nm-tiptap-prose ul[data-type='taskList'] li > label {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 15px;
-  height: 15px;
-  margin-right: 4px;
-  vertical-align: -2px;
-  border-radius: 4px;
+  margin-top: 0.34em;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.nm-tiptap-prose ul[data-type='taskList'] li > label input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4.5px;
   border: 1.5px solid var(--color-gray-300);
   background-color: var(--surface-elevated);
-  color: var(--color-white);
   cursor: pointer;
+  position: relative;
   transition: all 140ms ease;
 }
 
-.obsidian-cm-host .cm-ob-checkbox:hover {
+.nm-tiptap-prose ul[data-type='taskList'] li > label input[type='checkbox']:hover {
   border-color: var(--color-gray-600);
 }
 
-.obsidian-cm-host .cm-ob-checkbox.is-checked {
+.nm-tiptap-prose ul[data-type='taskList'] li > label input[type='checkbox']:checked {
   background-color: var(--color-gray-900);
   border-color: var(--color-gray-900);
 }
 
-.obsidian-cm-host .cm-ob-task-done {
-  text-decoration: line-through;
+.nm-tiptap-prose ul[data-type='taskList'] li > label input[type='checkbox']:checked::after {
+  content: '';
+  position: absolute;
+  left: 4.5px;
+  top: 1.5px;
+  width: 4.5px;
+  height: 8.5px;
+  border: solid var(--color-white);
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(42deg);
+}
+
+.nm-tiptap-prose ul[data-type='taskList'] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.nm-tiptap-prose ul[data-type='taskList'] li[data-checked='true'] > div > p {
   color: var(--color-gray-400);
+  text-decoration: line-through;
 }
 
-.obsidian-cm-host .cm-ob-hr {
-  border: none;
-  border-top: 1px solid var(--border-control);
-  margin: 14px 0;
-}
-
-.obsidian-cm-host .cm-ob-image-wrap {
-  padding: 6px 0;
-}
-
-.obsidian-cm-host .cm-ob-image {
-  max-height: 420px;
-  max-width: 100%;
+/* Visual Markdown Table */
+.nm-tiptap-prose table {
+  width: 100%;
+  margin: 1em 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--border-hairline);
   border-radius: 10px;
+  overflow: hidden;
+  font-size: 13.5px;
+}
+
+.nm-tiptap-prose th,
+.nm-tiptap-prose td {
+  min-width: 80px;
+  padding: 0.5rem 0.75rem;
+  border-right: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
+  vertical-align: top;
+  text-align: left;
+  position: relative;
+}
+
+.nm-tiptap-prose th:last-child,
+.nm-tiptap-prose td:last-child {
+  border-right: none;
+}
+
+.nm-tiptap-prose tr:last-child td {
+  border-bottom: none;
+}
+
+.nm-tiptap-prose th {
+  background-color: var(--surface-inspector);
+  font-weight: 600;
+  color: var(--color-gray-900);
+}
+
+.nm-tiptap-prose td p,
+.nm-tiptap-prose th p {
+  margin: 0;
+}
+
+.nm-tiptap-prose .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(79, 70, 229, 0.08);
+  pointer-events: none;
+}
+
+/* Images */
+.nm-tiptap-prose img {
+  display: block;
+  margin: 0.9em 0;
+  max-height: 460px;
+  max-width: 100%;
+  border-radius: 12px;
   border: 1px solid var(--border-hairline);
   object-fit: contain;
+}
+
+.nm-tiptap-prose img.ProseMirror-selectednode {
+  outline: 2px solid rgba(79, 70, 229, 0.5);
+  outline-offset: 2px;
+}
+
+/* Lightweight lowlight syntax highlighting (Light & Dark) */
+.nm-tiptap-prose pre .hljs-comment,
+.nm-tiptap-prose pre .hljs-quote {
+  color: #6b7280;
+  font-style: italic;
+}
+
+.nm-tiptap-prose pre .hljs-keyword,
+.nm-tiptap-prose pre .hljs-selector-tag,
+.nm-tiptap-prose pre .hljs-subst {
+  color: #7c3aed;
+}
+
+.nm-tiptap-prose pre .hljs-string,
+.nm-tiptap-prose pre .hljs-doctag,
+.nm-tiptap-prose pre .hljs-regexp {
+  color: #059669;
+}
+
+.nm-tiptap-prose pre .hljs-number,
+.nm-tiptap-prose pre .hljs-literal,
+.nm-tiptap-prose pre .hljs-variable,
+.nm-tiptap-prose pre .hljs-template-variable {
+  color: #d97706;
+}
+
+.nm-tiptap-prose pre .hljs-title,
+.nm-tiptap-prose pre .hljs-section,
+.nm-tiptap-prose pre .hljs-selector-id,
+.nm-tiptap-prose pre .hljs-function {
+  color: #2563eb;
+}
+
+.nm-tiptap-prose pre .hljs-type,
+.nm-tiptap-prose pre .hljs-built_in,
+.nm-tiptap-prose pre .hljs-attr,
+.nm-tiptap-prose pre .hljs-attribute {
+  color: #0284c7;
+}
+
+.nm-tiptap-prose pre .hljs-meta,
+.nm-tiptap-prose pre .hljs-symbol {
+  color: #db2777;
+}
+
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-comment,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-quote {
+  color: #8b949e;
+}
+
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-keyword,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-selector-tag,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-subst {
+  color: #c084fc;
+}
+
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-string,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-doctag,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-regexp {
+  color: #34d399;
+}
+
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-number,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-literal,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-variable,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-template-variable {
+  color: #fbbf24;
+}
+
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-title,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-section,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-selector-id,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-function {
+  color: #60a5fa;
+}
+
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-type,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-built_in,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-attr,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-attribute {
+  color: #38bdf8;
+}
+
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-meta,
+[data-theme='dark'] .nm-tiptap-prose pre .hljs-symbol {
+  color: #f472b6;
 }

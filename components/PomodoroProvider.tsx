@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -115,9 +116,19 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         if (active) setIsLoading(false);
       }
     };
-    void load();
+    const isPomodoroPage =
+      typeof window !== 'undefined' && window.location.pathname.startsWith('/pomodoro');
+    let timerId: number | null = null;
+    if (isPomodoroPage) {
+      void load();
+    } else {
+      timerId = window.setTimeout(() => {
+        void load();
+      }, 350);
+    }
     return () => {
       active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, []);
 
@@ -228,7 +239,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      setRemainingSeconds(nextSeconds);
+      setRemainingSeconds((prev) => (prev === nextSeconds ? prev : nextSeconds));
     };
 
     tick();
@@ -292,25 +303,43 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const contextValue = useMemo<PomodoroContextValue>(
+    () => ({
+      settings,
+      isLoading,
+      isSavingSettings,
+      currentType,
+      timerStatus,
+      remainingSeconds,
+      completedWorkCount,
+      recentSessions,
+      error,
+      startOrResume,
+      pause,
+      resetCurrentStage,
+      switchStage,
+      saveSettings,
+    }),
+    [
+      settings,
+      isLoading,
+      isSavingSettings,
+      currentType,
+      timerStatus,
+      remainingSeconds,
+      completedWorkCount,
+      recentSessions,
+      error,
+      startOrResume,
+      pause,
+      resetCurrentStage,
+      switchStage,
+      saveSettings,
+    ]
+  );
+
   return (
-    <PomodoroContext.Provider
-      value={{
-        settings,
-        isLoading,
-        isSavingSettings,
-        currentType,
-        timerStatus,
-        remainingSeconds,
-        completedWorkCount,
-        recentSessions,
-        error,
-        startOrResume,
-        pause,
-        resetCurrentStage,
-        switchStage,
-        saveSettings,
-      }}
-    >
+    <PomodoroContext.Provider value={contextValue}>
       {children}
 
       {completionBanner && (

@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { getOrComputeCached } from '@/lib/cache';
 import { getLicenseStatus } from '@/lib/license';
 import {
   parseOrInferTraceSummary,
   type McpTraceLayer,
   type McpTraceSummary,
 } from '@/lib/mcp/audit';
-import { getFourSourceIngestionOverview } from '@/lib/brain/ingest';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -48,7 +48,12 @@ export async function GET(request: Request) {
       ? rangeParam
       : '7d';
 
-    const db = await getDb();
+    const payload = await getOrComputeCached({
+      key: `api:brain:observe:${range}`,
+      ttlMs: 5_000,
+      domains: ['brain', 'sessions', 'tasks', 'notes', 'kb', 'mcp'],
+      loader: async () => {
+        const db = await getDb();
     const { startUtc } = getRangeStart(range);
 
     const localMidnight = new Date();
@@ -56,106 +61,45 @@ export async function GET(request: Request) {
     const todayStartMs = localMidnight.getTime();
     const nowMs = Date.now();
 
-    const [
-      auditRows,
-      sessionStatsRow,
-      memoryStatsRow,
-      recentDistilledRows,
-      fourSourceIngest,
-    ] = await Promise.all([
-      startUtc
-        ? db.all<
-            Array<{
-              id: string;
-              tool_name: string;
-              args_json: string | null;
-              result_summary_json: string | null;
-              ok: number;
-              error: string | null;
-              duration_ms: number | null;
-              client_origin: string | null;
-              created_at: string;
-            }>
-          >(
-            `SELECT id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin, created_at
-             FROM mcp_audit_logs
-             WHERE created_at >= ?
-             ORDER BY created_at DESC
-             LIMIT 400`,
-            [startUtc]
-          )
-        : db.all<
-            Array<{
-              id: string;
-              tool_name: string;
-              args_json: string | null;
-              result_summary_json: string | null;
-              ok: number;
-              error: string | null;
-              duration_ms: number | null;
-              client_origin: string | null;
-              created_at: string;
-            }>
-          >(
-            `SELECT id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin, created_at
-             FROM mcp_audit_logs
-             ORDER BY created_at DESC
-             LIMIT 400`
-          ),
-      db.get<{
-        total: number;
-        distilled: number;
-        pending: number;
-        error: number;
-        total_messages: number;
-        processed_messages: number;
-      }>(
-        `SELECT
-           COUNT(*) AS total,
-           SUM(CASE WHEN status = 'distilled' THEN 1 ELSE 0 END) AS distilled,
-           SUM(CASE WHEN status = 'discovered' THEN 1 ELSE 0 END) AS pending,
-           SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error,
-           COALESCE(SUM(message_count), 0) AS total_messages,
-           COALESCE(SUM(cursor_offset), 0) AS processed_messages
-         FROM agent_sessions`
-      ),
-      db.get<{
-        active: number;
-        candidate: number;
-        archived: number;
-        distilled_total: number;
-      }>(
-        `SELECT
-           SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
-           SUM(CASE WHEN status = 'candidate' THEN 1 ELSE 0 END) AS candidate,
-           SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS archived,
-           SUM(CASE WHEN origin = 'distilled' THEN 1 ELSE 0 END) AS distilled_total
-         FROM brain_memories`
-      ),
-      db.all<
-        Array<{
-          id: string;
-          project_key: string;
-          project_name: string;
-          kind: string;
-          status: string;
-          origin: string;
-          source_layer: string | null;
-          source_title: string | null;
-          text: string;
-          why: string;
-          source_session_id: string | null;
-          source_excerpt: string;
-          created_at: string;
-        }>
-      >(
-        `SELECT id, project_key, project_name, kind, status, origin, source_layer, source_title, text, why, source_session_id, source_excerpt, created_at
-         FROM brain_memories
-         ORDER BY created_at DESC
-         LIMIT 40`
-      ),
-      getFourSourceIngestionOverview(),
-    ]);
+    const auditRows = await (startUtc
+      ? db.all<
+          Array<{
+            id: string;
+            tool_name: string;
+            args_json: string | null;
+            result_summary_json: string | null;
+            ok: number;
+            error: string | null;
+            duration_ms: number | null;
+            client_origin: string | null;
+            created_at: string;
+          }>
+        >(
+          `SELECT id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin, created_at
+           FROM mcp_audit_logs
+           WHERE created_at >= ?
+           ORDER BY created_at DESC
+           LIMIT 400`,
+          [startUtc]
+        )
+      : db.all<
+          Array<{
+            id: string;
+            tool_name: string;
+            args_json: string | null;
+            result_summary_json: string | null;
+            ok: number;
+            error: string | null;
+            duration_ms: number | null;
+            client_origin: string | null;
+            created_at: string;
+          }>
+        >(
+          `SELECT id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin, created_at
+           FROM mcp_audit_logs
+           ORDER BY created_at DESC
+           LIMIT 400`
+        ));
 
     // Build timeline buckets (hourly for 'today', daily for 7d/30d, recent 14 days for 'all')
     const timelineMap = new Map<string, { label: string; calls: number; hits: number; errors: number }>();
@@ -179,12 +123,11 @@ export async function GET(request: Request) {
     let errorCount = 0;
     let knowledgeHits = 0;
 
-    const layerTotals: Record<McpTraceLayer, number> = {
-      brain: 0,
+    const layerTotals: Record<Exclude<McpTraceLayer, 'brain'>, number> = {
+      sessions: 0,
       notes: 0,
       kb: 0,
       tasks: 0,
-      sessions: 0,
     };
 
     const clientMap = new Map<
@@ -257,8 +200,9 @@ export async function GET(request: Request) {
         }
       }
 
-      // Layer breakdown
+      // Layer breakdown (仅统计当前 4 个真实数据源)
       for (const l of summary.layers_hit) {
+        if (l === 'brain') continue;
         const inc = summary.layer_counts?.[l] ?? 1;
         layerTotals[l] = (layerTotals[l] ?? 0) + inc;
       }
@@ -367,47 +311,26 @@ export async function GET(request: Request) {
       }))
       .sort((a, b) => b.count - a.count);
 
-    return NextResponse.json({
-      range,
-      stats: {
-        totalCalls,
-        knowledgeHits,
-        avgDurationMs,
-        p95DurationMs,
-        errorCount,
-        successRate,
-      },
-      timeline: Array.from(timelineMap.values()),
-      byClient,
-      byLayer,
-      byTool,
-      logs,
-      ingestion: {
-        sessionsTotal: Number(sessionStatsRow?.total || 0),
-        sessionsDistilled: Number(sessionStatsRow?.distilled || 0),
-        sessionsPending: Number(sessionStatsRow?.pending || 0),
-        sessionsError: Number(sessionStatsRow?.error || 0),
-        totalMessages: Number(sessionStatsRow?.total_messages || 0),
-        processedMessages: Number(sessionStatsRow?.processed_messages || 0),
-        memoriesActive: Number(memoryStatsRow?.active || 0),
-        memoriesCandidate: Number(memoryStatsRow?.candidate || 0),
-        memoriesArchived: Number(memoryStatsRow?.archived || 0),
-        memoriesDistilled: Number(memoryStatsRow?.distilled_total || 0),
-        sources: fourSourceIngest.sources,
-        recentLogs: fourSourceIngest.recentLogs,
-        recentItems: fourSourceIngest.recentItems,
-        recentMemories: recentDistilledRows.map((m) => ({
-          ...m,
-          source_layer:
-            m.source_layer && m.source_layer !== 'manual'
-              ? m.source_layer
-              : m.source_session_id
-              ? 'sessions'
-              : 'manual',
-          created_at_iso: sqliteUtcToIso(m.created_at),
-        })),
+        return {
+          range,
+          stats: {
+            totalCalls,
+            knowledgeHits,
+            avgDurationMs,
+            p95DurationMs,
+            errorCount,
+            successRate,
+          },
+          timeline: Array.from(timelineMap.values()),
+          byClient,
+          byLayer,
+          byTool,
+          logs,
+        };
       },
     });
+
+    return NextResponse.json(payload);
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : '读取观测数据失败' },

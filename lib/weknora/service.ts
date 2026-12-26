@@ -1,4 +1,5 @@
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion, getOrComputeCached } from '@/lib/cache';
 import { loadLlmSettings } from '@/lib/llm';
 import { resolveModelForScene } from '@/lib/models/registry';
 import {
@@ -255,11 +256,20 @@ export async function syncModelsToWeKnora(): Promise<{
   return { embeddingModelId, chatModelId, rerankModelId, vlmModelId };
 }
 
+async function listKnowledgeBasesCached() {
+  return getOrComputeCached({
+    key: 'weknora:kbs:raw',
+    ttlMs: 15_000,
+    domains: ['kb', 'kb_settings'],
+    loader: () => wkListKnowledgeBases(),
+  });
+}
+
 export async function listEnrichedKnowledgeBases(options?: {
   includeSystem?: boolean;
 }): Promise<EnrichedKnowledgeBase[]> {
   const [kbs, perms] = await Promise.all([
-    wkListKnowledgeBases(),
+    listKnowledgeBasesCached(),
     getAllKbPermissions(),
   ]);
 
@@ -928,12 +938,23 @@ export async function searchKnowledgeBases(params: {
       ? kbSettings.weknoraRerankModelId
       : undefined;
 
-  const allKbs = await wkListKnowledgeBases();
+  const allKbs = await listKnowledgeBasesCached();
+  const kbMap = new Map(allKbs.map((k) => [k.id, k]));
   const kbNameMap = new Map(allKbs.map((k) => [k.id, k.name]));
+
+  // 跳过文档数为 0 的空知识库，避免白白触发远程 Embedding 请求（空库直接 0ms 跳过）
+  const activeKbIds = params.kbIds.filter((kbId) => {
+    if (params.knowledgeIds && params.knowledgeIds.length > 0) return true;
+    const kb = kbMap.get(kbId);
+    if (!kb) return true;
+    const docCount = Number((kb as { knowledge_count?: number }).knowledge_count ?? -1);
+    return docCount !== 0;
+  });
+  if (activeKbIds.length === 0) return [];
 
   // 逐库并行召回后按分数归并，兼容不同知识库绑定不同 Embedding 模型的情况
   const perKbResults = await Promise.all(
-    params.kbIds.map(async (kbId) => {
+    activeKbIds.map(async (kbId) => {
       try {
         const hits = await wkHybridSearch(kbId, {
           queryText,
@@ -1128,6 +1149,7 @@ export async function enableWikiForKnowledgeBase(
   }
 
   const perm = await getKbPermission(kbId);
+  bumpDomainVersion('kb');
   return {
     kb: {
       ...updated,
@@ -1145,6 +1167,7 @@ export async function disableWikiForKnowledgeBase(kbId: string): Promise<Enriche
     indexing_strategy: { wiki_enabled: false },
   });
   const perm = await getKbPermission(kbId);
+  bumpDomainVersion('kb');
   return {
     ...updated,
     mcp_access: perm.mcpAccess,
@@ -1168,6 +1191,7 @@ export async function updateWikiConfigForKnowledgeBase(
     },
   });
   const perm = await getKbPermission(kbId);
+  bumpDomainVersion('kb');
   return {
     ...updated,
     mcp_access: perm.mcpAccess,
@@ -1189,6 +1213,7 @@ export async function triggerWikiCompileForKnowledgeBase(kbId: string): Promise<
       synthesis_model_id: synced.chatModelId,
     },
   });
+  bumpDomainVersion('kb');
   await wkRebuildKnowledgeBaseIndex(kbId);
 }
 

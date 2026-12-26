@@ -1,4 +1,5 @@
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion, getOrComputeCached } from '@/lib/cache';
 import type {
   KbCloudParserProvider,
   KbDocumentOrigin,
@@ -40,41 +41,48 @@ function normalizeCloudParser(v: unknown): KbCloudParserProvider {
 }
 
 export async function getKbSettings(): Promise<KbSettings> {
-  const db = await getDb();
-  const row = (await db.get('SELECT * FROM kb_settings WHERE id = 1')) as
-    | Record<string, unknown>
-    | undefined;
+  return getOrComputeCached({
+    key: 'kb:settings',
+    ttlMs: 60_000,
+    domains: ['kb_settings'],
+    loader: async () => {
+      const db = await getDb();
+      const row = (await db.get('SELECT * FROM kb_settings WHERE id = 1')) as
+        | Record<string, unknown>
+        | undefined;
 
-  return {
-    engineMode: normalizeEngineMode(row?.engine_mode),
-    externalBaseUrl: String(row?.external_base_url ?? '').trim().replace(/\/+$/, ''),
-    externalApiKey: String(row?.external_api_key ?? '').trim(),
-    embeddingSource: normalizeModelSource(row?.embedding_source),
-    embeddingApiBase: String(row?.embedding_api_base ?? '').trim().replace(/\/+$/, ''),
-    embeddingApiKey: String(row?.embedding_api_key ?? '').trim(),
-    embeddingModel: String(row?.embedding_model ?? '').trim(),
-    embeddingDimensions: Number(row?.embedding_dimensions) > 0 ? Number(row?.embedding_dimensions) : 1536,
-    rerankEnabled: Boolean(row?.rerank_enabled),
-    rerankSource: normalizeModelSource(row?.rerank_source),
-    rerankApiBase: String(row?.rerank_api_base ?? '').trim().replace(/\/+$/, ''),
-    rerankApiKey: String(row?.rerank_api_key ?? '').trim(),
-    rerankModel: String(row?.rerank_model ?? '').trim(),
-    vlmEnabled: Boolean(row?.vlm_enabled),
-    vlmApiBase: String(row?.vlm_api_base ?? '').trim().replace(/\/+$/, ''),
-    vlmApiKey: String(row?.vlm_api_key ?? '').trim(),
-    vlmModel: String(row?.vlm_model ?? '').trim(),
-    cloudParserProvider: normalizeCloudParser(row?.cloud_parser_provider),
-    cloudParserApiKey: String(row?.cloud_parser_api_key ?? '').trim(),
-    ollamaBaseUrl: String(row?.ollama_base_url || 'http://127.0.0.1:11434').trim().replace(/\/+$/, ''),
-    sysMemoriesKbId: String(row?.sys_memories_kb_id ?? '').trim(),
-    sysNotesKbId: String(row?.sys_notes_kb_id ?? '').trim(),
-    sysSessionsKbId: String(row?.sys_sessions_kb_id ?? '').trim(),
-    sysWikiKbId: String(row?.sys_wiki_kb_id ?? '').trim(),
-    weknoraEmbeddingModelId: String(row?.weknora_embedding_model_id ?? '').trim(),
-    weknoraChatModelId: String(row?.weknora_chat_model_id ?? '').trim(),
-    weknoraRerankModelId: String(row?.weknora_rerank_model_id ?? '').trim(),
-    weknoraVlmModelId: String(row?.weknora_vlm_model_id ?? '').trim(),
-  };
+      return {
+        engineMode: normalizeEngineMode(row?.engine_mode),
+        externalBaseUrl: String(row?.external_base_url ?? '').trim().replace(/\/+$/, ''),
+        externalApiKey: String(row?.external_api_key ?? '').trim(),
+        embeddingSource: normalizeModelSource(row?.embedding_source),
+        embeddingApiBase: String(row?.embedding_api_base ?? '').trim().replace(/\/+$/, ''),
+        embeddingApiKey: String(row?.embedding_api_key ?? '').trim(),
+        embeddingModel: String(row?.embedding_model ?? '').trim(),
+        embeddingDimensions: Number(row?.embedding_dimensions) > 0 ? Number(row?.embedding_dimensions) : 1536,
+        rerankEnabled: Boolean(row?.rerank_enabled),
+        rerankSource: normalizeModelSource(row?.rerank_source),
+        rerankApiBase: String(row?.rerank_api_base ?? '').trim().replace(/\/+$/, ''),
+        rerankApiKey: String(row?.rerank_api_key ?? '').trim(),
+        rerankModel: String(row?.rerank_model ?? '').trim(),
+        vlmEnabled: Boolean(row?.vlm_enabled),
+        vlmApiBase: String(row?.vlm_api_base ?? '').trim().replace(/\/+$/, ''),
+        vlmApiKey: String(row?.vlm_api_key ?? '').trim(),
+        vlmModel: String(row?.vlm_model ?? '').trim(),
+        cloudParserProvider: normalizeCloudParser(row?.cloud_parser_provider),
+        cloudParserApiKey: String(row?.cloud_parser_api_key ?? '').trim(),
+        ollamaBaseUrl: String(row?.ollama_base_url || 'http://127.0.0.1:11434').trim().replace(/\/+$/, ''),
+        sysMemoriesKbId: String(row?.sys_memories_kb_id ?? '').trim(),
+        sysNotesKbId: String(row?.sys_notes_kb_id ?? '').trim(),
+        sysSessionsKbId: String(row?.sys_sessions_kb_id ?? '').trim(),
+        sysWikiKbId: String(row?.sys_wiki_kb_id ?? '').trim(),
+        weknoraEmbeddingModelId: String(row?.weknora_embedding_model_id ?? '').trim(),
+        weknoraChatModelId: String(row?.weknora_chat_model_id ?? '').trim(),
+        weknoraRerankModelId: String(row?.weknora_rerank_model_id ?? '').trim(),
+        weknoraVlmModelId: String(row?.weknora_vlm_model_id ?? '').trim(),
+      };
+    },
+  });
 }
 
 export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSettings> {
@@ -235,6 +243,7 @@ export async function updateKbSettings(patch: Partial<KbSettings>): Promise<KbSe
     ]
   );
 
+  bumpDomainVersion('kb_settings', 'kb');
   return next;
 }
 
@@ -330,12 +339,14 @@ export async function setKbPermission(
        updated_at = datetime('now')`,
     [kbId, normalizeMcpAccess(mcpAccess), nextRole, nextHidden ? 1 : 0]
   );
+  bumpDomainVersion('kb');
 }
 
 export async function deleteKbPermission(kbId: string): Promise<void> {
   const db = await getDb();
   await db.run('DELETE FROM kb_permissions WHERE kb_id = ?', [kbId]);
   await db.run('DELETE FROM kb_document_meta WHERE kb_id = ?', [kbId]);
+  bumpDomainVersion('kb');
 }
 
 export async function recordDocumentMeta(params: {
@@ -366,6 +377,7 @@ export async function recordDocumentMeta(params: {
       (params.contentHash || '').trim(),
     ]
   );
+  bumpDomainVersion('kb');
 }
 
 export async function getDocumentMetaMap(
@@ -399,6 +411,7 @@ export async function getDocumentMetaMap(
 export async function deleteDocumentMeta(knowledgeId: string): Promise<void> {
   const db = await getDb();
   await db.run('DELETE FROM kb_document_meta WHERE knowledge_id = ?', [knowledgeId]);
+  bumpDomainVersion('kb');
 }
 
 export async function updateDocumentMetaKb(
@@ -412,4 +425,5 @@ export async function updateDocumentMetaKb(
     `UPDATE kb_document_meta SET kb_id = ?, updated_at = datetime('now') WHERE knowledge_id IN (${placeholders})`,
     [targetKbId, ...knowledgeIds]
   );
+  bumpDomainVersion('kb');
 }

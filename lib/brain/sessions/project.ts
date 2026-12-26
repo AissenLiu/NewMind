@@ -1,5 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { getDb } from '@/lib/db';
+import { getOrComputeCached } from '@/lib/cache';
+import type { BrainProjectSummary } from '@/lib/brain/types';
 
 export interface ResolvedProjectRef {
   projectKey: string;
@@ -81,30 +84,35 @@ export async function resolveProjectFromCwd(
   if (!cleaned) return null;
 
   const resolvedPath = path.resolve(cleaned);
-  const folderName = path.basename(resolvedPath) || 'workspace';
-
-  try {
-    const stat = await fs.stat(resolvedPath);
-    if (stat.isDirectory()) {
-      const remoteKey = await readGitRemoteKey(resolvedPath);
-      if (remoteKey) {
-        const repoName = remoteKey.split('/').pop() || folderName;
-        return {
-          projectKey: remoteKey,
-          projectName: repoName,
-          projectRoot: resolvedPath,
-        };
+  return getOrComputeCached({
+    key: `project:cwd:${resolvedPath}`,
+    ttlMs: 5 * 60 * 1000,
+    loader: async () => {
+      const folderName = path.basename(resolvedPath) || 'workspace';
+      try {
+        const stat = await fs.stat(resolvedPath);
+        if (stat.isDirectory()) {
+          const remoteKey = await readGitRemoteKey(resolvedPath);
+          if (remoteKey) {
+            const repoName = remoteKey.split('/').pop() || folderName;
+            return {
+              projectKey: remoteKey,
+              projectName: repoName,
+              projectRoot: resolvedPath,
+            };
+          }
+        }
+      } catch {
+        // Directory may not exist locally; still derive deterministic fallback key
       }
-    }
-  } catch {
-    // Directory may not exist locally; still derive deterministic fallback key
-  }
 
-  return {
-    projectKey: `dir:${folderName.toLowerCase()}`,
-    projectName: folderName,
-    projectRoot: resolvedPath,
-  };
+      return {
+        projectKey: `dir:${folderName.toLowerCase()}`,
+        projectName: folderName,
+        projectRoot: resolvedPath,
+      };
+    },
+  });
 }
 
 export function deriveProjectDisplayName(projectKey: string, fallbackName?: string): string {
@@ -112,7 +120,7 @@ export function deriveProjectDisplayName(projectKey: string, fallbackName?: stri
   const clean = (projectKey || '').trim();
   if (!clean) return '通用';
   const stripped = clean.replace(/^project:/i, '').replace(/^dir:/i, '');
-  const parts = stripped.split('/').filter(Boolean);
+  const parts = stripped.split(/[/\\]+/).filter(Boolean);
   return parts[parts.length - 1] || stripped;
 }
 
@@ -128,4 +136,58 @@ export async function projectRootExistsOnThisMachine(rootPaths: string[]): Promi
     }
   }
   return false;
+}
+
+/**
+ * 列出从本机 AI 会话自动识别出的活跃项目清单（用于软加权防串台与项目隔离权限管控）。
+ */
+export async function listBrainProjects(): Promise<BrainProjectSummary[]> {
+  return getOrComputeCached({
+    key: 'brain:projects',
+    ttlMs: 30_000,
+    domains: ['sessions'],
+    loader: async () => {
+      const db = await getDb();
+      const sessRows = await db.all<
+        Array<{
+          project_key: string;
+          project_name: string;
+          project_cwd: string;
+          session_count: number;
+        }>
+      >(
+        `SELECT project_key,
+                MAX(project_name) AS project_name,
+                MAX(project_cwd) AS project_cwd,
+                COUNT(*) AS session_count
+         FROM agent_sessions
+         WHERE project_key <> ''
+         GROUP BY project_key`
+      );
+
+      const map = new Map<string, BrainProjectSummary>();
+      for (const r of sessRows) {
+        const key = String(r.project_key || '').trim();
+        if (!key || key === 'global') continue;
+        const existing = map.get(key);
+        if (existing) {
+          existing.session_count += Number(r.session_count || 0);
+          if (r.project_cwd && !existing.root_paths.includes(r.project_cwd)) {
+            existing.root_paths.push(r.project_cwd);
+          }
+        } else {
+          map.set(key, {
+            project_key: key,
+            name: deriveProjectDisplayName(key, r.project_name),
+            root_paths: r.project_cwd ? [r.project_cwd] : [],
+            memory_count: 0,
+            candidate_count: 0,
+            session_count: Number(r.session_count || 0),
+          });
+        }
+      }
+
+      return Array.from(map.values()).sort((a, b) => b.session_count - a.session_count);
+    },
+  });
 }

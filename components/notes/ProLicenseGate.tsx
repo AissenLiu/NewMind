@@ -20,28 +20,28 @@ import type { LicenseStatus } from '@/lib/license';
 const PRO_HIGHLIGHTS = [
   {
     icon: FolderTree,
-    title: 'Obsidian 风格双链笔记（L2）',
-    desc: '多级文件夹树、CodeMirror 6 实时预览、[[双向链接]] 与图谱，自动汇入 L5 个人大脑',
+    title: 'Obsidian 风格双链笔记',
+    desc: '多级文件夹树、CodeMirror 6 实时预览、[[双向链接]] 与关系图谱，本地实时可搜',
   },
   {
     icon: Sparkles,
-    title: '纯粹本地资料知识库（L3）',
-    desc: '支持 PDF / Office / Markdown / 网页导入与向量 + 关键词混合检索，离线可用',
+    title: '本地知识库 · 百科与图谱',
+    desc: '支持 PDF / Office / Markdown / 网页解析、向量混合检索，并内置自动百科与实体关系图谱',
   },
   {
     icon: Network,
-    title: 'One Brain L5 记忆与个人百科',
-    desc: '四源自动入湖、键盘流审核、30 天半衰期衰减、可撤销整理与统一个人百科',
+    title: '四源统一 Context MCP 出口',
+    desc: '聚合待办、笔记、知识库与 14 端本机 AI 对话原文，纯本地 SQLite FTS5 0 Token 毫秒检索',
   },
   {
     icon: Link2,
-    title: '一键安全接入所有外部 AI',
-    desc: '自动备份并写入 Claude Code / Cursor / Antigravity / Codex 的 MCP 与提示词围栏',
+    title: '一句话接入全部外部 AI',
+    desc: '复制提示词即可接入 Claude Code / Cursor / Antigravity / Codex，免改配置文件',
   },
   {
     icon: CalendarDays,
-    title: '100% 本地零云端 + 模型池自由分流',
-    desc: 'BYOK 与本机 Ollama 免费离线兼得，L0~L2 三层本地脱敏与隐私黑名单守卫安全',
+    title: '100% 本地优先 + 权限与脱敏防线',
+    desc: '全局只读 / 熔断 / 项目隔离 + 密钥硬拦截与隐私标签屏蔽，数据始终留在你的电脑',
   },
 ];
 

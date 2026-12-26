@@ -26,14 +26,43 @@ export type MemoryOrigin = 'user' | 'agent' | 'distilled' | 'imported';
 
 export type MemoryStatus = 'active' | 'candidate' | 'archived' | 'superseded';
 
+export type FreshnessStatus = 'fresh' | 'aging' | 'stale';
+
+export interface FreshnessInfo {
+  status: FreshnessStatus;
+  age_days: number;
+  half_life_days: number;
+  warning?: string;
+}
+
 export type MemoryPrivacyLevel = 'normal' | 'local_only';
+
+export type McpWriteMode = 'disabled' | 'review_only' | 'full';
+
+export type McpProjectScopeMode = 'all' | 'allowlist' | 'denylist';
+
+export interface McpAccessPolicy {
+  mcp_enabled: boolean;
+  write_mode: McpWriteMode;
+  allowed_layers: Record<BrainLayer, boolean>;
+  project_scope_mode: McpProjectScopeMode;
+  project_keys: string[];
+  allow_local_only_memories: boolean;
+  egress_redact_enabled: boolean;
+}
 
 export type AgentSourceType =
   | 'claude_code'
+  | 'claude_desktop'
   | 'codex'
   | 'antigravity'
+  | 'antigravity_cli'
   | 'workbuddy'
+  | 'workbuddy_ai'
   | 'codebuddy'
+  | 'zcode'
+  | 't3_code'
+  | 'deepseek_harness'
   | 'cursor'
   | 'opencode'
   | 'cline'
@@ -117,29 +146,65 @@ export const AGENT_SOURCE_META: Record<
     isLocal: true,
     defaultPathsHint: '~/.claude/projects/**/*.jsonl',
   },
-  codex: {
-    label: 'Codex CLI',
-    description: '扫描 ~/.codex/sessions/ 下的原生会话日志',
+  claude_desktop: {
+    label: 'Claude Desktop',
+    description: '读取 Claude Desktop（含 Claude-3p）本地会话元数据与对话日志',
     isLocal: true,
-    defaultPathsHint: '~/.codex/sessions/**/*.jsonl',
+    defaultPathsHint: '~/Library/Application Support/Claude*/claude-code-sessions',
+  },
+  codex: {
+    label: 'Codex',
+    description: '读取 ~/.codex SQLite 线程历史（state_*.sqlite / thread_history_*.sqlite）及旧版 JSONL',
+    isLocal: true,
+    defaultPathsHint: '~/.codex/state_*.sqlite & ~/.codex/sessions/**/*.jsonl',
   },
   antigravity: {
     label: 'Antigravity',
-    description: '读取 ~/.gemini/antigravity 会话摘要库与完整对话日志',
+    description: '读取 ~/.gemini/antigravity 会话摘要库与完整对话日志（自动过滤子会话）',
     isLocal: true,
     defaultPathsHint: '~/.gemini/antigravity/brain & conversation_summaries.db',
   },
+  antigravity_cli: {
+    label: 'Antigravity CLI',
+    description: '读取 ~/.gemini/antigravity-cli 命令行会话记录',
+    isLocal: true,
+    defaultPathsHint: '~/.gemini/antigravity-cli/brain & conversation_summaries.db',
+  },
   workbuddy: {
     label: 'WorkBuddy',
-    description: '扫描 ~/.workbuddy/projects/ 下的原生对话日志',
+    description: '扫描 ~/.workbuddy/projects/ 下的原生主对话日志（自动过滤子会话）',
     isLocal: true,
     defaultPathsHint: '~/.workbuddy/projects/**/*.jsonl',
+  },
+  workbuddy_ai: {
+    label: 'WorkBuddy AI',
+    description: '扫描 ~/.workbuddy-ai/projects/ 下的国际版对话日志',
+    isLocal: true,
+    defaultPathsHint: '~/.workbuddy-ai/projects/**/*.jsonl',
   },
   codebuddy: {
     label: 'CodeBuddy',
     description: '扫描 ~/.codebuddy/projects/ 下的原生对话日志',
     isLocal: true,
     defaultPathsHint: '~/.codebuddy/projects/**/*.jsonl',
+  },
+  zcode: {
+    label: 'ZCode',
+    description: '读取 ~/.zcode/cli/db/db.sqlite 中的本地对话记录',
+    isLocal: true,
+    defaultPathsHint: '~/.zcode/cli/db/db.sqlite',
+  },
+  t3_code: {
+    label: 'T3 Code',
+    description: '读取 ~/.t3/userdata/statev2.sqlite 中的主线程对话（自动过滤子会话）',
+    isLocal: true,
+    defaultPathsHint: '~/.t3/userdata/statev2.sqlite',
+  },
+  deepseek_harness: {
+    label: 'DeepSeek Harness',
+    description: '读取 ~/.dsh/sessions/（含 zstd 压缩日志与桌面自定义目录，自动过滤子会话）',
+    isLocal: true,
+    defaultPathsHint: '~/.dsh/sessions/**/session*.jsonl(.zstd)',
   },
   cursor: {
     label: 'Cursor',
@@ -207,6 +272,7 @@ export interface BrainMemoryRecord {
   last_used_at: string | null;
   reinforced_days: string[];
   strength: number;
+  freshness: FreshnessInfo;
   created_at: string;
   updated_at: string;
 }
@@ -256,6 +322,7 @@ export interface BrainSettingsRecord {
   digest_last_published_at: string | null;
   privacy_redact_enabled: boolean;
   privacy_rules: PrivacyRulesConfig;
+  access_policy: McpAccessPolicy;
   wiki_synthesis_mode: WikiSynthesisMode;
   weknora_idle_minutes: number;
   daily_llm_token_budget: number;
@@ -301,6 +368,7 @@ export interface RecallResultItem {
   citation?: RecallCitation;
   meta?: Record<string, unknown>;
   updated_at?: string;
+  freshness?: FreshnessInfo;
 }
 
 export interface RecallContextResponse {
@@ -314,5 +382,11 @@ export interface RecallContextResponse {
   pro_active: boolean;
   upgrade_hint?: string;
   total: number;
+  stale_count?: number;
+  access_summary?: {
+    filtered_by_policy: number;
+    redacted_count: number;
+    blocked_layers: BrainLayer[];
+  };
   items: RecallResultItem[];
 }

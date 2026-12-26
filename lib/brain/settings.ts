@@ -1,22 +1,34 @@
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion, getOrComputeCached } from '@/lib/cache';
 import {
   DEFAULT_PRIVACY_RULES,
   normalizePrivacyRules,
   type PrivacyRulesConfig,
 } from '@/lib/brain/privacy';
+import {
+  DEFAULT_MCP_ACCESS_POLICY,
+  normalizeMcpAccessPolicy,
+} from '@/lib/brain/access';
 import type {
   AgentSourceType,
   BrainSettingsRecord,
   DigestTargetConfig,
+  McpAccessPolicy,
   WikiSynthesisMode,
 } from '@/lib/brain/types';
 
 const DEFAULT_ENABLED_AGENTS: Record<AgentSourceType, boolean> = {
   claude_code: true,
+  claude_desktop: true,
   codex: true,
   antigravity: true,
+  antigravity_cli: true,
   workbuddy: true,
+  workbuddy_ai: true,
   codebuddy: true,
+  zcode: true,
+  t3_code: true,
+  deepseek_harness: true,
   cursor: true,
   opencode: true,
   cline: true,
@@ -28,13 +40,15 @@ function normalizeWikiMode(raw: unknown): WikiSynthesisMode {
   return 'manual';
 }
 
-export async function getBrainSettings(): Promise<BrainSettingsRecord> {
+async function loadBrainSettingsFromDb(): Promise<BrainSettingsRecord> {
   const db = await getDb();
-  await db.run(`INSERT OR IGNORE INTO brain_settings (id) VALUES (1)`);
-  const row = (await db.get(`SELECT * FROM brain_settings WHERE id = 1`)) as Record<
-    string,
-    unknown
-  >;
+  let row = (await db.get(`SELECT * FROM brain_settings WHERE id = 1`)) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) {
+    await db.run(`INSERT OR IGNORE INTO brain_settings (id) VALUES (1)`);
+    row = (await db.get(`SELECT * FROM brain_settings WHERE id = 1`)) as Record<string, unknown>;
+  }
 
   let enabledAgents = { ...DEFAULT_ENABLED_AGENTS };
   try {
@@ -48,12 +62,24 @@ export async function getBrainSettings(): Promise<BrainSettingsRecord> {
     privacyRules = normalizePrivacyRules(parsed);
   } catch {}
 
+  let accessPolicy: McpAccessPolicy = {
+    ...DEFAULT_MCP_ACCESS_POLICY,
+    allowed_layers: { ...DEFAULT_MCP_ACCESS_POLICY.allowed_layers },
+    project_keys: [],
+  };
+  try {
+    const parsed = JSON.parse(String(row?.access_policy_json || '{}'));
+    accessPolicy = normalizeMcpAccessPolicy(parsed);
+  } catch {}
+
   return {
     enabled_agents: enabledAgents,
     auto_distill_enabled: Boolean(row?.auto_distill_enabled),
     distill_interval_minutes: Math.max(5, Number(row?.distill_interval_minutes || 30)),
     distill_lookback_days:
-      row?.distill_lookback_days == null || Number(row.distill_lookback_days) <= 0
+      row?.distill_lookback_days == null
+        ? 7
+        : Number(row.distill_lookback_days) <= 0
         ? -1
         : Number(row.distill_lookback_days),
     distill_model_override: String(row?.distill_model_override || ''),
@@ -67,12 +93,22 @@ export async function getBrainSettings(): Promise<BrainSettingsRecord> {
     privacy_redact_enabled:
       row?.privacy_redact_enabled !== 0 && row?.privacy_redact_enabled !== false,
     privacy_rules: privacyRules,
+    access_policy: accessPolicy,
     wiki_synthesis_mode: normalizeWikiMode(row?.wiki_synthesis_mode),
     weknora_idle_minutes: Math.max(0, Math.min(240, Number(row?.weknora_idle_minutes ?? 30))),
     daily_llm_token_budget: Math.max(0, Number(row?.daily_llm_token_budget ?? 200000)),
     daily_embed_char_budget: Math.max(0, Number(row?.daily_embed_char_budget ?? 500000)),
     updated_at: String(row?.updated_at || new Date().toISOString()),
   };
+}
+
+export async function getBrainSettings(): Promise<BrainSettingsRecord> {
+  return getOrComputeCached({
+    key: 'brain:settings',
+    ttlMs: 60_000,
+    domains: ['brain_settings'],
+    loader: loadBrainSettingsFromDb,
+  });
 }
 
 export async function updateBrainSettings(
@@ -89,6 +125,7 @@ export async function updateBrainSettings(
     digest_targets: DigestTargetConfig[];
     privacy_redact_enabled: boolean;
     privacy_rules: Partial<PrivacyRulesConfig>;
+    access_policy: Partial<McpAccessPolicy>;
     wiki_synthesis_mode: WikiSynthesisMode;
     weknora_idle_minutes: number;
     daily_llm_token_budget: number;
@@ -121,6 +158,17 @@ export async function updateBrainSettings(
     ? normalizePrivacyRules({ ...current.privacy_rules, ...patch.privacy_rules })
     : current.privacy_rules;
 
+  const nextAccessPolicy = patch.access_policy
+    ? normalizeMcpAccessPolicy({
+        ...current.access_policy,
+        ...patch.access_policy,
+        allowed_layers: {
+          ...current.access_policy.allowed_layers,
+          ...(patch.access_policy.allowed_layers ?? {}),
+        },
+      })
+    : current.access_policy;
+
   await db.run(
     `UPDATE brain_settings
      SET enabled_agents_json = ?,
@@ -135,6 +183,7 @@ export async function updateBrainSettings(
          digest_targets_json = ?,
          privacy_redact_enabled = ?,
          privacy_rules_json = ?,
+         access_policy_json = ?,
          wiki_synthesis_mode = ?,
          weknora_idle_minutes = ?,
          daily_llm_token_budget = ?,
@@ -156,6 +205,7 @@ export async function updateBrainSettings(
       JSON.stringify(nextTargets),
       (patch.privacy_redact_enabled ?? current.privacy_redact_enabled) ? 1 : 0,
       JSON.stringify(nextPrivacyRules),
+      JSON.stringify(nextAccessPolicy),
       normalizeWikiMode(patch.wiki_synthesis_mode ?? current.wiki_synthesis_mode),
       Math.max(0, Math.min(240, patch.weknora_idle_minutes ?? current.weknora_idle_minutes)),
       Math.max(0, patch.daily_llm_token_budget ?? current.daily_llm_token_budget),
@@ -164,5 +214,6 @@ export async function updateBrainSettings(
     ]
   );
 
+  bumpDomainVersion('brain_settings', 'brain');
   return getBrainSettings();
 }

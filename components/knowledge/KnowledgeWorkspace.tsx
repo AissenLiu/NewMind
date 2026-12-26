@@ -6,53 +6,53 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertCircle,
-  BookOpen,
-  Bot,
   Check,
   CheckCircle2,
-  CheckSquare,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   Cpu,
   Edit3,
   ExternalLink,
+  FilePlus2,
   FileText,
   FileUp,
   FolderInput,
   FolderOpen,
   Globe,
-  GripVertical,
-  Layers,
   ListTodo,
   Loader2,
   Lock,
   Maximize2,
   Minimize2,
-  MoreHorizontal,
-  Network,
   NotebookPen,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PenLine,
   Play,
-  Plus,
-  RefreshCw,
-  RotateCcw,
   Search,
   Settings,
-  SlidersHorizontal,
   Sparkles,
-  Tag,
-  Trash2,
   X,
 } from 'lucide-react';
 import ConfirmDialog from '@/components/ConfirmDialog';
+import DocumentBatchBar from '@/components/knowledge/DocumentBatchBar';
+import DocumentCardView from '@/components/knowledge/DocumentCardView';
+import DocumentListView, { formatDocBytes } from '@/components/knowledge/DocumentListView';
+import DocumentToolbar, {
+  type DocFilterState,
+  type DocSortKey,
+  type DocViewMode,
+} from '@/components/knowledge/DocumentToolbar';
+import KnowledgeBaseListView from '@/components/knowledge/KnowledgeBaseListView';
+import KnowledgeDetailHeader, {
+  type KbDetailTab,
+} from '@/components/knowledge/KnowledgeDetailHeader';
+import WikiWorkspacePanel from '@/components/knowledge/WikiWorkspacePanel';
 import { useResizablePane } from '@/hooks/useResizablePane';
 import type {
   EngineRuntimeStatus,
   EnrichedKnowledge,
   EnrichedKnowledgeBase,
+  KbMcpAccess,
   WeKnoraChunk,
   WeKnoraSearchResult,
   WeKnoraTag,
@@ -63,37 +63,13 @@ type AskSource = WeKnoraSearchResult & {
   refIndex: number;
 };
 
-const KB_SIDEBAR_COLLAPSED_KEY = 'newmind-kb-sidebar-collapsed';
-const DOCS_PAGE_SIZE = 30;
+type WorkspaceView = 'list' | 'detail' | 'search';
 
-function formatParseStatus(status?: string): { label: string; tone: string } {
-  const s = (status || '').toLowerCase();
-  if (s === 'completed' || s === 'success' || s === 'done') {
-    return { label: '已就绪', tone: 'bg-emerald-50 text-emerald-700' };
-  }
-  if (s === 'failed' || s === 'error') {
-    return { label: '解析失败', tone: 'bg-red-50 text-red-600' };
-  }
-  if (s === 'pending' || s === 'processing' || s === 'parsing' || s === 'queued') {
-    return { label: '解析中', tone: 'bg-amber-50 text-amber-700' };
-  }
-  if (s === 'finalizing') {
-    return { label: '整理中', tone: 'bg-sky-50 text-sky-700' };
-  }
-  if (s === 'draft') {
-    return { label: '草稿（未索引）', tone: 'bg-gray-100 text-gray-500' };
-  }
-  if (s === 'deleting') {
-    return { label: '删除中', tone: 'bg-gray-100 text-gray-500' };
-  }
-  if (s === 'cancelled' || s === 'canceled') {
-    return { label: '已取消', tone: 'bg-gray-100 text-gray-500' };
-  }
-  if (s === 'unprocessed') {
-    return { label: '待解析', tone: 'bg-gray-100 text-gray-500' };
-  }
-  return { label: '处理中', tone: 'bg-gray-100 text-gray-600' };
-}
+const DOCS_PAGE_SIZE = 30;
+const DOC_VIEW_MODE_KEY = 'newmind-kb-doc-view-mode';
+const PINNED_KB_IDS_KEY = 'newmind-kb-pinned-ids';
+
+type DocPreviewKind = 'pdf' | 'image' | 'markdown' | 'text' | 'url' | 'office';
 
 function formatDocFileType(doc: EnrichedKnowledge): string {
   const ft = (doc.file_type || doc.type || '').toLowerCase().trim();
@@ -103,30 +79,6 @@ function formatDocFileType(doc: EnrichedKnowledge): string {
   if (ft === 'faq') return '问答对';
   return ft.toUpperCase();
 }
-
-function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function isModelConfigError(msg?: string): boolean {
-  if (!msg) return false;
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('401') ||
-    lower.includes('403') ||
-    lower.includes('token') ||
-    lower.includes('api key') ||
-    lower.includes('embedding') ||
-    lower.includes('ssrf') ||
-    lower.includes('unauthorized') ||
-    lower.includes('not found')
-  );
-}
-
-type DocPreviewKind = 'pdf' | 'image' | 'markdown' | 'text' | 'url' | 'office';
 
 function classifyPreviewKind(doc: EnrichedKnowledge): DocPreviewKind {
   if (doc.type === 'url') return 'url';
@@ -148,6 +100,48 @@ function classifyPreviewKind(doc: EnrichedKnowledge): DocPreviewKind {
   return 'office';
 }
 
+function matchesFileTypeFilter(doc: EnrichedKnowledge, filter: string): boolean {
+  if (!filter) return true;
+  if (filter === 'url') return doc.type === 'url';
+  const ext = (
+    doc.file_type ||
+    (doc.file_name?.includes('.') ? doc.file_name.split('.').pop() : '') ||
+    ''
+  )
+    .replace(/^\./, '')
+    .toLowerCase();
+  if (filter === 'pdf') return ext === 'pdf';
+  if (filter === 'doc') return ext === 'doc' || ext === 'docx';
+  if (filter === 'md') return ext === 'md' || ext === 'markdown' || doc.type === 'manual';
+  if (filter === 'sheet') return ext === 'xls' || ext === 'xlsx' || ext === 'csv';
+  if (filter === 'ppt') return ext === 'ppt' || ext === 'pptx';
+  if (filter === 'text') {
+    return ['txt', 'json', 'html', 'htm', 'xml', 'log', 'yaml', 'yml', 'manual'].includes(ext);
+  }
+  return true;
+}
+
+function matchesStatusFilter(doc: EnrichedKnowledge, filter: string): boolean {
+  if (!filter) return true;
+  const s = (doc.parse_status || '').toLowerCase();
+  if (filter === 'completed') return s === 'completed' || s === 'success' || s === 'done';
+  if (filter === 'failed') return s === 'failed' || s === 'error';
+  if (filter === 'draft') return s === 'draft';
+  if (filter === 'processing') {
+    return ['pending', 'processing', 'parsing', 'queued', 'finalizing'].includes(s);
+  }
+  return true;
+}
+
+function matchesSourceFilter(doc: EnrichedKnowledge, filter: string): boolean {
+  if (!filter) return true;
+  if (filter === 'mcp') return doc.source_origin === 'mcp';
+  if (filter === 'url') return doc.type === 'url';
+  if (filter === 'manual') return doc.type === 'manual';
+  if (filter === 'file') return doc.type !== 'url' && doc.type !== 'manual' && doc.source_origin !== 'mcp';
+  return true;
+}
+
 export default function KnowledgeWorkspace() {
   // Engine & bases state
   const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null>(null);
@@ -158,18 +152,16 @@ export default function KnowledgeWorkspace() {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  // Active workspace tab
-  const [activeTab, setActiveTab] = useState<'docs' | 'search'>('docs');
+  // Two-level WeKnora navigation: list (card grid) <-> detail (breadcrumb + tabs) <-> search
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('list');
+  const [detailTab, setDetailTab] = useState<KbDetailTab>('documents');
+  const [searchReturnView, setSearchReturnView] = useState<'list' | 'detail'>('list');
 
-  // Resizable & collapsible panes
-  const [kbSidebarCollapsed, setKbSidebarCollapsed] = useState(false);
-  const kbSidebarPane = useResizablePane({
-    storageKey: 'newmind-kb-sidebar-width',
-    defaultWidth: 244,
-    minWidth: 200,
-    maxWidth: 340,
-    direction: 'right',
-  });
+  // Persisted UI preferences: document list/grid view & pinned KBs
+  const [docViewMode, setDocViewMode] = useState<DocViewMode>('list');
+  const [pinnedKbIds, setPinnedKbIds] = useState<string[]>([]);
+
+  // Resizable right-side chunk drawer
   const chunkDrawerPane = useResizablePane({
     storageKey: 'newmind-kb-chunk-drawer-width',
     defaultWidth: 380,
@@ -178,25 +170,23 @@ export default function KnowledgeWorkspace() {
     direction: 'left',
   });
 
-  // Header popover
-  const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
-
   // Create KB modal
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newKbName, setNewKbName] = useState('');
   const [newKbDesc, setNewKbDesc] = useState('');
+  const [newKbMcpAccess, setNewKbMcpAccess] = useState<KbMcpAccess>('readonly');
   const [creatingKb, setCreatingKb] = useState(false);
 
   // Edit KB modal
-  const [showEditKbModal, setShowEditKbModal] = useState(false);
+  const [editKbTarget, setEditKbTarget] = useState<EnrichedKnowledgeBase | null>(null);
   const [editKbName, setEditKbName] = useState('');
   const [editKbDesc, setEditKbDesc] = useState('');
+  const [editKbMcpAccess, setEditKbMcpAccess] = useState<KbMcpAccess>('readonly');
   const [editKbChunkSize, setEditKbChunkSize] = useState(512);
   const [editKbChunkOverlap, setEditKbChunkOverlap] = useState(100);
   const [savingKb, setSavingKb] = useState(false);
 
-  // Confirm dialogs (KB & document) & Move document modal (single or batch)
+  // Confirm dialogs & move modal
   const [deleteKbTarget, setDeleteKbTarget] = useState<EnrichedKnowledgeBase | null>(null);
   const [deleteDocTarget, setDeleteDocTarget] = useState<EnrichedKnowledge | null>(null);
   const [moveDocTargets, setMoveDocTargets] = useState<EnrichedKnowledge[]>([]);
@@ -204,17 +194,14 @@ export default function KnowledgeWorkspace() {
   const [moveReparse, setMoveReparse] = useState(false);
   const [movingDoc, setMovingDoc] = useState(false);
 
-  // Knowledge base drag-to-reorder
-  const [draggingKbId, setDraggingKbId] = useState<string | null>(null);
-  const [dragOverKbId, setDragOverKbId] = useState<string | null>(null);
-
-  // Batch document selection mode
+  // Batch document selection
   const [batchMode, setBatchMode] = useState(false);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  const lastSelectedIdxRef = useRef<number>(-1);
 
-  // Documents & tags (with debounce & pagination)
+  // Documents, filters, sorting, tags
   const [docs, setDocs] = useState<EnrichedKnowledge[]>([]);
   const [docsTotal, setDocsTotal] = useState(0);
   const [docsPage, setDocsPage] = useState(1);
@@ -222,16 +209,20 @@ export default function KnowledgeWorkspace() {
   const [docKeyword, setDocKeyword] = useState('');
   const [debouncedDocKeyword, setDebouncedDocKeyword] = useState('');
   const [selectedTagId, setSelectedTagId] = useState<string>('');
+  const [docFilters, setDocFilters] = useState<DocFilterState>({
+    fileType: '',
+    parseStatus: '',
+    source: '',
+  });
+  const [docSortBy, setDocSortBy] = useState<DocSortKey>('updated_desc');
   const [tags, setTags] = useState<WeKnoraTag[]>([]);
-  const [newTagName, setNewTagName] = useState('');
-  const [creatingTag, setCreatingTag] = useState(false);
   const [expandedErrorDocId, setExpandedErrorDocId] = useState<string | null>(null);
   const [openDocMenuId, setOpenDocMenuId] = useState<string | null>(null);
   const [retryingFailed, setRetryingFailed] = useState(false);
 
-  // Collapsible Intake panel & global dropzone
-  const [intakeExpanded, setIntakeExpanded] = useState(false);
-  const [intakeMode, setIntakeMode] = useState<'file' | 'url' | 'text'>('file');
+  // Modals for URL / Text ingestion & global drag-drop
+  const [showUrlModal, setShowUrlModal] = useState(false);
+  const [showTextModal, setShowTextModal] = useState(false);
   const [intakeUrl, setIntakeUrl] = useState('');
   const [intakeTitle, setIntakeTitle] = useState('');
   const [intakeText, setIntakeText] = useState('');
@@ -243,7 +234,7 @@ export default function KnowledgeWorkspace() {
   const deepLinkKbIdRef = useRef<string | null>(null);
   const deepLinkDocIdRef = useRef<string | null>(null);
 
-  // Source file preview modal & system open
+  // Source file preview modal
   const [previewDoc, setPreviewDoc] = useState<EnrichedKnowledge | null>(null);
   const [previewText, setPreviewText] = useState<string>('');
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -261,7 +252,7 @@ export default function KnowledgeWorkspace() {
   const [editingChunkContent, setEditingChunkContent] = useState('');
   const [savingChunk, setSavingChunk] = useState(false);
 
-  // Search & lightweight Q&A tab
+  // Cross-KB Search & lightweight Q&A
   const [searchKbIds, setSearchKbIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [keywordOnly, setKeywordOnly] = useState(false);
@@ -282,11 +273,19 @@ export default function KnowledgeWorkspace() {
     setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 3200);
   }, []);
 
-  // 初始化左侧折叠状态 + 读取外部深链 (?kbId=&docId=)
+  // 初始化本地偏好（视图模式、置顶知识库）及 URL 深链 (?kbId=&docId=)
   useEffect(() => {
     try {
-      if (localStorage.getItem(KB_SIDEBAR_COLLAPSED_KEY) === '1') {
-        setKbSidebarCollapsed(true);
+      const savedView = localStorage.getItem(DOC_VIEW_MODE_KEY);
+      if (savedView === 'grid' || savedView === 'list') {
+        setDocViewMode(savedView);
+      }
+      const savedPins = localStorage.getItem(PINNED_KB_IDS_KEY);
+      if (savedPins) {
+        const parsed = JSON.parse(savedPins);
+        if (Array.isArray(parsed)) {
+          setPinnedKbIds(parsed.filter((v): v is string => typeof v === 'string'));
+        }
       }
       const sp = new URLSearchParams(window.location.search);
       const qKbId = sp.get('kbId')?.trim() || null;
@@ -296,27 +295,23 @@ export default function KnowledgeWorkspace() {
     } catch {}
   }, []);
 
-  const toggleKbSidebar = () => {
-    setKbSidebarCollapsed((prev) => {
-      const next = !prev;
+  const handleChangeDocViewMode = (mode: DocViewMode) => {
+    setDocViewMode(mode);
+    if (mode === 'list') setBatchMode(false);
+    try {
+      localStorage.setItem(DOC_VIEW_MODE_KEY, mode);
+    } catch {}
+  };
+
+  const handleTogglePinKb = (kbId: string) => {
+    setPinnedKbIds((prev) => {
+      const next = prev.includes(kbId) ? prev.filter((id) => id !== kbId) : [kbId, ...prev];
       try {
-        localStorage.setItem(KB_SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
+        localStorage.setItem(PINNED_KB_IDS_KEY, JSON.stringify(next));
       } catch {}
       return next;
     });
   };
-
-  // 点击外部关闭头部下拉菜单
-  useEffect(() => {
-    if (!showMoreMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setShowMoreMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [showMoreMenu]);
 
   // 文档搜索防抖 300ms
   useEffect(() => {
@@ -336,6 +331,36 @@ export default function KnowledgeWorkspace() {
     () => bases.filter((b) => b.id !== activeKbId),
     [bases, activeKbId]
   );
+
+  // 客户端筛选 + 排序后的可见文档列表
+  const displayedDocs = useMemo(() => {
+    const filtered = docs.filter(
+      (doc) =>
+        matchesFileTypeFilter(doc, docFilters.fileType) &&
+        matchesStatusFilter(doc, docFilters.parseStatus) &&
+        matchesSourceFilter(doc, docFilters.source)
+    );
+    return [...filtered].sort((a, b) => {
+      if (docSortBy === 'name_asc') {
+        return (a.title || a.file_name || '').localeCompare(
+          b.title || b.file_name || '',
+          'zh-CN'
+        );
+      }
+      if (docSortBy === 'name_desc') {
+        return (b.title || b.file_name || '').localeCompare(
+          a.title || a.file_name || '',
+          'zh-CN'
+        );
+      }
+      if (docSortBy === 'size_desc') {
+        return (b.file_size || 0) - (a.file_size || 0);
+      }
+      const ta = new Date(a.updated_at || a.created_at || 0).getTime();
+      const tb = new Date(b.updated_at || b.created_at || 0).getTime();
+      return docSortBy === 'updated_asc' ? ta - tb : tb - ta;
+    });
+  }, [docs, docFilters, docSortBy]);
 
   const loadBasesAndStatus = useCallback(
     async (ensureStart = true, opts?: { silent?: boolean }) => {
@@ -379,15 +404,20 @@ export default function KnowledgeWorkspace() {
         }
         const list = basesData.bases || [];
         setBases(list);
-        setActiveKbId((prev) => {
-          const targetKb = deepLinkKbIdRef.current;
-          if (targetKb && list.some((b) => b.id === targetKb)) {
-            deepLinkKbIdRef.current = null;
-            return targetKb;
-          }
-          if (prev && list.some((b) => b.id === prev)) return prev;
-          return list[0]?.id ?? null;
-        });
+
+        const targetKb = deepLinkKbIdRef.current;
+        if (targetKb && list.some((b) => b.id === targetKb)) {
+          deepLinkKbIdRef.current = null;
+          setActiveKbId(targetKb);
+          setWorkspaceView('detail');
+          setDetailTab('documents');
+        } else {
+          setActiveKbId((prev) => {
+            if (prev && list.some((b) => b.id === prev)) return prev;
+            return list[0]?.id ?? null;
+          });
+        }
+
         setSearchKbIds((prev) => {
           const valid = prev.filter((id) => list.some((b) => b.id === id));
           if (valid.length > 0) return valid;
@@ -446,16 +476,13 @@ export default function KnowledgeWorkspace() {
   );
 
   useEffect(() => {
-    if (!activeKbId) {
-      setDocs([]);
-      setTags([]);
-      setDocsTotal(0);
+    if (workspaceView !== 'detail' || !activeKbId) {
       return;
     }
     void loadDocumentsAndTags(activeKbId);
-  }, [activeKbId, loadDocumentsAndTags]);
+  }, [workspaceView, activeKbId, loadDocumentsAndTags]);
 
-  // 有解析中/整理中/删除中的文档时自动轮询刷新状态，并在全部结束时自动更新左侧文档/段落计数
+  // 有解析中文档时自动轮询刷新状态
   const hasProcessingDoc = useMemo(
     () =>
       docs.some((d) => {
@@ -490,35 +517,63 @@ export default function KnowledgeWorkspace() {
   }, [hasProcessingDoc, activeKbId, loadBasesAndStatus]);
 
   useEffect(() => {
-    if (!activeKbId || !hasProcessingDoc) return;
+    if (workspaceView !== 'detail' || !activeKbId || !hasProcessingDoc) return;
     const timer = setInterval(() => {
       void loadDocumentsAndTags(activeKbId, { silent: true });
       void loadBasesAndStatus(false, { silent: true });
     }, 3500);
     return () => clearInterval(timer);
-  }, [activeKbId, hasProcessingDoc, loadDocumentsAndTags, loadBasesAndStatus]);
+  }, [workspaceView, activeKbId, hasProcessingDoc, loadDocumentsAndTags, loadBasesAndStatus]);
+
+  const enterKbDetail = (kbId: string) => {
+    setActiveKbId(kbId);
+    setWorkspaceView('detail');
+    setDetailTab('documents');
+    setSelectedTagId('');
+    setDocKeyword('');
+    setDebouncedDocKeyword('');
+    setDocFilters({ fileType: '', parseStatus: '', source: '' });
+    setDocsPage(1);
+    setChunkDoc(null);
+    setExpandedErrorDocId(null);
+    setBatchMode(false);
+    setSelectedDocIds([]);
+    lastSelectedIdxRef.current = -1;
+  };
+
+  const openSearchWorkspace = (from: 'list' | 'detail', scopeKbId?: string) => {
+    setSearchReturnView(from);
+    if (scopeKbId) {
+      setSearchKbIds([scopeKbId]);
+    } else if (bases.length > 0) {
+      setSearchKbIds(bases.map((b) => b.id));
+    }
+    setChunkDoc(null);
+    setWorkspaceView('search');
+  };
 
   const openEditKbModal = (kb: EnrichedKnowledgeBase) => {
+    setEditKbTarget(kb);
     setEditKbName(kb.name);
     setEditKbDesc(kb.description || '');
+    setEditKbMcpAccess(kb.mcp_access || 'readonly');
     setEditKbChunkSize(kb.chunking_config?.chunk_size ?? 512);
     setEditKbChunkOverlap(kb.chunking_config?.chunk_overlap ?? 100);
-    setShowMoreMenu(false);
-    setShowEditKbModal(true);
   };
 
   const handleSaveEditKb = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeKb || !editKbName.trim()) return;
+    if (!editKbTarget || !editKbName.trim()) return;
     setSavingKb(true);
     setBannerError(null);
     try {
-      const res = await fetch(`/api/kb/bases/${encodeURIComponent(activeKb.id)}`, {
+      const res = await fetch(`/api/kb/bases/${encodeURIComponent(editKbTarget.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: editKbName.trim(),
           description: editKbDesc.trim(),
+          mcp_access: editKbMcpAccess,
           chunk_size: Math.max(128, Math.min(4096, Number(editKbChunkSize) || 512)),
           chunk_overlap: Math.max(0, Math.min(1024, Number(editKbChunkOverlap) || 100)),
         }),
@@ -528,7 +583,7 @@ export default function KnowledgeWorkspace() {
       if (data.base) {
         setBases((prev) => prev.map((b) => (b.id === data.base!.id ? data.base! : b)));
       }
-      setShowEditKbModal(false);
+      setEditKbTarget(null);
       showToast('知识库设置已更新');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '保存知识库设置失败');
@@ -549,19 +604,20 @@ export default function KnowledgeWorkspace() {
         body: JSON.stringify({
           name: newKbName.trim(),
           description: newKbDesc.trim(),
-          mcp_access: 'readonly',
+          mcp_access: newKbMcpAccess,
         }),
       });
       const data = (await res.json()) as { base?: EnrichedKnowledgeBase; error?: string };
       if (!res.ok) throw new Error(data.error || '创建知识库失败');
       if (data.base) {
         setBases((prev) => [data.base!, ...prev]);
-        setActiveKbId(data.base.id);
-        setSearchKbIds([data.base.id]);
+        setSearchKbIds((prev) => [data.base!.id, ...prev]);
+        enterKbDetail(data.base.id);
       }
       setShowCreateModal(false);
       setNewKbName('');
       setNewKbDesc('');
+      setNewKbMcpAccess('readonly');
       showToast('知识库已创建');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '创建失败');
@@ -584,6 +640,7 @@ export default function KnowledgeWorkspace() {
         const next = prev.filter((b) => b.id !== id);
         if (activeKbId === id) {
           setActiveKbId(next[0]?.id ?? null);
+          setWorkspaceView('list');
         }
         return next;
       });
@@ -591,6 +648,29 @@ export default function KnowledgeWorkspace() {
       showToast('知识库已删除');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '删除知识库失败');
+    }
+  };
+
+  const handleReorderKbs = async (sourceId: string, targetId: string) => {
+    const fromIdx = bases.findIndex((b) => b.id === sourceId);
+    const toIdx = bases.findIndex((b) => b.id === targetId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+
+    const nextBases = [...bases];
+    const [moved] = nextBases.splice(fromIdx, 1);
+    nextBases.splice(toIdx, 0, moved);
+    setBases(nextBases);
+
+    try {
+      const res = await fetch('/api/kb/bases/reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: nextBases.map((b) => b.id) }),
+      });
+      if (!res.ok) throw new Error('保存知识库顺序失败');
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : '保存知识库顺序失败');
+      void loadBasesAndStatus(false, { silent: true });
     }
   };
 
@@ -608,7 +688,7 @@ export default function KnowledgeWorkspace() {
       try {
         const fd = new FormData();
         fd.append('file', file);
-        if (intakeTagId) fd.append('tagId', intakeTagId);
+        if (selectedTagId) fd.append('tagId', selectedTagId);
         const res = await fetch(`/api/kb/bases/${encodeURIComponent(activeKbId)}/documents`, {
           method: 'POST',
           body: fd,
@@ -633,14 +713,14 @@ export default function KnowledgeWorkspace() {
     }
   };
 
-  const handleIngestUrlOrText = async (e: React.FormEvent) => {
+  const handleIngestUrlOrText = async (mode: 'url' | 'text', e: React.FormEvent) => {
     e.preventDefault();
     if (!activeKbId) return;
     setUploading(true);
     setBannerError(null);
     try {
       const payload =
-        intakeMode === 'url'
+        mode === 'url'
           ? { mode: 'url', url: intakeUrl.trim(), title: intakeTitle.trim(), tagId: intakeTagId }
           : {
               mode: 'text',
@@ -660,8 +740,10 @@ export default function KnowledgeWorkspace() {
       setIntakeUrl('');
       setIntakeTitle('');
       setIntakeText('');
-      setIntakeExpanded(false);
-      showToast(intakeMode === 'url' ? '网页已提交抓取与索引' : '文本已入库并开始索引');
+      setIntakeTagId('');
+      setShowUrlModal(false);
+      setShowTextModal(false);
+      showToast(mode === 'url' ? '网页已提交抓取与索引' : '文本已入库并开始索引');
       setDocsPage(1);
       void loadDocumentsAndTags(activeKbId, { pageOverride: 1 });
       void loadBasesAndStatus(false, { silent: true });
@@ -672,25 +754,20 @@ export default function KnowledgeWorkspace() {
     }
   };
 
-  const handleCreateTag = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeKbId || !newTagName.trim()) return;
-    setCreatingTag(true);
+  const handleCreateTagByName = async (name: string) => {
+    if (!activeKbId || !name.trim()) return;
     try {
       const res = await fetch(`/api/kb/bases/${encodeURIComponent(activeKbId)}/tags`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newTagName.trim() }),
+        body: JSON.stringify({ name: name.trim() }),
       });
       const data = (await res.json()) as { tag?: WeKnoraTag; error?: string };
       if (!res.ok) throw new Error(data.error || '创建标签失败');
       if (data.tag) setTags((prev) => [...prev, data.tag!]);
-      setNewTagName('');
-      showToast('标签已创建');
+      showToast(`标签「${name.trim()}」已创建`);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '创建标签失败');
-    } finally {
-      setCreatingTag(false);
     }
   };
 
@@ -762,14 +839,13 @@ export default function KnowledgeWorkspace() {
   };
 
   const openMoveDocModal = (targets: EnrichedKnowledge[]) => {
-    const valid = targets;
-    if (valid.length === 0) return;
-    const notReady = valid.filter((d) => (d.parse_status || '').toLowerCase() !== 'completed');
+    if (targets.length === 0) return;
+    const notReady = targets.filter((d) => (d.parse_status || '').toLowerCase() !== 'completed');
     if (notReady.length > 0) {
       showToast('仅「已就绪」状态的文档支持移动，请先等待解析完成或取消勾选未就绪文档');
       return;
     }
-    if (valid.length > 20) {
+    if (targets.length > 20) {
       showToast('单次批量移动最多支持 20 篇文档');
       return;
     }
@@ -777,7 +853,7 @@ export default function KnowledgeWorkspace() {
       showToast('请先新建另一个知识库后再移动文档');
       return;
     }
-    setMoveDocTargets(valid);
+    setMoveDocTargets(targets);
     setMoveTargetKbId(movableTargetBases[0].id);
     setMoveReparse(false);
   };
@@ -813,7 +889,6 @@ export default function KnowledgeWorkspace() {
       const data = (await res.json()) as {
         completed?: boolean;
         targetKbName?: string;
-        effectiveMode?: 'reuse_vectors' | 'reparse';
         error?: string;
       };
       if (!res.ok) throw new Error(data.error || '移动文档失败');
@@ -846,39 +921,27 @@ export default function KnowledgeWorkspace() {
     }
   };
 
-  // 左侧知识库拖拽排序并持久化
-  const handleDropReorderKb = async (targetKbId: string) => {
-    const sourceId = draggingKbId;
-    setDraggingKbId(null);
-    setDragOverKbId(null);
-    if (!sourceId || sourceId === targetKbId) return;
-
-    const fromIdx = bases.findIndex((b) => b.id === sourceId);
-    const toIdx = bases.findIndex((b) => b.id === targetKbId);
-    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
-
-    const nextBases = [...bases];
-    const [moved] = nextBases.splice(fromIdx, 1);
-    nextBases.splice(toIdx, 0, moved);
-    setBases(nextBases);
-
-    try {
-      const res = await fetch('/api/kb/bases/reorder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: nextBases.map((b) => b.id) }),
-      });
-      if (!res.ok) throw new Error('保存知识库顺序失败');
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '保存知识库顺序失败');
-      void loadBasesAndStatus(false, { silent: true });
+  const toggleSelectDoc = (docId: string, shiftKey = false) => {
+    const idx = displayedDocs.findIndex((d) => d.id === docId);
+    if (shiftKey && lastSelectedIdxRef.current >= 0 && idx >= 0) {
+      const start = Math.min(lastSelectedIdxRef.current, idx);
+      const end = Math.max(lastSelectedIdxRef.current, idx);
+      const rangeIds = displayedDocs.slice(start, end + 1).map((d) => d.id);
+      setSelectedDocIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+    } else {
+      setSelectedDocIds((prev) =>
+        prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+      );
     }
+    if (idx >= 0) lastSelectedIdxRef.current = idx;
   };
 
-  const toggleSelectDoc = (docId: string) => {
-    setSelectedDocIds((prev) =>
-      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
-    );
+  const handleToggleSelectAllVisible = (checked: boolean) => {
+    if (checked) {
+      setSelectedDocIds(displayedDocs.map((d) => d.id));
+    } else {
+      setSelectedDocIds([]);
+    }
   };
 
   const handleBatchAssignTag = async (tagId: string) => {
@@ -951,6 +1014,7 @@ export default function KnowledgeWorkspace() {
       if (!res.ok) throw new Error('删除文档失败');
       setDocs((prev) => prev.filter((d) => d.id !== docId));
       setDocsTotal((n) => Math.max(0, n - 1));
+      setSelectedDocIds((prev) => prev.filter((id) => id !== docId));
       if (chunkDoc?.id === docId) setChunkDoc(null);
       if (expandedErrorDocId === docId) setExpandedErrorDocId(null);
       showToast('文档已删除');
@@ -981,7 +1045,6 @@ export default function KnowledgeWorkspace() {
       return;
     }
 
-    // 手动文本 / 同步笔记优先直接读取 metadata.content
     if (doc.metadata && typeof doc.metadata.content === 'string' && doc.metadata.content.trim()) {
       setPreviewText(doc.metadata.content);
       setPreviewLoading(false);
@@ -1039,7 +1102,7 @@ export default function KnowledgeWorkspace() {
     }
   }, [docs, openPreviewModal]);
 
-  // 预览弹窗快捷键：Esc 退出全屏或关闭，F 切换全屏，←/→ 切换上一篇/下一篇
+  // 预览弹窗快捷键
   useEffect(() => {
     if (!previewDoc) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1059,20 +1122,20 @@ export default function KnowledgeWorkspace() {
         return;
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const idx = docs.findIndex((d) => d.id === previewDoc.id);
+        const idx = displayedDocs.findIndex((d) => d.id === previewDoc.id);
         if (idx < 0) return;
         const nextIdx = e.key === 'ArrowLeft' ? idx - 1 : idx + 1;
-        if (nextIdx >= 0 && nextIdx < docs.length) {
+        if (nextIdx >= 0 && nextIdx < displayedDocs.length) {
           e.preventDefault();
-          void openPreviewModal(docs[nextIdx], true);
+          void openPreviewModal(displayedDocs[nextIdx], true);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [previewDoc, previewFullscreen, docs, openPreviewModal]);
+  }, [previewDoc, previewFullscreen, displayedDocs, openPreviewModal]);
 
-  // 点击空白处关闭文档行操作菜单
+  // 点击空白处关闭文档操作菜单
   useEffect(() => {
     if (!openDocMenuId) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -1107,7 +1170,9 @@ export default function KnowledgeWorkspace() {
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(data.error || (action === 'reveal' ? '打开所在目录失败' : '打开源文件失败'));
+        throw new Error(
+          data.error || (action === 'reveal' ? '打开所在目录失败' : '打开源文件失败')
+        );
       }
       if ((data.mode === 'url' || data.mode === 'preview_url') && data.url) {
         window.open(data.url, '_blank', 'noopener,noreferrer');
@@ -1157,14 +1222,11 @@ export default function KnowledgeWorkspace() {
     if (!chunkDoc) return;
     setSavingChunk(true);
     try {
-      const res = await fetch(
-        `/api/kb/documents/${encodeURIComponent(chunkDoc.id)}/chunks`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chunkId, content: editingChunkContent }),
-        }
-      );
+      const res = await fetch(`/api/kb/documents/${encodeURIComponent(chunkDoc.id)}/chunks`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chunkId, content: editingChunkContent }),
+      });
       if (!res.ok) throw new Error('保存分块失败');
       setChunks((prev) =>
         prev.map((c) => (c.id === chunkId ? { ...c, content: editingChunkContent } : c))
@@ -1250,7 +1312,9 @@ export default function KnowledgeWorkspace() {
       const sourceLines = askSources
         .map(
           (s) =>
-            `- [${s.refIndex}] 《${s.knowledge_title || s.knowledge_id}》(${s.knowledge_base_name || '知识库'} #${s.chunk_index})`
+            `- [${s.refIndex}] 《${s.knowledge_title || s.knowledge_id}》(${
+              s.knowledge_base_name || '知识库'
+            } #${s.chunk_index})`
         )
         .join('\n');
       const content = `# ${searchQuery.trim()}\n\n${askAnswer}\n\n## 参考出处\n${sourceLines}`;
@@ -1288,7 +1352,12 @@ export default function KnowledgeWorkspace() {
         });
         if (aiRes.ok) {
           const aiData = (await aiRes.json()) as {
-            tasks?: Array<{ text?: string; dateLabel?: string; dateValue?: string; tag_text?: string }>;
+            tasks?: Array<{
+              text?: string;
+              dateLabel?: string;
+              dateValue?: string;
+              tag_text?: string;
+            }>;
           };
           if (Array.isArray(aiData.tasks)) {
             items = aiData.tasks
@@ -1359,1557 +1428,1071 @@ export default function KnowledgeWorkspace() {
     }
   };
 
-  const showFullIntakeCard = intakeExpanded || (docsTotal === 0 && !debouncedDocKeyword && !selectedTagId);
   const totalDocsPages = Math.max(1, Math.ceil(docsTotal / DOCS_PAGE_SIZE));
+  const hasAnyActiveFilter =
+    Boolean(debouncedDocKeyword) ||
+    Boolean(selectedTagId) ||
+    Boolean(docFilters.fileType) ||
+    Boolean(docFilters.parseStatus) ||
+    Boolean(docFilters.source);
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--surface-canvas)]">
-      {/* 左侧知识库导航栏（支持折叠 + 拖拽调宽） */}
-      {!kbSidebarCollapsed && (
-        <aside
-          style={{ width: kbSidebarPane.width }}
-          className="relative flex shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--surface-shell)]/60"
-        >
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-3">
-            <div className="flex items-center gap-2 min-w-0">
-              <BookOpen className="h-4 w-4 text-gray-800 shrink-0" />
-              <span className="text-[14px] font-semibold text-gray-900 truncate">知识库</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(true)}
-                disabled={!engineStatus?.healthy}
-                className="apple-btn-primary h-7 px-2 text-[11.5px]"
-                title="新建知识库"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                新建
-              </button>
-              <button
-                type="button"
-                onClick={toggleKbSidebar}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800 transition-colors"
-                title="收起知识库侧栏"
-              >
-                <PanelLeftClose className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--surface-canvas)]">
+      {/* 隐藏文件选择器（全局复用） */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.md,.markdown,.txt,.html,.htm,.csv,.json"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            void uploadFiles(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
 
-          {/* 未配置向量模型提醒（仅缺配置时显示） */}
-          {engineStatus && !engineStatus.embeddingConfigured && (
-            <div className="border-b border-[var(--border-hairline)] px-3 py-2">
+      {/* 全局错误与提示条 */}
+      {bannerError && (
+        <div className="mx-7 mt-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-red-200/80 bg-red-50 px-3.5 py-2.5 text-[12.5px] text-red-700">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span className="line-clamp-2 break-all">{bannerError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBannerError(null)}
+            className="shrink-0 text-red-400 hover:text-red-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {toastMsg && (
+        <div className="pointer-events-none fixed bottom-6 right-6 z-50 animate-apple-toast">
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-[var(--surface-elevated)] px-3.5 py-2.5 text-[12.5px] font-medium text-emerald-700 shadow-lg">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{toastMsg}</span>
+          </div>
+        </div>
+      )}
+
+      {/* 引擎未就绪引导 */}
+      {!loadingBases && !engineStatus?.healthy ? (
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div className="apple-card max-w-lg space-y-4 p-7 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--surface-subtle)] text-gray-700">
+              <Cpu className="h-6 w-6" />
+            </div>
+            <h2 className="text-[16px] font-semibold text-gray-900">
+              {engineStatus?.mode === 'external'
+                ? '尚未连接到外部知识库服务'
+                : engineStatus?.binaryFound
+                ? '本地知识库引擎处于休眠状态'
+                : '尚未构建内置知识库引擎'}
+            </h2>
+            <p className="text-[12.5px] leading-6 text-gray-500">
+              {engineStatus?.mode === 'external'
+                ? '请前往「设置 → 知识库引擎」确认外部服务地址与 API Key，或切回内置本地引擎模式。'
+                : engineStatus?.binaryFound
+                ? '点击下方按钮启动本地知识库引擎。'
+                : '开发模式下请在项目根目录运行 npm run kb:build-engine 构建本地引擎，或在设置页连接外部服务。'}
+            </p>
+            <div className="flex items-center justify-center gap-2.5 pt-1">
+              {engineStatus?.binaryFound && (
+                <button
+                  type="button"
+                  disabled={startingEngine}
+                  onClick={() => void loadBasesAndStatus(true)}
+                  className="apple-btn-primary px-4 py-2 text-[12.5px]"
+                >
+                  {startingEngine ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  启动本地引擎
+                </button>
+              )}
               <Link
                 href="/settings#kb-settings"
-                className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-700 hover:bg-amber-100/80 transition-colors"
+                className="apple-btn-secondary px-4 py-2 text-[12.5px]"
               >
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">请先配置向量模型（Embedding）</span>
+                <Settings className="h-3.5 w-3.5" />
+                前往引擎与模型设置
+              </Link>
+            </div>
+          </div>
+        </div>
+      ) : workspaceView === 'list' ? (
+        /* ================= Level 1：WeKnora 知识库卡片网格 ================= */
+        <KnowledgeBaseListView
+          bases={bases}
+          loading={loadingBases}
+          startingEngine={startingEngine}
+          engineStatus={engineStatus}
+          pinnedIds={pinnedKbIds}
+          onTogglePin={handleTogglePinKb}
+          onSelectKb={enterKbDetail}
+          onCreateKb={() => setShowCreateModal(true)}
+          onEditKb={openEditKbModal}
+          onDeleteKb={(kb) => setDeleteKbTarget(kb)}
+          onOpenSearch={() => openSearchWorkspace('list')}
+          onReorderKbs={(s, t) => void handleReorderKbs(s, t)}
+        />
+      ) : workspaceView === 'search' ? (
+        /* ================= 全局跨库搜索与 AI 引用问答 ================= */
+        <div className="flex flex-1 flex-col overflow-hidden">
+          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-7 py-4">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setWorkspaceView('list')}
+                className="rounded-lg px-1.5 py-1 text-[17px] font-semibold tracking-[-0.02em] text-gray-500 transition-colors hover:bg-[var(--surface-subtle)] hover:text-gray-900"
+              >
+                知识库
+              </button>
+              {searchReturnView === 'detail' && activeKb && (
+                <>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" />
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceView('detail')}
+                    className="max-w-[200px] truncate rounded-lg px-1.5 py-1 text-[17px] font-semibold tracking-[-0.02em] text-gray-500 transition-colors hover:bg-[var(--surface-subtle)] hover:text-gray-900"
+                  >
+                    {activeKb.name}
+                  </button>
+                </>
+              )}
+              <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" />
+              <span className="inline-flex items-center gap-1.5 px-1.5 text-[17px] font-semibold tracking-[-0.02em] text-gray-900">
+                <Search className="h-4 w-4 text-gray-600" />
+                搜索问答
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setWorkspaceView(searchReturnView === 'detail' && activeKb ? 'detail' : 'list')}
+              className="apple-btn-secondary h-8 px-3 text-[12px]"
+            >
+              返回{searchReturnView === 'detail' && activeKb ? `「${activeKb.name}」` : '知识库列表'}
+            </button>
+          </header>
+
+          <div className="flex-1 overflow-y-auto px-7 py-5">
+            <div className="mx-auto max-w-4xl space-y-4">
+              <div className="apple-card space-y-3.5 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[11.5px] font-medium text-gray-500">搜索范围：</span>
+                    {bases.map((kb) => {
+                      const checked = searchKbIds.includes(kb.id);
+                      return (
+                        <button
+                          key={kb.id}
+                          type="button"
+                          onClick={() => toggleSearchKb(kb.id)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                            checked
+                              ? 'border-gray-900 bg-gray-900 text-white'
+                              : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
+                          }`}
+                        >
+                          {kb.mcp_access === 'private' && <Lock className="h-3 w-3 opacity-70" />}
+                          {kb.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {bases.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSearchKbIds(
+                          searchKbIds.length === bases.length
+                            ? activeKbId
+                              ? [activeKbId]
+                              : []
+                            : bases.map((b) => b.id)
+                        )
+                      }
+                      className="text-[11.5px] text-gray-500 hover:text-gray-900"
+                    >
+                      {searchKbIds.length === bases.length ? '仅搜当前库' : '全选全部知识库'}
+                    </button>
+                  )}
+                </div>
+
+                <form onSubmit={handleRunSearch} className="space-y-3">
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="输入关键词或想问的问题，从知识库中查找内容..."
+                      className="apple-input h-10 flex-1 text-[13px]"
+                    />
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={searching || asking || !searchQuery.trim()}
+                        className="apple-btn-secondary h-10 px-4 text-[12.5px]"
+                      >
+                        {searching ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Search className="h-3.5 w-3.5" />
+                        )}
+                        仅搜原文
+                      </button>
+                      <button
+                        type="button"
+                        disabled={asking || searching || !searchQuery.trim()}
+                        onClick={() => void handleRunAsk()}
+                        className="apple-btn-primary h-10 px-4 text-[12.5px]"
+                      >
+                        {asking ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        AI 回答
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 text-[11.5px] text-gray-500">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={keywordOnly}
+                        onChange={(e) => setKeywordOnly(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-gray-900"
+                      />
+                      仅按字面关键词搜索
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <span>返回条数：</span>
+                      <select
+                        value={matchCount}
+                        onChange={(e) => setMatchCount(Number(e.target.value))}
+                        className="apple-input h-7 w-16 py-0 text-[11.5px]"
+                      >
+                        {[4, 6, 8, 12, 16].map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <span className="text-gray-400">
+                      「仅搜原文」直接查找资料段落，不消耗对话模型额度
+                    </span>
+                  </div>
+                </form>
+              </div>
+
+              {askAnswer !== null && (
+                <div className="apple-card space-y-4 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-900">
+                      <Sparkles className="h-4 w-4 text-indigo-500" />
+                      AI 总结回答
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={convertingAction !== null}
+                        onClick={() => void handleExtractAnswerToTasks()}
+                        className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
+                      >
+                        {convertingAction === 'todo' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <ListTodo className="h-3.5 w-3.5" />
+                        )}
+                        提取为待办
+                      </button>
+                      <button
+                        type="button"
+                        disabled={convertingAction !== null}
+                        onClick={() => void handleSaveAnswerToNote()}
+                        className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
+                      >
+                        {convertingAction === 'note' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <NotebookPen className="h-3.5 w-3.5" />
+                        )}
+                        存为笔记
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="prose prose-sm max-w-none text-gray-800 dark:prose-invert">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{askAnswer}</ReactMarkdown>
+                  </div>
+
+                  {askSources.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[11px] text-gray-400">参考出处：</span>
+                      {askSources.map((s) => (
+                        <button
+                          key={s.refIndex}
+                          type="button"
+                          onClick={() =>
+                            setHighlightedRef(highlightedRef === s.refIndex ? null : s.refIndex)
+                          }
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            highlightedRef === s.refIndex
+                              ? 'border-gray-900 bg-gray-900 text-white'
+                              : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
+                          }`}
+                        >
+                          [{s.refIndex}] {s.knowledge_title || s.knowledge_id}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                <div className="text-[12px] text-gray-500">
+                  匹配到的资料片段（共 {searchResults.length} 条
+                  {searchDurationMs !== null ? ` · 耗时 ${searchDurationMs}ms` : ''}）
+                </div>
+
+                {searchResults.length === 0 ? (
+                  <div className="apple-card py-12 text-center text-[12.5px] text-gray-400">
+                    输入关键词或问题后，点「仅搜原文」查找相关段落，或点「AI 回答」生成带出处的总结
+                  </div>
+                ) : (
+                  searchResults.map((hit, idx) => {
+                    const refNum = idx + 1;
+                    const isHighlighted = highlightedRef === refNum;
+                    const scorePct = Math.min(100, Math.max(0, Math.round((hit.score ?? 0) * 100)));
+                    return (
+                      <div
+                        key={`${hit.id}-${idx}`}
+                        className={`apple-card space-y-2 p-4 transition-all ${
+                          isHighlighted ? 'ring-2 ring-gray-900' : ''
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="rounded-md bg-gray-900 px-1.5 py-0.5 text-[10.5px] font-semibold text-white">
+                              [{refNum}]
+                            </span>
+                            <span className="truncate text-[13px] font-semibold text-gray-900">
+                              {hit.knowledge_title || hit.knowledge_filename || hit.knowledge_id}
+                            </span>
+                            {hit.knowledge_base_name && (
+                              <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] text-gray-500">
+                                {hit.knowledge_base_name}
+                              </span>
+                            )}
+                            <span className="font-mono text-[11px] text-gray-400">
+                              第 {hit.chunk_index + 1} 段
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2" title="与搜索词的相关度">
+                            <span className="text-[11px] text-gray-400">相关度</span>
+                            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                              <div
+                                className="h-full rounded-full bg-emerald-500"
+                                style={{ width: `${scorePct}%` }}
+                              />
+                            </div>
+                            <span className="font-mono text-[11.5px] font-semibold tabular-nums text-gray-700">
+                              {scorePct}%
+                            </span>
+                          </div>
+                        </div>
+                        <div className="whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-gray-700">
+                          {hit.content}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : activeKb ? (
+        /* ================= Level 2：WeKnora 知识库详情工作区 ================= */
+        <div className="flex flex-1 flex-col overflow-hidden">
+          <KnowledgeDetailHeader
+            kb={activeKb}
+            bases={bases}
+            activeTab={detailTab}
+            onBackToList={() => {
+              setWorkspaceView('list');
+              setChunkDoc(null);
+            }}
+            onSwitchKb={enterKbDetail}
+            onChangeTab={(tab) => {
+              setDetailTab(tab);
+              if (tab !== 'documents') setChunkDoc(null);
+            }}
+            onOpenSearch={() => openSearchWorkspace('detail', activeKb.id)}
+            onOpenSettings={() => openEditKbModal(activeKb)}
+            onCreateKb={() => setShowCreateModal(true)}
+            onDeleteKb={() => setDeleteKbTarget(activeKb)}
+          />
+
+          {/* 未配置 Embedding 提醒 */}
+          {engineStatus && !engineStatus.embeddingConfigured && (
+            <div className="mx-7 mb-2 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-amber-200/80 bg-amber-50 px-3.5 py-2 text-[12px] text-amber-800">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>尚未配置向量模型（Embedding），文档入库后将无法完成语义索引。</span>
+              </div>
+              <Link
+                href="/settings#kb-settings"
+                className="shrink-0 font-semibold underline hover:text-amber-950"
+              >
+                去配置 →
               </Link>
             </div>
           )}
 
-          {/* 全局入口：独立跨库搜索问答 */}
-          <div className="border-b border-[var(--border-hairline)] p-2">
-            <button
-              type="button"
-              disabled={!engineStatus?.healthy}
-              onClick={() => {
-                setActiveTab('search');
-                setChunkDoc(null);
-              }}
-              className={`flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors disabled:opacity-45 ${
-                activeTab === 'search'
-                  ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
-                  : 'text-gray-600 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
-              }`}
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                <Search
-                  className={`h-3.5 w-3.5 shrink-0 ${
-                    activeTab === 'search' ? 'text-gray-800' : 'text-gray-400'
-                  }`}
-                />
-                <span className="text-[13px] truncate">搜索问答</span>
-              </span>
-              <span className="text-[10.5px] text-gray-400">全库</span>
-            </button>
-          </div>
-
-          {/* 知识库列表 */}
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
-            {bases.length > 0 && (
-              <div className="px-2.5 pt-1 pb-0.5 text-[10.5px] font-medium text-gray-400">
-                我的知识库
-              </div>
-            )}
-            {loadingBases ? (
-              <div className="flex items-center justify-center py-8 text-[12px] text-gray-400 gap-2">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {startingEngine ? '首次唤醒引擎...' : '加载中...'}
-              </div>
-            ) : bases.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-control)] p-4 text-center text-[12px] text-gray-400 space-y-2">
-                <div>暂无知识库</div>
-                {engineStatus?.healthy && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateModal(true)}
-                    className="apple-btn-secondary h-7 px-3 text-[11.5px]"
-                  >
-                    创建第一个知识库
-                  </button>
-                )}
-              </div>
-            ) : (
-              bases.map((kb) => {
-                const isActive = activeTab !== 'search' && kb.id === activeKbId;
-                const isDragging = draggingKbId === kb.id;
-                const isDragOver = dragOverKbId === kb.id && draggingKbId !== kb.id;
-                return (
-                  <div
-                    key={kb.id}
-                    draggable={bases.length > 1}
-                    onDragStart={(e) => {
-                      setDraggingKbId(kb.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', kb.id);
-                    }}
-                    onDragOver={(e) => {
-                      if (!draggingKbId || draggingKbId === kb.id) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverKbId !== kb.id) setDragOverKbId(kb.id);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverKbId === kb.id) setDragOverKbId(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      void handleDropReorderKb(kb.id);
-                    }}
-                    onDragEnd={() => {
-                      setDraggingKbId(null);
-                      setDragOverKbId(null);
-                    }}
-                    className={`group relative rounded-xl transition-all ${
-                      isDragging ? 'opacity-45' : ''
-                    } ${isDragOver ? 'ring-2 ring-gray-900/60' : ''}`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveKbId(kb.id);
-                        if (activeTab === 'search') setActiveTab('docs');
-                        setSelectedTagId('');
-                        setDocsPage(1);
-                        setChunkDoc(null);
-                        setExpandedErrorDocId(null);
-                        setBatchMode(false);
-                        setSelectedDocIds([]);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors ${
-                        isActive
-                          ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
-                          : 'text-gray-600 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                          <BookOpen
-                            className={`h-3.5 w-3.5 transition-opacity ${
-                              isActive ? 'text-gray-800' : 'text-gray-400'
-                            } ${bases.length > 1 ? 'group-hover:opacity-0' : ''}`}
-                          />
-                          {bases.length > 1 && (
-                            <GripVertical
-                              className="absolute inset-0 m-auto h-3.5 w-3.5 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity cursor-grab"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </span>
-                        <span className="text-[13px] truncate">{kb.name}</span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0 text-[11px] text-gray-400 tabular-nums">
-                        {kb.is_processing && (
-                          <Loader2
-                            className="h-3 w-3 animate-spin text-amber-500"
-                            aria-label="解析中"
-                          />
-                        )}
-                        {kb.mcp_access === 'private' && (
-                          <Lock
-                            className="h-3 w-3 text-gray-400"
-                            aria-label="仅自己可见"
-                          />
-                        )}
-                        <span>{kb.knowledge_count ?? 0}</span>
-                      </div>
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* 右边缘拖拽调宽手柄 */}
-          <div
-            onPointerDown={kbSidebarPane.handlePointerDown}
-            onDoubleClick={kbSidebarPane.resetWidth}
-            title="拖拽调整栏宽，双击恢复默认"
-            className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize hover:bg-indigo-500/20 transition-colors"
-          />
-        </aside>
-      )}
-
-      {/* 主工作区 */}
-      <main className="flex flex-1 flex-col min-w-0 overflow-hidden">
-        {/* 精简紧凑顶部栏（区分全局搜索问答 vs 单知识库视图） */}
-        <header className="flex items-center justify-between gap-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-4 py-2.5 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            {kbSidebarCollapsed && (
-              <button
-                type="button"
-                onClick={toggleKbSidebar}
-                className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900"
-                title="展开知识库列表"
+          {detailTab === 'documents' ? (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {/* 主文档列（支持全局文件拖拽上传） */}
+              <div
+                className="relative flex min-w-0 flex-1 flex-col overflow-hidden px-7 pt-1"
+                onDragEnter={handleDocsDragEnter}
+                onDragOver={handleDocsDragOver}
+                onDragLeave={handleDocsDragLeave}
+                onDrop={handleDocsDrop}
               >
-                <PanelLeftOpen className="h-3.5 w-3.5" />
-              </button>
-            )}
+                {/* 全局拖拽上传覆盖层 */}
+                {dragOver && (
+                  <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-gray-900/15 backdrop-blur-[1px]">
+                    <div className="rounded-2xl border-2 border-dashed border-gray-900 bg-[var(--surface-elevated)] px-8 py-6 text-center shadow-xl">
+                      <FileUp className="mx-auto mb-2 h-7 w-7 text-gray-900" />
+                      <div className="text-[14px] font-semibold text-gray-900">
+                        松开鼠标即可上传至「{activeKb.name}」
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] text-gray-400">
+                        支持 PDF、Word、Excel、PPT、Markdown、TXT、HTML、CSV、JSON
+                      </div>
+                    </div>
+                  </div>
+                )}
 
-            {activeTab === 'search' ? (
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <Search className="h-4 w-4 text-gray-700 shrink-0" />
-                  <h1 className="text-[14.5px] font-semibold text-gray-900 truncate">
-                    全库搜索问答
-                  </h1>
-                </div>
-                <p className="text-[11px] text-gray-400 truncate">
-                  跨知识库查找原文段落，或结合命中内容生成带出处的 AI 回答
-                </p>
-              </div>
-            ) : kbSidebarCollapsed && bases.length > 0 ? (
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={activeKbId || ''}
-                  onChange={(e) => {
-                    setActiveKbId(e.target.value);
-                    setSelectedTagId('');
+                {/* WeKnora 风格单行文档筛选与操作工具栏 */}
+                <DocumentToolbar
+                  kbName={activeKb.name}
+                  docsTotal={docsTotal}
+                  visibleCount={displayedDocs.length}
+                  docKeyword={docKeyword}
+                  onDocKeywordChange={setDocKeyword}
+                  tags={tags}
+                  selectedTagId={selectedTagId}
+                  onSelectTagId={(id) => {
+                    setSelectedTagId(id);
                     setDocsPage(1);
-                    setChunkDoc(null);
                   }}
-                  className="apple-input h-8 w-auto max-w-[200px] py-0 text-[13px] font-semibold"
-                >
-                  {bases.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.knowledge_count ?? 0})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('search')}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900"
-                  title="全局搜索问答"
-                >
-                  <Search className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : (
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h1 className="text-[14.5px] font-semibold text-gray-900 truncate">
-                    {activeKb ? activeKb.name : '本地资料知识库'}
-                  </h1>
-                </div>
-                {activeKb?.description && (
-                  <p className="text-[11px] text-gray-400 truncate max-w-[360px]">
-                    {activeKb.description}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {activeTab === 'search' ? (
-              kbSidebarCollapsed && activeKb && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('docs')}
-                  className="apple-btn-secondary h-8 px-3 text-[12px]"
-                >
-                  返回「{activeKb.name}」
-                </button>
-              )
-            ) : (
-              <>
-                {/* 知识库回归纯粹原始文档库，图谱与维基已统一升格至 Context Lake */}
-                <Link
-                  href="/context/memory?view=graph"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-2.5 text-[12px] font-medium text-gray-600 hover:text-gray-900 hover:border-gray-900/20 transition-colors"
-                  title="全局知识图谱与 Wiki 已统一收口至 Context Lake"
-                >
-                  <Network className="h-3.5 w-3.5 text-gray-400" />
-                  Context 图谱
-                </Link>
-
-                {/* 更多菜单：编辑知识库设置 / 新建知识库 / 删除知识库 */}
-                {activeKb && (
-                  <div className="relative" ref={moreMenuRef}>
-                    <button
-                      type="button"
-                      onClick={() => setShowMoreMenu((v) => !v)}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
-                      title="知识库设置与更多操作"
-                    >
-                      <MoreHorizontal className="h-4 w-4" />
-                    </button>
-                    {showMoreMenu && (
-                      <div className="absolute right-0 top-9.5 z-30 w-44 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-1.5 shadow-lg text-[12px]">
-                        <button
-                          type="button"
-                          onClick={() => openEditKbModal(activeKb)}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                        >
-                          <SlidersHorizontal className="h-3.5 w-3.5 text-gray-400" />
-                          知识库设置
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowMoreMenu(false);
-                            setShowCreateModal(true);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                        >
-                          <Plus className="h-3.5 w-3.5 text-gray-400" />
-                          新建知识库
-                        </button>
-                        <div className="my-1 border-t border-[var(--border-hairline)]" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowMoreMenu(false);
-                            setDeleteKbTarget(activeKb);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          删除知识库
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </header>
-
-        {/* 全局错误或提示 */}
-        {bannerError && (
-          <div className="mx-5 mt-3 flex items-center justify-between gap-3 rounded-xl border border-red-200/80 bg-red-50 px-3.5 py-2.5 text-[12.5px] text-red-700 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="break-all line-clamp-2">{bannerError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setBannerError(null)}
-              className="text-red-400 hover:text-red-700 shrink-0"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
-        {toastMsg && (
-          <div className="mx-5 mt-3 flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50 px-3.5 py-2 text-[12px] text-emerald-700 shrink-0">
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-            <span>{toastMsg}</span>
-          </div>
-        )}
-
-        {/* 引擎未就绪引导 */}
-        {!loadingBases && !engineStatus?.healthy ? (
-          <div className="flex flex-1 items-center justify-center p-6">
-            <div className="apple-card max-w-lg p-7 text-center space-y-4">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--surface-subtle)] text-gray-700">
-                <Cpu className="h-6 w-6" />
-              </div>
-              <h2 className="text-[16px] font-semibold text-gray-900">
-                {engineStatus?.mode === 'external'
-                  ? '尚未连接到外部知识库服务'
-                  : engineStatus?.binaryFound
-                  ? '本地知识库引擎处于休眠状态'
-                  : '尚未构建内置知识库引擎'}
-              </h2>
-              <p className="text-[12.5px] leading-6 text-gray-500">
-                {engineStatus?.mode === 'external'
-                  ? '请前往「设置 → 知识库引擎」确认外部服务地址与 API Key，或切回内置本地引擎模式。'
-                  : engineStatus?.binaryFound
-                  ? '点击下方按钮启动本地知识库引擎。'
-                  : '开发模式下请在项目根目录运行 npm run kb:build-engine 构建本地引擎，或在设置页连接外部服务。'}
-              </p>
-              <div className="flex items-center justify-center gap-2.5 pt-1">
-                {engineStatus?.binaryFound && (
-                  <button
-                    type="button"
-                    disabled={startingEngine}
-                    onClick={() => void loadBasesAndStatus(true)}
-                    className="apple-btn-primary px-4 py-2 text-[12.5px]"
-                  >
-                    {startingEngine ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Play className="h-3.5 w-3.5" />
-                    )}
-                    启动本地引擎
-                  </button>
-                )}
-                <Link href="/settings#kb-settings" className="apple-btn-secondary px-4 py-2 text-[12.5px]">
-                  <Settings className="h-3.5 w-3.5" />
-                  前往引擎与模型设置
-                </Link>
-              </div>
-            </div>
-          </div>
-        ) : activeTab === 'docs' ? (
-          /* ================= 视图 1：资料管理 ================= */
-          <div className="flex flex-1 min-h-0 overflow-hidden">
-            <div
-              className="relative flex-1 overflow-y-auto p-5 space-y-4"
-              onDragEnter={handleDocsDragEnter}
-              onDragOver={handleDocsDragOver}
-              onDragLeave={handleDocsDragLeave}
-              onDrop={handleDocsDrop}
-            >
-              {/* 全局拖拽上传覆盖层 */}
-              {dragOver && activeKb && (
-                <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-gray-900/15 backdrop-blur-[1px]">
-                  <div className="rounded-2xl border-2 border-dashed border-gray-900 bg-[var(--surface-elevated)] px-8 py-6 text-center shadow-xl">
-                    <FileUp className="mx-auto h-7 w-7 text-gray-900 mb-2" />
-                    <div className="text-[14px] font-semibold text-gray-900">
-                      松开鼠标即可上传至「{activeKb.name}」
-                    </div>
-                    <div className="text-[11.5px] text-gray-400 mt-0.5">
-                      支持 PDF、Word、Excel、PPT、Markdown、TXT、HTML、CSV、JSON
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* 隐藏文件选择器（全局复用） */}
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.md,.markdown,.txt,.html,.htm,.csv,.json"
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files?.length) {
-                    void uploadFiles(e.target.files);
-                    e.target.value = '';
-                  }
-                }}
-              />
-
-              {!activeKb ? (
-                <div className="apple-card p-10 text-center space-y-3">
-                  <div className="text-[14px] font-semibold text-gray-800">
-                    先创建一个知识库开始沉淀资料
-                  </div>
-                  <p className="text-[12.5px] text-gray-400">
-                    创建后你可以拖拽 PDF/Word/Markdown、抓取网页或一键同步笔记，并按库控制外部 MCP Agent 的读写权限。
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateModal(true)}
-                    className="apple-btn-primary px-4 py-2 text-[12.5px]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    新建知识库
-                  </button>
-                </div>
-              ) : (
-                <>
-                  {/* 可折叠入库面板：有文档时默认收起成一行工具栏，同时支持全局拖拽文件 */}
-                  {!showFullIntakeCard ? (
-                    <div className="apple-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={uploading}
-                          onClick={() => fileInputRef.current?.click()}
-                          className="apple-btn-primary h-8 px-3 text-[12px]"
-                        >
-                          {uploading ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <FileUp className="h-3.5 w-3.5" />
-                          )}
-                          上传文件
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIntakeMode('url');
-                            setIntakeExpanded(true);
-                          }}
-                          className="apple-btn-secondary h-8 px-2.5 text-[12px]"
-                        >
-                          <Globe className="h-3.5 w-3.5" />
-                          网页 URL
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIntakeMode('text');
-                            setIntakeExpanded(true);
-                          }}
-                          className="apple-btn-secondary h-8 px-2.5 text-[12px]"
-                        >
-                          <FileText className="h-3.5 w-3.5" />
-                          粘贴文本
-                        </button>
-                        {tags.length > 0 && (
-                          <select
-                            value={intakeTagId}
-                            onChange={(e) => setIntakeTagId(e.target.value)}
-                            className="apple-input h-8 w-auto min-w-[116px] text-[11.5px] py-0"
-                            title="上传或入库时默认附带的标签"
-                          >
-                            <option value="">默认标签：无</option>
-                            {tags.map((t) => (
-                              <option key={t.id} value={t.id}>
-                                #{t.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-                      <span className="text-[11px] text-gray-400">
-                        支持直接将 PDF / Word / Markdown 拖入页面上传
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="apple-card p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-0.5 text-[12px]">
-                          <button
-                            type="button"
-                            onClick={() => setIntakeMode('file')}
-                            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium ${
-                              intakeMode === 'file'
-                                ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-xs'
-                                : 'text-gray-500'
-                            }`}
-                          >
-                            <FileUp className="h-3.5 w-3.5" />
-                            上传文件
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIntakeMode('url')}
-                            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium ${
-                              intakeMode === 'url'
-                                ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-xs'
-                                : 'text-gray-500'
-                            }`}
-                          >
-                            <Globe className="h-3.5 w-3.5" />
-                            网页 URL
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIntakeMode('text')}
-                            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium ${
-                              intakeMode === 'text'
-                                ? 'bg-[var(--surface-elevated)] text-gray-900 shadow-xs'
-                                : 'text-gray-500'
-                            }`}
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            粘贴文本 / Markdown
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          {tags.length > 0 && (
-                            <select
-                              value={intakeTagId}
-                              onChange={(e) => setIntakeTagId(e.target.value)}
-                              className="apple-input h-8 w-auto min-w-[124px] text-[12px] py-0"
-                            >
-                              <option value="">入库标签：无</option>
-                              {tags.map((t) => (
-                                <option key={t.id} value={t.id}>
-                                  #{t.name}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          {docsTotal > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setIntakeExpanded(false)}
-                              className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800"
-                              title="收起入库面板"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {intakeMode === 'file' ? (
-                        <div
-                          onClick={() => fileInputRef.current?.click()}
-                          className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-control)] px-4 py-6 text-center transition-colors hover:border-gray-400 hover:bg-[var(--surface-subtle)]/50"
-                        >
-                          {uploading ? (
-                            <div className="flex items-center gap-2 text-[12.5px] text-gray-600">
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                              正在上传并提交引擎解析...
-                            </div>
-                          ) : (
-                            <>
-                              <FileUp className="h-5 w-5 text-gray-400 mb-1.5" />
-                              <div className="text-[12.5px] font-medium text-gray-700">
-                                拖拽文件到此处，或点击选择文件上传
-                              </div>
-                              <div className="text-[11px] text-gray-400 mt-0.5">
-                                支持 PDF、Word、Excel、PPT、Markdown、TXT、HTML、CSV、JSON
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      ) : intakeMode === 'url' ? (
-                        <form onSubmit={handleIngestUrlOrText} className="flex flex-col sm:flex-row gap-2">
-                          <input
-                            type="url"
-                            required
-                            value={intakeUrl}
-                            onChange={(e) => setIntakeUrl(e.target.value)}
-                            placeholder="输入 https://... 网页链接或文档 URL"
-                            className="apple-input h-9 flex-1 text-[12.5px]"
-                          />
-                          <input
-                            type="text"
-                            value={intakeTitle}
-                            onChange={(e) => setIntakeTitle(e.target.value)}
-                            placeholder="自定义标题（可选）"
-                            className="apple-input h-9 sm:w-48 text-[12.5px]"
-                          />
-                          <button
-                            type="submit"
-                            disabled={uploading || !intakeUrl.trim()}
-                            className="apple-btn-primary h-9 px-4 text-[12.5px] shrink-0"
-                          >
-                            {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '抓取入库'}
-                          </button>
-                        </form>
-                      ) : (
-                        <form onSubmit={handleIngestUrlOrText} className="space-y-2">
-                          <input
-                            type="text"
-                            value={intakeTitle}
-                            onChange={(e) => setIntakeTitle(e.target.value)}
-                            placeholder="文档标题（留空自动取首行）"
-                            className="apple-input h-9 text-[12.5px]"
-                          />
-                          <textarea
-                            rows={4}
-                            required
-                            value={intakeText}
-                            onChange={(e) => setIntakeText(e.target.value)}
-                            placeholder="粘贴 Markdown、会议纪要、接口规范或调研结论..."
-                            className="apple-input text-[12.5px] leading-relaxed py-2"
-                          />
-                          <div className="flex justify-end">
-                            <button
-                              type="submit"
-                              disabled={uploading || !intakeText.trim()}
-                              className="apple-btn-primary h-8.5 px-4 text-[12px]"
-                            >
-                              {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '立即入库'}
-                            </button>
-                          </div>
-                        </form>
-                      )}
-                    </div>
-                  )}
-
-                  {/* 筛选、批量重试与标签管理栏 */}
-                  <div className="flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedTagId('');
-                          setDocsPage(1);
-                        }}
-                        className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                          selectedTagId === ''
-                            ? 'bg-gray-900 text-white'
-                            : 'bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
-                        }`}
-                      >
-                        全部 ({docsTotal})
-                      </button>
-                      {tags.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedTagId(selectedTagId === t.id ? '' : t.id);
-                            setDocsPage(1);
-                          }}
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                            selectedTagId === t.id
-                              ? 'bg-gray-900 text-white'
-                              : 'bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
-                          }`}
-                        >
-                          <Tag className="h-3 w-3" />
-                          {t.name}
-                        </button>
-                      ))}
-                      <form onSubmit={handleCreateTag} className="inline-flex items-center gap-1">
-                        <input
-                          type="text"
-                          value={newTagName}
-                          onChange={(e) => setNewTagName(e.target.value)}
-                          placeholder="+ 新标签"
-                          className="apple-input h-7 w-24 px-2 text-[11.5px]"
-                        />
-                        {newTagName.trim() && (
-                          <button
-                            type="submit"
-                            disabled={creatingTag}
-                            className="apple-btn-secondary h-7 px-2 text-[11px]"
-                          >
-                            添加
-                          </button>
-                        )}
-                      </form>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {failedDocsCount > 0 && (
-                        <button
-                          type="button"
-                          disabled={retryingFailed}
-                          onClick={() => void handleReparseAllFailed()}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 text-[11.5px] font-medium text-red-700 hover:bg-red-100 transition-colors"
-                          title="一键重新解析本库所有解析失败的文档"
-                        >
-                          {retryingFailed ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          )}
-                          重试失败 ({failedDocsCount})
-                        </button>
-                      )}
-                      <div className="relative">
-                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
-                        <input
-                          type="text"
-                          value={docKeyword}
-                          onChange={(e) => setDocKeyword(e.target.value)}
-                          placeholder="搜索文档..."
-                          className="apple-input h-8 w-44 pl-8 pr-2.5 text-[12px]"
-                        />
-                      </div>
-                      {docs.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setBatchMode((v) => {
-                              if (v) setSelectedDocIds([]);
-                              return !v;
-                            });
-                          }}
-                          className={`h-8 px-2.5 rounded-lg border text-[12px] inline-flex items-center gap-1 transition-colors ${
-                            batchMode
-                              ? 'border-gray-900 bg-gray-900 text-white'
-                              : 'border-[var(--border-hairline)] bg-[var(--surface-elevated)] text-gray-600 hover:text-gray-900'
-                          }`}
-                          title="开启批量勾选（批量移动、打标签、删除）"
-                        >
-                          <CheckSquare className="h-3.5 w-3.5" />
-                          <span>{batchMode ? '退出多选' : '多选'}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void loadDocumentsAndTags(activeKb.id);
-                          void loadBasesAndStatus(false, { silent: true });
-                        }}
-                        className="apple-btn-secondary h-8 px-2.5 text-[12px]"
-                        title="刷新列表"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${loadingDocs ? 'animate-spin' : ''}`} />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 批量整理操作条 */}
-                  {batchMode && (
-                    <div className="apple-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-[12px]">
-                      <div className="flex items-center gap-2.5">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-medium">
-                          <input
-                            type="checkbox"
-                            checked={docs.length > 0 && docs.every((d) => selectedDocIds.includes(d.id))}
-                            onChange={(e) =>
-                              setSelectedDocIds(e.target.checked ? docs.map((d) => d.id) : [])
-                            }
-                            className="h-3.5 w-3.5 accent-gray-900"
-                          />
-                          全选本页
-                        </label>
-                        <span className="text-gray-400">
-                          已选 <b className="text-gray-900 tabular-nums">{selectedDocIds.length}</b> 篇
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {movableTargetBases.length > 0 && (
-                          <button
-                            type="button"
-                            disabled={batchBusy || selectedDocIds.length === 0}
-                            onClick={() => {
-                              const picked = docs.filter((d) => selectedDocIds.includes(d.id));
-                              openMoveDocModal(picked);
-                            }}
-                            className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px] disabled:opacity-40"
-                          >
-                            <FolderInput className="h-3.5 w-3.5" />
-                            批量移动
-                          </button>
-                        )}
-                        {tags.length > 0 && (
-                          <select
-                            disabled={batchBusy || selectedDocIds.length === 0}
-                            defaultValue=""
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val !== '') {
-                                void handleBatchAssignTag(val === '__clear__' ? '' : val);
-                                e.target.value = '';
-                              }
-                            }}
-                            className="apple-input h-7.5 w-auto min-w-[104px] py-0 text-[11.5px] disabled:opacity-40"
-                          >
-                            <option value="">批量打标签...</option>
-                            <option value="__clear__">清除标签</option>
-                            {tags.map((t) => (
-                              <option key={t.id} value={t.id}>
-                                #{t.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        <button
-                          type="button"
-                          disabled={batchBusy || selectedDocIds.length === 0}
-                          onClick={() => setConfirmBatchDelete(true)}
-                          className="inline-flex h-7.5 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-[11.5px] font-medium text-red-700 hover:bg-red-100 disabled:opacity-40"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          批量删除
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 文档列表 */}
-                  <div className="apple-card">
-                    {loadingDocs ? (
-                      <div className="flex items-center justify-center py-12 text-[12.5px] text-gray-400 gap-2">
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        加载文档中...
-                      </div>
-                    ) : docs.length === 0 ? (
-                      <div className="py-12 text-center text-[12.5px] text-gray-400">
-                        {debouncedDocKeyword || selectedTagId
-                          ? '没有符合当前筛选条件的文档'
-                          : '当前知识库还没有文档，可在上方上传文件、抓取网页或通过 MCP 写入'}
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-[var(--border-hairline)]">
-                        {docs.map((doc, docIdx) => {
-                          const st = formatParseStatus(doc.parse_status);
-                          const isSelected = chunkDoc?.id === doc.id;
-                          const isErrorExpanded = expandedErrorDocId === doc.id;
-                          const isMenuOpen = openDocMenuId === doc.id;
-                          const openUpward = docs.length >= 3 && docIdx >= docs.length - 2;
-                          return (
-                            <div
-                              key={doc.id}
-                              className={`first:rounded-t-2xl last:rounded-b-2xl transition-colors ${
-                                isSelected ? 'bg-[var(--surface-subtle)]' : 'hover:bg-[var(--surface-subtle)]/50'
-                              }`}
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                                {batchMode && (
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedDocIds.includes(doc.id)}
-                                    onChange={() => toggleSelectDoc(doc.id)}
-                                    className="h-4 w-4 accent-gray-900 shrink-0 cursor-pointer"
-                                  />
-                                )}
-                                <div
-                                  className="min-w-0 flex-1 cursor-pointer group"
-                                  onClick={() => {
-                                    if (batchMode) {
-                                      toggleSelectDoc(doc.id);
-                                    } else {
-                                      void openPreviewModal(doc);
-                                    }
-                                  }}
-                                  title={batchMode ? '点击勾选/取消' : '点击预览源文件'}
-                                >
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="text-[13px] font-medium text-gray-900 group-hover:text-indigo-700 truncate max-w-[560px] transition-colors">
-                                      {doc.title || doc.file_name || doc.id}
-                                    </span>
-                                    <span className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${st.tone}`}>
-                                      {st.label}
-                                    </span>
-                                    {doc.source_origin === 'mcp' && (
-                                      <span className="inline-flex items-center gap-0.5 rounded-md bg-violet-50 px-1.5 py-0.5 text-[10.5px] font-medium text-violet-700">
-                                        <Bot className="h-3 w-3" />
-                                        来自 MCP
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-gray-400">
-                                    {formatDocFileType(doc) && <span>{formatDocFileType(doc)}</span>}
-                                    {doc.file_size ? <span>{formatBytes(doc.file_size)}</span> : null}
-                                    {doc.error_message && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setExpandedErrorDocId(isErrorExpanded ? null : doc.id);
-                                        }}
-                                        className="inline-flex items-center gap-1 text-left text-red-500 hover:text-red-700 hover:underline max-w-[440px]"
-                                      >
-                                        <span className="truncate">{doc.error_message}</span>
-                                        <span className="shrink-0 text-[10px] font-medium">
-                                          {isErrorExpanded ? '收起' : '查看详情'}
-                                        </span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {tags.length > 0 && (
-                                    <select
-                                      value={doc.tag_id || ''}
-                                      onChange={(e) => void handleAssignDocTag(doc.id, e.target.value)}
-                                      className="apple-input h-7 w-24 text-[11px] py-0 px-1.5"
-                                    >
-                                      <option value="">无标签</option>
-                                      {tags.map((t) => (
-                                        <option key={t.id} value={t.id}>
-                                          {t.name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  )}
-                                  {/* 文档更多操作菜单 */}
-                                  <div className="relative" data-doc-action-menu>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setOpenDocMenuId(isMenuOpen ? null : doc.id)
-                                      }
-                                      className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors ${
-                                        isMenuOpen
-                                          ? 'border-gray-300 bg-[var(--surface-subtle)] text-gray-900'
-                                          : 'border-transparent text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800'
-                                      }`}
-                                      title="更多操作"
-                                    >
-                                      {openingDocId === doc.id ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                      ) : (
-                                        <MoreHorizontal className="h-4 w-4" />
-                                      )}
-                                    </button>
-
-                                    {isMenuOpen && (
-                                      <div
-                                        className={`absolute right-0 z-30 w-44 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-1.5 shadow-lg text-[12px] ${
-                                          openUpward ? 'bottom-8.5' : 'top-8.5'
-                                        }`}
-                                      >
-                                        {doc.type === 'file' && (
-                                          <>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                setOpenDocMenuId(null);
-                                                void handleOpenSourceFile(doc, 'open');
-                                              }}
-                                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                                            >
-                                              <ExternalLink className="h-3.5 w-3.5 text-gray-400" />
-                                              用本机应用打开
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                setOpenDocMenuId(null);
-                                                void handleOpenSourceFile(doc, 'reveal');
-                                              }}
-                                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                                            >
-                                              <FolderOpen className="h-3.5 w-3.5 text-gray-400" />
-                                              打开所在目录
-                                            </button>
-                                          </>
-                                        )}
-                                        {doc.type === 'url' && doc.source && (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenDocMenuId(null);
-                                              void handleOpenSourceFile(doc, 'open');
-                                            }}
-                                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                                          >
-                                            <ExternalLink className="h-3.5 w-3.5 text-gray-400" />
-                                            在浏览器打开
-                                          </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOpenDocMenuId(null);
-                                            void openChunksDrawer(doc, 1);
-                                          }}
-                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                                        >
-                                          <Layers className="h-3.5 w-3.5 text-gray-400" />
-                                          查看分块段落
-                                        </button>
-                                        {movableTargetBases.length > 0 && (
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                setOpenDocMenuId(null);
-                                                openMoveDocModal([doc]);
-                                              }}
-                                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                                            >
-                                              <FolderInput className="h-3.5 w-3.5 text-gray-400" />
-                                              移动到其他知识库...
-                                            </button>
-                                          )}
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOpenDocMenuId(null);
-                                            void handleReparseDoc(doc.id);
-                                          }}
-                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-subtle)]"
-                                        >
-                                          <RefreshCw className="h-3.5 w-3.5 text-gray-400" />
-                                          重新解析与索引
-                                        </button>
-                                        <div className="my-1 border-t border-[var(--border-hairline)]" />
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOpenDocMenuId(null);
-                                            setDeleteDocTarget(doc);
-                                          }}
-                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                          删除文档
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* 展开的完整报错与排障引导 */}
-                              {isErrorExpanded && doc.error_message && (
-                                <div className="mx-4 mb-3 rounded-xl border border-red-200/80 bg-red-50/80 p-3 text-[11.5px] text-red-700 space-y-2">
-                                  <div className="font-mono break-all whitespace-pre-wrap leading-relaxed">
-                                    {doc.error_message}
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void copyText(doc.error_message || '', '已复制完整错误信息')
-                                      }
-                                      className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-white"
-                                    >
-                                      <Copy className="h-3 w-3" />
-                                      复制错误
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleReparseDoc(doc.id)}
-                                      className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-white"
-                                    >
-                                      <RefreshCw className="h-3 w-3" />
-                                      重新解析
-                                    </button>
-                                    {isModelConfigError(doc.error_message) && (
-                                      <Link
-                                        href="/settings#kb-settings"
-                                        className="inline-flex items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-800"
-                                      >
-                                        <Settings className="h-3 w-3" />
-                                        去检查并测试向量模型配置
-                                      </Link>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* 文档分页栏 */}
-                    {docsTotal > DOCS_PAGE_SIZE && (
-                      <div className="flex items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2.5 text-[11.5px] text-gray-500">
-                        <span>
-                          共 {docsTotal} 篇文档 · 第 {docsPage} / {totalDocsPages} 页
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={docsPage <= 1}
-                            onClick={() => setDocsPage((p) => Math.max(1, p - 1))}
-                            className="apple-btn-secondary h-7 px-2.5 text-[11.5px] disabled:opacity-40"
-                          >
-                            上一页
-                          </button>
-                          <button
-                            type="button"
-                            disabled={docsPage >= totalDocsPages}
-                            onClick={() => setDocsPage((p) => Math.min(totalDocsPages, p + 1))}
-                            className="apple-btn-secondary h-7 px-2.5 text-[11.5px] disabled:opacity-40"
-                          >
-                            下一页
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-
-            {/* 右侧可拖拽调宽分块预览与编辑抽屉 */}
-            {chunkDoc && (
-              <aside
-                style={{ width: chunkDrawerPane.width }}
-                className="relative flex shrink-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--surface-elevated)]"
-              >
-                <div
-                  onPointerDown={chunkDrawerPane.handlePointerDown}
-                  onDoubleClick={chunkDrawerPane.resetWidth}
-                  title="拖拽调整分块栏宽度，双击恢复默认"
-                  className="absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize hover:bg-indigo-500/20 transition-colors"
+                  onCreateTag={handleCreateTagByName}
+                  filters={docFilters}
+                  onChangeFilters={setDocFilters}
+                  sortBy={docSortBy}
+                  onChangeSortBy={setDocSortBy}
+                  viewMode={docViewMode}
+                  onChangeViewMode={handleChangeDocViewMode}
+                  batchMode={batchMode}
+                  onToggleBatchMode={() => {
+                    setBatchMode((v) => {
+                      if (v) setSelectedDocIds([]);
+                      return !v;
+                    });
+                  }}
+                  hasDocs={displayedDocs.length > 0}
+                  failedDocsCount={failedDocsCount}
+                  retryingFailed={retryingFailed}
+                  onReparseAllFailed={() => void handleReparseAllFailed()}
+                  loadingDocs={loadingDocs}
+                  uploading={uploading}
+                  onRefresh={() => {
+                    void loadDocumentsAndTags(activeKb.id);
+                    void loadBasesAndStatus(false, { silent: true });
+                  }}
+                  onTriggerUploadFile={() => fileInputRef.current?.click()}
+                  onOpenUrlModal={() => {
+                    setIntakeUrl('');
+                    setIntakeTitle('');
+                    setIntakeTagId(selectedTagId);
+                    setShowUrlModal(true);
+                  }}
+                  onOpenTextModal={() => {
+                    setIntakeTitle('');
+                    setIntakeText('');
+                    setIntakeTagId(selectedTagId);
+                    setShowTextModal(true);
+                  }}
                 />
-                <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-semibold text-gray-900 truncate">
-                      {chunkDoc.title || chunkDoc.file_name}
-                    </div>
-                    <div className="text-[11px] text-gray-400">
-                      共 {chunksTotal} 个文本段落（支持直接编辑微调）
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setChunkDoc(null)}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
 
-                <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
-                  {loadingChunks ? (
-                    <div className="flex items-center justify-center py-12 text-[12px] text-gray-400 gap-2">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      加载分块...
-                    </div>
-                  ) : chunks.length === 0 ? (
-                    <div className="py-10 text-center text-[12px] text-gray-400">
-                      暂无分块（文档可能仍在解析中或解析失败）
-                    </div>
-                  ) : (
-                    chunks.map((c) => {
-                      const isEditing = editingChunkId === c.id;
-                      return (
-                        <div
-                          key={c.id}
-                          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-3 space-y-2"
+                {/* 文档滚动区：骨架屏 / 空状态 / 列表视图 / 卡片视图 */}
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  {loadingDocs && docs.length === 0 ? (
+                    docViewMode === 'list' ? (
+                      <div className="space-y-2 pt-4">
+                        {Array.from({ length: 7 }).map((_, i) => (
+                          <div
+                            key={i}
+                            className="flex h-15 animate-pulse items-center gap-3 rounded-xl bg-[var(--surface-subtle)]/50 px-4"
+                          >
+                            <div className="h-9 w-8 rounded bg-[var(--surface-subtle)]" />
+                            <div className="flex-1 space-y-1.5">
+                              <div className="h-3.5 w-2/5 rounded bg-[var(--surface-subtle)]" />
+                              <div className="h-2.5 w-1/4 rounded bg-[var(--surface-subtle)]" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))] gap-2.5 pt-3">
+                        {Array.from({ length: 8 }).map((_, i) => (
+                          <div
+                            key={i}
+                            className="h-[126px] animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)]/40 p-3"
+                          />
+                        ))}
+                      </div>
+                    )
+                  ) : displayedDocs.length === 0 ? (
+                    hasAnyActiveFilter ? (
+                      <div className="flex min-h-[280px] flex-col items-center justify-center text-center text-[13px] text-gray-400">
+                        <Search className="mb-2 h-6 w-6 opacity-40" />
+                        <div>没有符合当前筛选条件的文档</div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDocKeyword('');
+                            setSelectedTagId('');
+                            setDocFilters({ fileType: '', parseStatus: '', source: '' });
+                          }}
+                          className="apple-btn-secondary mt-3 h-8 px-3 text-[12px]"
                         >
-                          <div className="flex items-center justify-between text-[11px] text-gray-400">
-                            <span className="font-mono font-semibold text-gray-600">
-                              #{c.chunk_index}
-                            </span>
-                            {!isEditing && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingChunkId(c.id);
-                                  setEditingChunkContent(c.content);
-                                }}
-                                className="inline-flex items-center gap-1 text-gray-500 hover:text-gray-900"
-                              >
-                                <Edit3 className="h-3 w-3" />
-                                编辑
-                              </button>
+                          清空全部筛选
+                        </button>
+                      </div>
+                    ) : (
+                      /* WeKnora 风格简洁空状态上传区 */
+                      <div className="flex min-h-[340px] flex-col items-center justify-center py-10">
+                        <div
+                          onClick={() => fileInputRef.current?.click()}
+                          className="flex w-full max-w-lg cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-control)] bg-[var(--surface-subtle)]/35 px-8 py-10 text-center transition-colors hover:border-gray-400 hover:bg-[var(--surface-subtle)]/70"
+                        >
+                          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--surface-elevated)] text-gray-700 shadow-xs">
+                            {uploading ? (
+                              <Loader2 className="h-6 w-6 animate-spin" />
+                            ) : (
+                              <FileUp className="h-6 w-6" />
                             )}
                           </div>
-                          {isEditing ? (
-                            <div className="space-y-2">
-                              <textarea
-                                rows={5}
-                                value={editingChunkContent}
-                                onChange={(e) => setEditingChunkContent(e.target.value)}
-                                className="apple-input text-[12px] leading-relaxed"
-                              />
-                              <div className="flex justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingChunkId(null)}
-                                  className="apple-btn-secondary h-7 px-2.5 text-[11.5px]"
-                                >
-                                  取消
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={savingChunk}
-                                  onClick={() => void handleSaveChunk(c.id)}
-                                  className="apple-btn-primary h-7 px-2.5 text-[11.5px]"
-                                >
-                                  {savingChunk ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <Check className="h-3 w-3" />
-                                  )}
-                                  保存
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="text-[12px] leading-relaxed text-gray-700 whitespace-pre-wrap break-words">
-                              {c.content}
-                            </div>
-                          )}
+                          <div className="text-[14.5px] font-semibold text-gray-900">
+                            {uploading ? '正在上传并提交引擎解析...' : '拖拽文件到此处，或点击上传文档'}
+                          </div>
+                          <p className="mt-1 text-[12px] text-gray-500">
+                            支持 PDF、Word、Excel、PPT、Markdown、TXT、HTML、CSV、JSON
+                          </p>
+                          <div
+                            className="mt-5 flex flex-wrap items-center justify-center gap-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              disabled={uploading}
+                              onClick={() => fileInputRef.current?.click()}
+                              className="apple-btn-primary h-8.5 px-3.5 text-[12px]"
+                            >
+                              <FilePlus2 className="h-3.5 w-3.5" />
+                              上传本地文档
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIntakeUrl('');
+                                setIntakeTitle('');
+                                setIntakeTagId('');
+                                setShowUrlModal(true);
+                              }}
+                              className="apple-btn-secondary h-8.5 px-3 text-[12px]"
+                            >
+                              <Globe className="h-3.5 w-3.5" />
+                              导入网页 URL
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIntakeTitle('');
+                                setIntakeText('');
+                                setIntakeTagId('');
+                                setShowTextModal(true);
+                              }}
+                              className="apple-btn-secondary h-8.5 px-3 text-[12px]"
+                            >
+                              <PenLine className="h-3.5 w-3.5" />
+                              在线录入文本
+                            </button>
+                          </div>
                         </div>
-                      );
-                    })
+                      </div>
+                    )
+                  ) : docViewMode === 'list' ? (
+                    <DocumentListView
+                      docs={displayedDocs}
+                      tags={tags}
+                      selectedDocIds={selectedDocIds}
+                      activeChunkDocId={chunkDoc?.id ?? null}
+                      openDocMenuId={openDocMenuId}
+                      openingDocId={openingDocId}
+                      expandedErrorDocId={expandedErrorDocId}
+                      canMove={movableTargetBases.length > 0}
+                      onToggleSelectDoc={toggleSelectDoc}
+                      onToggleSelectAll={handleToggleSelectAllVisible}
+                      onOpenPreview={(doc) => void openPreviewModal(doc)}
+                      onOpenChunks={(doc) => void openChunksDrawer(doc, 1)}
+                      onOpenSourceFile={(doc, action) => void handleOpenSourceFile(doc, action)}
+                      onAssignTag={(docId, tagId) => void handleAssignDocTag(docId, tagId)}
+                      onCreateTag={handleCreateTagByName}
+                      onMoveDoc={(doc) => openMoveDocModal([doc])}
+                      onReparseDoc={(docId) => void handleReparseDoc(docId)}
+                      onDeleteDoc={(doc) => setDeleteDocTarget(doc)}
+                      onSetOpenDocMenuId={setOpenDocMenuId}
+                      onSetExpandedErrorDocId={setExpandedErrorDocId}
+                      onCopyText={(txt, hint) => void copyText(txt, hint)}
+                    />
+                  ) : (
+                    <DocumentCardView
+                      docs={displayedDocs}
+                      tags={tags}
+                      selectedDocIds={selectedDocIds}
+                      batchMode={batchMode}
+                      activeChunkDocId={chunkDoc?.id ?? null}
+                      openDocMenuId={openDocMenuId}
+                      openingDocId={openingDocId}
+                      canMove={movableTargetBases.length > 0}
+                      onToggleSelectDoc={toggleSelectDoc}
+                      onOpenPreview={(doc) => void openPreviewModal(doc)}
+                      onOpenChunks={(doc) => void openChunksDrawer(doc, 1)}
+                      onOpenSourceFile={(doc, action) => void handleOpenSourceFile(doc, action)}
+                      onAssignTag={(docId, tagId) => void handleAssignDocTag(docId, tagId)}
+                      onCreateTag={handleCreateTagByName}
+                      onMoveDoc={(doc) => openMoveDocModal([doc])}
+                      onReparseDoc={(docId) => void handleReparseDoc(docId)}
+                      onDeleteDoc={(doc) => setDeleteDocTarget(doc)}
+                      onSetOpenDocMenuId={setOpenDocMenuId}
+                    />
+                  )}
+
+                  {/* 分页栏 */}
+                  {docsTotal > DOCS_PAGE_SIZE && (
+                    <div className="mb-16 flex items-center justify-between border-t border-[var(--border-hairline)] py-3 text-[12px] text-gray-500">
+                      <span>
+                        共 {docsTotal} 篇文档 · 第 {docsPage} / {totalDocsPages} 页
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={docsPage <= 1}
+                          onClick={() => setDocsPage((p) => Math.max(1, p - 1))}
+                          className="apple-btn-secondary h-7.5 px-2.5 text-[12px] disabled:opacity-40"
+                        >
+                          上一页
+                        </button>
+                        <button
+                          type="button"
+                          disabled={docsPage >= totalDocsPages}
+                          onClick={() => setDocsPage((p) => Math.min(totalDocsPages, p + 1))}
+                          className="apple-btn-secondary h-7.5 px-2.5 text-[12px] disabled:opacity-40"
+                        >
+                          下一页
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
 
-                {chunksTotal > 20 && (
-                  <div className="flex items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2.5 text-[11.5px]">
-                    <button
-                      type="button"
-                      disabled={chunksPage <= 1}
-                      onClick={() => void openChunksDrawer(chunkDoc, chunksPage - 1)}
-                      className="apple-btn-secondary h-7 px-2.5 text-[11.5px] disabled:opacity-40"
-                    >
-                      上一页
-                    </button>
-                    <span className="text-gray-500 tabular-nums">
-                      第 {chunksPage} / {Math.ceil(chunksTotal / 20)} 页
-                    </span>
-                    <button
-                      type="button"
-                      disabled={chunksPage * 20 >= chunksTotal}
-                      onClick={() => void openChunksDrawer(chunkDoc, chunksPage + 1)}
-                      className="apple-btn-secondary h-7 px-2.5 text-[11.5px] disabled:opacity-40"
-                    >
-                      下一页
-                    </button>
-                  </div>
-                )}
-              </aside>
-            )}
-          </div>
-        ) : (
-          /* ================= 视图 2：搜索与 AI 问答 ================= */
-          <div className="flex-1 overflow-y-auto p-5 space-y-4">
-            <div className="apple-card p-4 space-y-3.5">
-              {/* 搜索范围 */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11.5px] font-medium text-gray-500 mr-1">搜索范围：</span>
-                  {bases.map((kb) => {
-                    const checked = searchKbIds.includes(kb.id);
-                    return (
-                      <button
-                        key={kb.id}
-                        type="button"
-                        onClick={() => toggleSearchKb(kb.id)}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                          checked
-                            ? 'border-gray-900 bg-gray-900 text-white'
-                            : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
-                        }`}
-                      >
-                        {kb.mcp_access === 'private' && <Lock className="h-3 w-3 opacity-70" />}
-                        {kb.name}
-                      </button>
-                    );
-                  })}
-                </div>
-                {bases.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSearchKbIds(
-                        searchKbIds.length === bases.length
-                          ? activeKbId
-                            ? [activeKbId]
-                            : []
-                          : bases.map((b) => b.id)
-                      )
-                    }
-                    className="text-[11.5px] text-gray-500 hover:text-gray-900"
-                  >
-                    {searchKbIds.length === bases.length ? '仅搜当前库' : '全选全部知识库'}
-                  </button>
-                )}
+                {/* WeKnora 风格底部悬浮批量操作栏 */}
+                <DocumentBatchBar
+                  visible={batchMode}
+                  count={selectedDocIds.length}
+                  busy={batchBusy}
+                  tags={tags}
+                  canMove={movableTargetBases.length > 0}
+                  onSelectAllLoaded={() => setSelectedDocIds(displayedDocs.map((d) => d.id))}
+                  onClearSelection={() => {
+                    setSelectedDocIds([]);
+                    setBatchMode(false);
+                  }}
+                  onBatchTag={(tagId) => void handleBatchAssignTag(tagId)}
+                  onBatchMove={() => {
+                    const picked = docs.filter((d) => selectedDocIds.includes(d.id));
+                    openMoveDocModal(picked);
+                  }}
+                  onBatchDelete={() => setConfirmBatchDelete(true)}
+                />
               </div>
 
-              <form onSubmit={handleRunSearch} className="space-y-3">
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="输入关键词或想问的问题，从知识库中查找内容..."
-                    className="apple-input h-10 flex-1 text-[13px]"
+              {/* 右侧可拖拽调宽分块抽屉 (WeKnora DocContent 侧栏) */}
+              {chunkDoc && (
+                <aside
+                  style={{ width: chunkDrawerPane.width }}
+                  className="relative flex shrink-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--surface-elevated)]"
+                >
+                  <div
+                    onPointerDown={chunkDrawerPane.handlePointerDown}
+                    onDoubleClick={chunkDrawerPane.resetWidth}
+                    title="拖拽调整分块栏宽度，双击恢复默认"
+                    className="absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize transition-colors hover:bg-indigo-500/20"
                   />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="submit"
-                      disabled={searching || asking || !searchQuery.trim()}
-                      className="apple-btn-secondary h-10 px-4 text-[12.5px]"
-                    >
-                      {searching ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Search className="h-3.5 w-3.5" />
-                      )}
-                      仅搜原文
-                    </button>
-                    <button
-                      type="button"
-                      disabled={asking || searching || !searchQuery.trim()}
-                      onClick={() => void handleRunAsk()}
-                      className="apple-btn-primary h-10 px-4 text-[12.5px]"
-                    >
-                      {asking ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      )}
-                      AI 回答
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-4 text-[11.5px] text-gray-500">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={keywordOnly}
-                      onChange={(e) => setKeywordOnly(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-gray-900"
-                    />
-                    仅按字面关键词搜索
-                  </label>
-                  <label className="inline-flex items-center gap-1.5">
-                    <span>返回条数：</span>
-                    <select
-                      value={matchCount}
-                      onChange={(e) => setMatchCount(Number(e.target.value))}
-                      className="apple-input h-7 w-16 py-0 text-[11.5px]"
-                    >
-                      {[4, 6, 8, 12, 16].map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <span className="text-gray-400">
-                    「仅搜原文」直接查找资料段落，不消耗对话模型额度
-                  </span>
-                </div>
-              </form>
-            </div>
-
-            {/* AI 轻量回答卡片 */}
-            {askAnswer !== null && (
-              <div className="apple-card p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
-                  <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-900">
-                    <Sparkles className="h-4 w-4 text-indigo-500" />
-                    AI 总结回答
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={convertingAction !== null}
-                      onClick={() => void handleExtractAnswerToTasks()}
-                      className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                    >
-                      {convertingAction === 'todo' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <ListTodo className="h-3.5 w-3.5" />
-                      )}
-                      提取为待办
-                    </button>
-                    <button
-                      type="button"
-                      disabled={convertingAction !== null}
-                      onClick={() => void handleSaveAnswerToNote()}
-                      className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                    >
-                      {convertingAction === 'note' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <NotebookPen className="h-3.5 w-3.5" />
-                      )}
-                      存为笔记
-                    </button>
-                  </div>
-                </div>
-
-                <div className="prose prose-sm max-w-none text-gray-800 dark:prose-invert">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{askAnswer}</ReactMarkdown>
-                </div>
-
-                {askSources.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span className="text-[11px] text-gray-400">参考出处：</span>
-                    {askSources.map((s) => (
-                      <button
-                        key={s.refIndex}
-                        type="button"
-                        onClick={() =>
-                          setHighlightedRef(highlightedRef === s.refIndex ? null : s.refIndex)
-                        }
-                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                          highlightedRef === s.refIndex
-                            ? 'border-gray-900 bg-gray-900 text-white'
-                            : 'border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-gray-600 hover:text-gray-900'
-                        }`}
-                      >
-                        [{s.refIndex}] {s.knowledge_title || s.knowledge_id}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* 匹配结果列表 */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-[12px] text-gray-500">
-                <span>
-                  匹配到的资料片段（共 {searchResults.length} 条
-                  {searchDurationMs !== null ? ` · 耗时 ${searchDurationMs}ms` : ''}）
-                </span>
-              </div>
-
-              {searchResults.length === 0 ? (
-                <div className="apple-card py-12 text-center text-[12.5px] text-gray-400">
-                  输入关键词或问题后，点「仅搜原文」查找相关段落，或点「AI 回答」生成带出处的总结
-                </div>
-              ) : (
-                searchResults.map((hit, idx) => {
-                  const refNum = idx + 1;
-                  const isHighlighted = highlightedRef === refNum;
-                  const scorePct = Math.min(100, Math.max(0, Math.round((hit.score ?? 0) * 100)));
-                  return (
-                    <div
-                      key={`${hit.id}-${idx}`}
-                      className={`apple-card p-4 space-y-2 transition-all ${
-                        isHighlighted ? 'ring-2 ring-gray-900' : ''
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2 min-w-0">
-                          <span className="rounded-md bg-gray-900 px-1.5 py-0.5 text-[10.5px] font-semibold text-white">
-                            [{refNum}]
-                          </span>
-                          <span className="text-[13px] font-semibold text-gray-900 truncate">
-                            {hit.knowledge_title || hit.knowledge_filename || hit.knowledge_id}
-                          </span>
-                          {hit.knowledge_base_name && (
-                            <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] text-gray-500">
-                              {hit.knowledge_base_name}
-                            </span>
-                          )}
-                          <span className="text-[11px] font-mono text-gray-400">
-                            第 {hit.chunk_index + 1} 段
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0" title="与搜索词的相关度">
-                          <span className="text-[11px] text-gray-400">相关度</span>
-                          <div className="h-1.5 w-16 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
-                            <div
-                              className="h-full bg-emerald-500 rounded-full"
-                              style={{ width: `${scorePct}%` }}
-                            />
-                          </div>
-                          <span className="text-[11.5px] font-mono font-semibold text-gray-700 tabular-nums">
-                            {scorePct}%
-                          </span>
-                        </div>
+                  <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="truncate text-[13px] font-semibold text-gray-900">
+                        {chunkDoc.title || chunkDoc.file_name}
                       </div>
-                      <div className="text-[12.5px] leading-relaxed text-gray-700 whitespace-pre-wrap break-words">
-                        {hit.content}
+                      <div className="text-[11px] text-gray-400">
+                        共 {chunksTotal} 个文本分块（支持直接编辑微调）
                       </div>
                     </div>
-                  );
-                })
+                    <button
+                      type="button"
+                      onClick={() => setChunkDoc(null)}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex-1 space-y-2.5 overflow-y-auto p-3.5">
+                    {loadingChunks ? (
+                      <div className="flex items-center justify-center gap-2 py-12 text-[12px] text-gray-400">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        加载分块...
+                      </div>
+                    ) : chunks.length === 0 ? (
+                      <div className="py-10 text-center text-[12px] text-gray-400">
+                        暂无分块（文档可能仍在解析中或解析失败）
+                      </div>
+                    ) : (
+                      chunks.map((c) => {
+                        const isEditing = editingChunkId === c.id;
+                        return (
+                          <div
+                            key={c.id}
+                            className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-3"
+                          >
+                            <div className="flex items-center justify-between text-[11px] text-gray-400">
+                              <span className="font-mono font-semibold text-gray-600">
+                                #{c.chunk_index}
+                              </span>
+                              {!isEditing && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingChunkId(c.id);
+                                    setEditingChunkContent(c.content);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-gray-500 hover:text-gray-900"
+                                >
+                                  <Edit3 className="h-3 w-3" />
+                                  编辑
+                                </button>
+                              )}
+                            </div>
+                            {isEditing ? (
+                              <div className="space-y-2">
+                                <textarea
+                                  rows={5}
+                                  value={editingChunkContent}
+                                  onChange={(e) => setEditingChunkContent(e.target.value)}
+                                  className="apple-input text-[12px] leading-relaxed"
+                                />
+                                <div className="flex justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingChunkId(null)}
+                                    className="apple-btn-secondary h-7 px-2.5 text-[11.5px]"
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingChunk}
+                                    onClick={() => void handleSaveChunk(c.id)}
+                                    className="apple-btn-primary h-7 px-2.5 text-[11.5px]"
+                                  >
+                                    {savingChunk ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <Check className="h-3 w-3" />
+                                    )}
+                                    保存
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="whitespace-pre-wrap break-words text-[12px] leading-relaxed text-gray-700">
+                                {c.content}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {chunksTotal > 20 && (
+                    <div className="flex items-center justify-between border-t border-[var(--border-hairline)] px-4 py-2.5 text-[11.5px]">
+                      <button
+                        type="button"
+                        disabled={chunksPage <= 1}
+                        onClick={() => void openChunksDrawer(chunkDoc, chunksPage - 1)}
+                        className="apple-btn-secondary h-7 px-2.5 text-[11.5px] disabled:opacity-40"
+                      >
+                        上一页
+                      </button>
+                      <span className="tabular-nums text-gray-500">
+                        第 {chunksPage} / {Math.ceil(chunksTotal / 20)} 页
+                      </span>
+                      <button
+                        type="button"
+                        disabled={chunksPage * 20 >= chunksTotal}
+                        onClick={() => void openChunksDrawer(chunkDoc, chunksPage + 1)}
+                        className="apple-btn-secondary h-7 px-2.5 text-[11.5px] disabled:opacity-40"
+                      >
+                        下一页
+                      </button>
+                    </div>
+                  )}
+                </aside>
               )}
             </div>
+          ) : (
+            /* Wiki 或 知识图谱视图（通过 WeKnora 面包屑分段 Tab 直接切换） */
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-[var(--border-hairline)]">
+              <WikiWorkspacePanel
+                kb={activeKb}
+                chatConfigured={Boolean(engineStatus?.chatConfigured)}
+                preferredView={detailTab === 'graph' ? 'graph' : 'wiki'}
+                onToast={showToast}
+                onError={(msg) => setBannerError(msg)}
+                onKbUpdated={() => void loadBasesAndStatus(false, { silent: true })}
+              />
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* ================= 弹窗集合 ================= */}
+
+      {/* 导入网页 URL 弹窗 */}
+      {showUrlModal && activeKb && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+          onClick={() => !uploading && setShowUrlModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold text-gray-900">导入网页 URL</h3>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => setShowUrlModal(false)}
+                className="text-gray-400 hover:text-gray-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => void handleIngestUrlOrText('url', e)}
+              className="space-y-3.5"
+            >
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">
+                  网页链接
+                </label>
+                <input
+                  type="url"
+                  required
+                  autoFocus
+                  value={intakeUrl}
+                  onChange={(e) => setIntakeUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="apple-input h-9.5 text-[13px]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">
+                  自定义标题（可选）
+                </label>
+                <input
+                  type="text"
+                  value={intakeTitle}
+                  onChange={(e) => setIntakeTitle(e.target.value)}
+                  placeholder="留空则自动读取网页标题"
+                  className="apple-input h-9 text-[12.5px]"
+                />
+              </div>
+              {tags.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-gray-600">
+                    标签（可选）
+                  </label>
+                  <select
+                    value={intakeTagId}
+                    onChange={(e) => setIntakeTagId(e.target.value)}
+                    className="apple-input h-9 py-0 text-[12.5px]"
+                  >
+                    <option value="">不设置标签</option>
+                    {tags.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        #{t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => setShowUrlModal(false)}
+                  className="apple-btn-secondary h-9 px-3.5 text-[12.5px]"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={uploading || !intakeUrl.trim()}
+                  className="apple-btn-primary h-9 px-4 text-[12.5px]"
+                >
+                  {uploading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  抓取并入库
+                </button>
+              </div>
+            </form>
           </div>
-        )}
-      </main>
+        </div>
+      )}
+
+      {/* 在线录入文本 / Markdown 弹窗 */}
+      {showTextModal && activeKb && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+          onClick={() => !uploading && setShowTextModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="apple-sheet animate-apple-sheet w-full max-w-xl space-y-4 p-6"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold text-gray-900">在线录入文本 / Markdown</h3>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => setShowTextModal(false)}
+                className="text-gray-400 hover:text-gray-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => void handleIngestUrlOrText('text', e)}
+              className="space-y-3.5"
+            >
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">
+                  文档标题（可选）
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={intakeTitle}
+                  onChange={(e) => setIntakeTitle(e.target.value)}
+                  placeholder="留空自动提取正文首行作为标题"
+                  className="apple-input h-9 text-[13px]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">
+                  正文内容
+                </label>
+                <textarea
+                  rows={8}
+                  required
+                  value={intakeText}
+                  onChange={(e) => setIntakeText(e.target.value)}
+                  placeholder="粘贴或编写 Markdown、会议纪要、接口规范、调研结论..."
+                  className="apple-input py-2 text-[12.5px] leading-relaxed"
+                />
+              </div>
+              {tags.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-gray-600">
+                    标签（可选）
+                  </label>
+                  <select
+                    value={intakeTagId}
+                    onChange={(e) => setIntakeTagId(e.target.value)}
+                    className="apple-input h-9 py-0 text-[12.5px]"
+                  >
+                    <option value="">不设置标签</option>
+                    {tags.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        #{t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => setShowTextModal(false)}
+                  className="apple-btn-secondary h-9 px-3.5 text-[12.5px]"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={uploading || !intakeText.trim()}
+                  className="apple-btn-primary h-9 px-4 text-[12.5px]"
+                >
+                  {uploading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  立即入库
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* 新建知识库弹窗 */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4">
-          <div className="apple-card w-full max-w-md p-6 space-y-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+          onClick={() => !creatingKb && setShowCreateModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
+          >
             <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold text-gray-900">新建知识库</h3>
+              <h3 className="text-[15px] font-semibold text-gray-900">创建知识库</h3>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
@@ -2920,7 +2503,7 @@ export default function KnowledgeWorkspace() {
             </div>
             <form onSubmit={handleCreateKb} className="space-y-3.5">
               <div>
-                <label className="block text-[12px] font-medium text-gray-600 mb-1">
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">
                   知识库名称
                 </label>
                 <input
@@ -2934,16 +2517,28 @@ export default function KnowledgeWorkspace() {
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-medium text-gray-600 mb-1">
-                  简介
-                </label>
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">简介</label>
                 <textarea
                   rows={2}
                   value={newKbDesc}
                   onChange={(e) => setNewKbDesc(e.target.value)}
                   placeholder="例如：存放 API 接口规范、设计方案与线上排查记录"
-                  className="apple-input text-[12.5px] py-2"
+                  className="apple-input py-2 text-[12.5px]"
                 />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">
+                  外部 MCP Agent 访问权限
+                </label>
+                <select
+                  value={newKbMcpAccess}
+                  onChange={(e) => setNewKbMcpAccess(e.target.value as KbMcpAccess)}
+                  className="apple-input h-9 py-0 text-[12.5px]"
+                >
+                  <option value="readonly">MCP 只读（允许外部 AI 检索阅读）</option>
+                  <option value="readwrite">MCP 可读写（允许外部 AI 检索与写入）</option>
+                  <option value="private">私密（仅自己可见，不暴露给 MCP）</option>
+                </select>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -2968,14 +2563,20 @@ export default function KnowledgeWorkspace() {
       )}
 
       {/* 编辑知识库设置弹窗 */}
-      {showEditKbModal && activeKb && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4">
-          <div className="apple-card w-full max-w-md p-6 space-y-4">
+      {editKbTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+          onClick={() => !savingKb && setEditKbTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-gray-900">知识库设置</h3>
               <button
                 type="button"
-                onClick={() => setShowEditKbModal(false)}
+                onClick={() => setEditKbTarget(null)}
                 className="text-gray-400 hover:text-gray-800"
               >
                 <X className="h-4 w-4" />
@@ -2983,7 +2584,7 @@ export default function KnowledgeWorkspace() {
             </div>
             <form onSubmit={handleSaveEditKb} className="space-y-3.5">
               <div>
-                <label className="block text-[12px] font-medium text-gray-600 mb-1">
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">
                   知识库名称
                 </label>
                 <input
@@ -2995,19 +2596,31 @@ export default function KnowledgeWorkspace() {
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-medium text-gray-600 mb-1">
-                  简介
-                </label>
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">简介</label>
                 <textarea
                   rows={2}
                   value={editKbDesc}
                   onChange={(e) => setEditKbDesc(e.target.value)}
-                  className="apple-input text-[12.5px] py-2"
+                  className="apple-input py-2 text-[12.5px]"
                 />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-gray-600">
+                  外部 MCP Agent 访问权限
+                </label>
+                <select
+                  value={editKbMcpAccess}
+                  onChange={(e) => setEditKbMcpAccess(e.target.value as KbMcpAccess)}
+                  className="apple-input h-9 py-0 text-[12.5px]"
+                >
+                  <option value="readonly">MCP 只读（允许外部 AI 检索阅读）</option>
+                  <option value="readwrite">MCP 可读写（允许外部 AI 检索与写入）</option>
+                  <option value="private">私密（仅自己可见，不暴露给 MCP）</option>
+                </select>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[12px] font-medium text-gray-600 mb-1">
+                  <label className="mb-1 block text-[12px] font-medium text-gray-600">
                     分块大小（字符）
                   </label>
                   <input
@@ -3020,7 +2633,7 @@ export default function KnowledgeWorkspace() {
                   />
                 </div>
                 <div>
-                  <label className="block text-[12px] font-medium text-gray-600 mb-1">
+                  <label className="mb-1 block text-[12px] font-medium text-gray-600">
                     分块重叠（字符）
                   </label>
                   <input
@@ -3039,7 +2652,7 @@ export default function KnowledgeWorkspace() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowEditKbModal(false)}
+                  onClick={() => setEditKbTarget(null)}
                   className="apple-btn-secondary h-9 px-3.5 text-[12.5px]"
                 >
                   取消
@@ -3058,289 +2671,288 @@ export default function KnowledgeWorkspace() {
         </div>
       )}
 
-      {/* 源文件预览弹窗（支持全屏、上一篇/下一篇切换、PDF/图片/Markdown/文本/本机打开） */}
-      {previewDoc && (() => {
-        const kind = classifyPreviewKind(previewDoc);
-        const previewUrl = `/api/kb/documents/${encodeURIComponent(previewDoc.id)}/preview`;
-        const currentIdx = docs.findIndex((d) => d.id === previewDoc.id);
-        const hasPrev = currentIdx > 0;
-        const hasNext = currentIdx >= 0 && currentIdx < docs.length - 1;
-        return (
-          <div
-            className={`fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] ${
-              previewFullscreen ? 'p-0' : 'p-4'
-            }`}
-            onClick={() => {
-              setPreviewFullscreen(false);
-              setPreviewDoc(null);
-            }}
-          >
+      {/* 源文件预览弹窗 */}
+      {previewDoc &&
+        (() => {
+          const kind = classifyPreviewKind(previewDoc);
+          const previewUrl = `/api/kb/documents/${encodeURIComponent(previewDoc.id)}/preview`;
+          const currentIdx = displayedDocs.findIndex((d) => d.id === previewDoc.id);
+          const hasPrev = currentIdx > 0;
+          const hasNext = currentIdx >= 0 && currentIdx < displayedDocs.length - 1;
+          return (
             <div
-              onClick={(e) => e.stopPropagation()}
-              className={`flex flex-col overflow-hidden bg-[var(--surface-elevated)] shadow-2xl transition-all ${
-                previewFullscreen
-                  ? 'h-screen w-screen rounded-none border-0'
-                  : 'h-[86vh] w-full max-w-5xl rounded-2xl border border-[var(--border-hairline)]'
+              className={`fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] ${
+                previewFullscreen ? 'p-0' : 'p-4'
               }`}
+              onClick={() => {
+                setPreviewFullscreen(false);
+                setPreviewDoc(null);
+              }}
             >
-              {/* 顶部标题与操作栏（双击标题栏可切换全屏） */}
               <div
-                onDoubleClick={() => setPreviewFullscreen((v) => !v)}
-                className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-hairline)] px-5 py-3 shrink-0 select-none"
+                onClick={(e) => e.stopPropagation()}
+                className={`flex flex-col overflow-hidden bg-[var(--surface-elevated)] shadow-2xl transition-all ${
+                  previewFullscreen
+                    ? 'h-screen w-screen rounded-none border-0'
+                    : 'h-[86vh] w-full max-w-5xl rounded-2xl border border-[var(--border-hairline)]'
+                }`}
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  {docs.length > 1 && currentIdx >= 0 && (
-                    <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-0.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={!hasPrev}
-                        onClick={() => hasPrev && void openPreviewModal(docs[currentIdx - 1], true)}
-                        className="flex h-6 w-6 items-center justify-center rounded text-gray-600 hover:bg-[var(--surface-elevated)] hover:text-gray-900 disabled:opacity-30"
-                        title="上一篇 (←)"
-                      >
-                        <ChevronLeft className="h-3.5 w-3.5" />
-                      </button>
-                      <span className="px-1.5 text-[11px] font-mono text-gray-500 tabular-nums">
-                        {currentIdx + 1}/{docs.length}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!hasNext}
-                        onClick={() => hasNext && void openPreviewModal(docs[currentIdx + 1], true)}
-                        className="flex h-6 w-6 items-center justify-center rounded text-gray-600 hover:bg-[var(--surface-elevated)] hover:text-gray-900 disabled:opacity-30"
-                        title="下一篇 (→)"
-                      >
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  )}
-                  <FileText className="h-4 w-4 text-gray-700 shrink-0" />
-                  <h3 className="text-[14px] font-semibold text-gray-900 truncate">
-                    {previewDoc.title || previewDoc.file_name || previewDoc.id}
-                  </h3>
-                  {formatDocFileType(previewDoc) && (
-                    <span className="shrink-0 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-gray-500">
-                      {formatDocFileType(previewDoc)}
-                    </span>
-                  )}
-                  {previewDoc.file_size ? (
-                    <span className="shrink-0 text-[11px] text-gray-400">
-                      {formatBytes(previewDoc.file_size)}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {kind === 'markdown' && (
-                    <button
-                      type="button"
-                      onClick={() => setPreviewRawMode((v) => !v)}
-                      className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                    >
-                      {previewRawMode ? '阅读视图' : 'Markdown 原文'}
-                    </button>
-                  )}
-                  {(kind === 'markdown' || kind === 'text' || kind === 'url') && previewText && (
-                    <button
-                      type="button"
-                      onClick={() => void copyText(previewText, '已复制全文内容')}
-                      className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                      title="复制当前正文"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      复制
-                    </button>
-                  )}
-                  {previewDoc.type === 'file' && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={openingDocId === previewDoc.id}
-                        onClick={() => void handleOpenSourceFile(previewDoc, 'reveal')}
-                        className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                        title="在访达 / 资源管理器中定位该文件"
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                        打开目录
-                      </button>
-                      <button
-                        type="button"
-                        disabled={openingDocId === previewDoc.id}
-                        onClick={() => void handleOpenSourceFile(previewDoc, 'open')}
-                        className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
-                      >
-                        {openingDocId === previewDoc.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        )}
-                        用本机应用打开
-                      </button>
-                    </>
-                  )}
-                  {previewDoc.type === 'url' && previewDoc.source && (
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenSourceFile(previewDoc)}
-                      className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      打开原网页
-                    </button>
-                  )}
-                  {previewDoc.note_id && (
-                    <Link
-                      href="/notes"
-                      className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
-                    >
-                      <NotebookPen className="h-3.5 w-3.5" />
-                      去笔记查看
-                    </Link>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const doc = previewDoc;
-                      setPreviewFullscreen(false);
-                      setPreviewDoc(null);
-                      void openChunksDrawer(doc, 1);
-                    }}
-                    className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                  >
-                    查看分块
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewFullscreen((v) => !v)}
-                    className="flex h-7.5 w-7.5 items-center justify-center rounded-lg text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900"
-                    title={previewFullscreen ? '退出全屏 (F / Esc)' : '全屏预览 (F 或双击标题栏)'}
-                  >
-                    {previewFullscreen ? (
-                      <Minimize2 className="h-4 w-4" />
-                    ) : (
-                      <Maximize2 className="h-4 w-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreviewFullscreen(false);
-                      setPreviewDoc(null);
-                    }}
-                    className="flex h-7.5 w-7.5 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800"
-                    title="关闭预览 (Esc)"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* 预览主体 */}
-              <div className="flex-1 min-h-0 overflow-hidden bg-[var(--surface-canvas)]">
-                {kind === 'pdf' ? (
-                  <iframe
-                    src={previewUrl}
-                    title={previewDoc.title || previewDoc.file_name || 'PDF 预览'}
-                    className="h-full w-full border-0 bg-white"
-                  />
-                ) : kind === 'image' ? (
-                  <div className="flex h-full w-full items-center justify-center overflow-auto p-6">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={previewUrl}
-                      alt={previewDoc.title || previewDoc.file_name || '图片预览'}
-                      className="max-h-full max-w-full rounded-xl object-contain shadow-sm"
-                    />
-                  </div>
-                ) : kind === 'office' ? (
-                  <div className="flex h-full flex-col items-center justify-center p-8 text-center space-y-4">
-                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface-subtle)] text-gray-600">
-                      <FileText className="h-7 w-7" />
-                    </div>
-                    <div className="space-y-1 max-w-md">
-                      <div className="text-[14.5px] font-semibold text-gray-900">
-                        {previewDoc.file_name || previewDoc.title}
-                      </div>
-                      <p className="text-[12px] text-gray-500 leading-relaxed">
-                        该格式（{(previewDoc.file_type || 'Office').toUpperCase()}）暂不支持在窗口内直接渲染，可直接用系统默认软件打开本地原文件，或查看已提取的文本段落。
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2.5 pt-1">
-                      <button
-                        type="button"
-                        disabled={openingDocId === previewDoc.id}
-                        onClick={() => void handleOpenSourceFile(previewDoc)}
-                        className="apple-btn-primary h-9 px-4 text-[12.5px]"
-                      >
-                        {openingDocId === previewDoc.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        )}
-                        用本机默认应用打开
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const doc = previewDoc;
-                          setPreviewDoc(null);
-                          void openChunksDrawer(doc, 1);
-                        }}
-                        className="apple-btn-secondary h-9 px-4 text-[12.5px]"
-                      >
-                        查看解析段落
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex h-full flex-col overflow-hidden">
-                    {kind === 'url' && previewDoc.source && (
-                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/70 px-5 py-2 text-[11.5px] text-gray-500 shrink-0">
-                        <span className="truncate font-mono">{previewDoc.source}</span>
+                <div
+                  onDoubleClick={() => setPreviewFullscreen((v) => !v)}
+                  className="flex shrink-0 select-none flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-hairline)] px-5 py-3"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    {displayedDocs.length > 1 && currentIdx >= 0 && (
+                      <div className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-0.5">
                         <button
                           type="button"
-                          onClick={() => void handleOpenSourceFile(previewDoc)}
-                          className="shrink-0 font-medium text-indigo-600 hover:underline"
+                          disabled={!hasPrev}
+                          onClick={() =>
+                            hasPrev && void openPreviewModal(displayedDocs[currentIdx - 1], true)
+                          }
+                          className="flex h-6 w-6 items-center justify-center rounded text-gray-600 hover:bg-[var(--surface-elevated)] hover:text-gray-900 disabled:opacity-30"
+                          title="上一篇 (←)"
                         >
-                          在浏览器打开
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="px-1.5 font-mono text-[11px] tabular-nums text-gray-500">
+                          {currentIdx + 1}/{displayedDocs.length}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!hasNext}
+                          onClick={() =>
+                            hasNext && void openPreviewModal(displayedDocs[currentIdx + 1], true)
+                          }
+                          className="flex h-6 w-6 items-center justify-center rounded text-gray-600 hover:bg-[var(--surface-elevated)] hover:text-gray-900 disabled:opacity-30"
+                          title="下一篇 (→)"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     )}
-                    <div className="flex-1 overflow-y-auto p-6">
-                      {previewLoading ? (
-                        <div className="flex items-center justify-center py-16 text-[12.5px] text-gray-400 gap-2">
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          正在读取原文...
-                        </div>
-                      ) : kind === 'markdown' && !previewRawMode ? (
-                        <div className="prose prose-sm max-w-3xl mx-auto text-gray-800 dark:prose-invert">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                            {previewText || '（暂无正文内容）'}
-                          </ReactMarkdown>
-                        </div>
-                      ) : (
-                        <pre className="max-w-4xl mx-auto whitespace-pre-wrap break-words font-mono text-[12.5px] leading-relaxed text-gray-800">
-                          {previewText || '（暂无正文内容）'}
-                        </pre>
-                      )}
-                    </div>
+                    <FileText className="h-4 w-4 shrink-0 text-gray-700" />
+                    <h3 className="truncate text-[14px] font-semibold text-gray-900">
+                      {previewDoc.title || previewDoc.file_name || previewDoc.id}
+                    </h3>
+                    {formatDocFileType(previewDoc) && (
+                      <span className="shrink-0 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-gray-500">
+                        {formatDocFileType(previewDoc)}
+                      </span>
+                    )}
+                    {previewDoc.file_size ? (
+                      <span className="shrink-0 text-[11px] text-gray-400">
+                        {formatDocBytes(previewDoc.file_size)}
+                      </span>
+                    ) : null}
                   </div>
-                )}
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {kind === 'markdown' && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewRawMode((v) => !v)}
+                        className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
+                      >
+                        {previewRawMode ? '阅读视图' : 'Markdown 原文'}
+                      </button>
+                    )}
+                    {(kind === 'markdown' || kind === 'text' || kind === 'url') && previewText && (
+                      <button
+                        type="button"
+                        onClick={() => void copyText(previewText, '已复制全文内容')}
+                        className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
+                        title="复制当前正文"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        复制
+                      </button>
+                    )}
+                    {previewDoc.type === 'file' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={openingDocId === previewDoc.id}
+                          onClick={() => void handleOpenSourceFile(previewDoc, 'reveal')}
+                          className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          打开目录
+                        </button>
+                        <button
+                          type="button"
+                          disabled={openingDocId === previewDoc.id}
+                          onClick={() => void handleOpenSourceFile(previewDoc, 'open')}
+                          className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
+                        >
+                          {openingDocId === previewDoc.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          )}
+                          用本机应用打开
+                        </button>
+                      </>
+                    )}
+                    {previewDoc.type === 'url' && previewDoc.source && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenSourceFile(previewDoc)}
+                        className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        打开原网页
+                      </button>
+                    )}
+                    {previewDoc.note_id && (
+                      <Link href="/notes" className="apple-btn-primary h-7.5 px-3 text-[11.5px]">
+                        <NotebookPen className="h-3.5 w-3.5" />
+                        去笔记查看
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const doc = previewDoc;
+                        setPreviewFullscreen(false);
+                        setPreviewDoc(null);
+                        void openChunksDrawer(doc, 1);
+                      }}
+                      className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
+                    >
+                      查看分块
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFullscreen((v) => !v)}
+                      className="flex h-7.5 w-7.5 items-center justify-center rounded-lg text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900"
+                      title={previewFullscreen ? '退出全屏 (F / Esc)' : '全屏预览 (F 或双击标题栏)'}
+                    >
+                      {previewFullscreen ? (
+                        <Minimize2 className="h-4 w-4" />
+                      ) : (
+                        <Maximize2 className="h-4 w-4" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewFullscreen(false);
+                        setPreviewDoc(null);
+                      }}
+                      className="flex h-7.5 w-7.5 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800"
+                      title="关闭预览 (Esc)"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="min-h-0 flex-1 overflow-hidden bg-[var(--surface-canvas)]">
+                  {kind === 'pdf' ? (
+                    <iframe
+                      src={previewUrl}
+                      title={previewDoc.title || previewDoc.file_name || 'PDF 预览'}
+                      className="h-full w-full border-0 bg-white"
+                    />
+                  ) : kind === 'image' ? (
+                    <div className="flex h-full w-full items-center justify-center overflow-auto p-6">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={previewUrl}
+                        alt={previewDoc.title || previewDoc.file_name || '图片预览'}
+                        className="max-h-full max-w-full rounded-xl object-contain shadow-sm"
+                      />
+                    </div>
+                  ) : kind === 'office' ? (
+                    <div className="flex h-full flex-col items-center justify-center space-y-4 p-8 text-center">
+                      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface-subtle)] text-gray-600">
+                        <FileText className="h-7 w-7" />
+                      </div>
+                      <div className="max-w-md space-y-1">
+                        <div className="text-[14.5px] font-semibold text-gray-900">
+                          {previewDoc.file_name || previewDoc.title}
+                        </div>
+                        <p className="text-[12px] leading-relaxed text-gray-500">
+                          该格式（{(previewDoc.file_type || 'Office').toUpperCase()}）暂不支持在窗口内直接渲染，可直接用系统默认软件打开本地原文件，或查看已提取的文本段落。
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          disabled={openingDocId === previewDoc.id}
+                          onClick={() => void handleOpenSourceFile(previewDoc)}
+                          className="apple-btn-primary h-9 px-4 text-[12.5px]"
+                        >
+                          {openingDocId === previewDoc.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          )}
+                          用本机默认应用打开
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const doc = previewDoc;
+                            setPreviewDoc(null);
+                            void openChunksDrawer(doc, 1);
+                          }}
+                          className="apple-btn-secondary h-9 px-4 text-[12.5px]"
+                        >
+                          查看解析段落
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex h-full flex-col overflow-hidden">
+                      {kind === 'url' && previewDoc.source && (
+                        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/70 px-5 py-2 text-[11.5px] text-gray-500">
+                          <span className="truncate font-mono">{previewDoc.source}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenSourceFile(previewDoc)}
+                            className="shrink-0 font-medium text-indigo-600 hover:underline"
+                          >
+                            在浏览器打开
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex-1 overflow-y-auto p-6">
+                        {previewLoading ? (
+                          <div className="flex items-center justify-center gap-2 py-16 text-[12.5px] text-gray-400">
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            正在读取原文...
+                          </div>
+                        ) : kind === 'markdown' && !previewRawMode ? (
+                          <div className="prose prose-sm mx-auto max-w-3xl text-gray-800 dark:prose-invert">
+                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                              {previewText || '（暂无正文内容）'}
+                            </ReactMarkdown>
+                          </div>
+                        ) : (
+                          <pre className="mx-auto max-w-4xl whitespace-pre-wrap break-words font-mono text-[12.5px] leading-relaxed text-gray-800">
+                            {previewText || '（暂无正文内容）'}
+                          </pre>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
-        );
-      })()}
+          );
+        })()}
 
-      {/* 移动文档到其他知识库弹窗（支持单篇或批量） */}
+      {/* 移动文档到其他知识库弹窗 */}
       {moveDocTargets.length > 0 && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
           onClick={() => !movingDoc && setMoveDocTargets([])}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="apple-card w-full max-w-md p-6 space-y-4"
+            className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-gray-900">
@@ -3358,11 +2970,11 @@ export default function KnowledgeWorkspace() {
               </button>
             </div>
 
-            <div className="rounded-xl bg-[var(--surface-subtle)] px-3 py-2 text-[12px] text-gray-600 truncate">
+            <div className="truncate rounded-xl bg-[var(--surface-subtle)] px-3 py-2 text-[12px] text-gray-600">
               {moveDocTargets.length > 1 ? (
                 <>
-                  已选 <span className="font-medium text-gray-900">{moveDocTargets.length}</span> 篇文档（如《
-                  {moveDocTargets[0].title || moveDocTargets[0].file_name}》等）
+                  已选 <span className="font-medium text-gray-900">{moveDocTargets.length}</span>{' '}
+                  篇文档（如《{moveDocTargets[0].title || moveDocTargets[0].file_name}》等）
                 </>
               ) : (
                 <>
@@ -3379,7 +2991,7 @@ export default function KnowledgeWorkspace() {
                 <label className="block text-[12px] font-medium text-gray-600">
                   选择目标知识库
                 </label>
-                <div className="max-h-52 overflow-y-auto space-y-1.5 pr-0.5">
+                <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
                   {movableTargetBases.map((kb) => {
                     const selected = kb.id === moveTargetKbId;
                     return (
@@ -3394,7 +3006,7 @@ export default function KnowledgeWorkspace() {
                         }`}
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold truncate">
+                          <div className="flex items-center gap-1.5 truncate text-[12.5px] font-semibold">
                             {kb.mcp_access === 'private' && (
                               <Lock className="h-3 w-3 shrink-0 opacity-70" />
                             )}
@@ -3402,7 +3014,7 @@ export default function KnowledgeWorkspace() {
                           </div>
                           {kb.description && (
                             <div
-                              className={`text-[11px] truncate mt-0.5 ${
+                              className={`mt-0.5 truncate text-[11px] ${
                                 selected ? 'text-white/70' : 'text-gray-400'
                               }`}
                             >
@@ -3411,7 +3023,7 @@ export default function KnowledgeWorkspace() {
                           )}
                         </div>
                         <span
-                          className={`shrink-0 ml-2 text-[11px] tabular-nums ${
+                          className={`ml-2 shrink-0 text-[11px] tabular-nums ${
                             selected ? 'text-white/80' : 'text-gray-400'
                           }`}
                         >
@@ -3423,12 +3035,12 @@ export default function KnowledgeWorkspace() {
                 </div>
               </div>
 
-              <label className="flex items-start gap-2 text-[11.5px] text-gray-500 cursor-pointer pt-0.5">
+              <label className="flex cursor-pointer items-start gap-2 pt-0.5 text-[11.5px] text-gray-500">
                 <input
                   type="checkbox"
                   checked={moveReparse}
                   onChange={(e) => setMoveReparse(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 accent-gray-900 shrink-0"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-gray-900"
                 />
                 <span>
                   按目标知识库设置重新解析切分（默认直接复用已有向量，不消耗额外模型额度）
@@ -3488,7 +3100,9 @@ export default function KnowledgeWorkspace() {
       <ConfirmDialog
         open={Boolean(deleteDocTarget)}
         title="确认删除文档"
-        description={`将永久删除文档「${deleteDocTarget?.title || deleteDocTarget?.file_name || ''}」及其检索分块，此操作不可撤销。`}
+        description={`将永久删除文档「${
+          deleteDocTarget?.title || deleteDocTarget?.file_name || ''
+        }」及其检索分块，此操作不可撤销。`}
         confirmLabel="确认删除"
         destructive
         onConfirm={() => void handleDeleteDoc()}

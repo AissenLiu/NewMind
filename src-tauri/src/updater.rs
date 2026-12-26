@@ -1,0 +1,217 @@
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub available: bool,
+    pub current_version: String,
+    pub version: Option<String>,
+    pub body: Option<String>,
+    pub date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<u8>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static PENDING_UPDATE: Mutex<Option<Update>> = Mutex::new(None);
+static IS_INSTALLING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> Result<UpdateCheckResult, String> {
+    let current_version = app.package_info().version.to_string();
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return Ok(UpdateCheckResult {
+            available: false,
+            current_version,
+            version: None,
+            body: None,
+            date: None,
+        });
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let updater = app
+            .updater()
+            .map_err(|e| format!("初始化更新引擎失败: {}", e))?;
+
+        let update = updater
+            .check()
+            .await
+            .map_err(|e| format!("检查更新失败: {}", e))?;
+
+        match update {
+            Some(found) => {
+                let result = UpdateCheckResult {
+                    available: true,
+                    current_version: found.current_version.clone(),
+                    version: Some(found.version.clone()),
+                    body: found.body.clone(),
+                    date: found.date.map(|d| d.to_string()),
+                };
+                if let Ok(mut guard) = PENDING_UPDATE.lock() {
+                    *guard = Some(found);
+                }
+                Ok(result)
+            }
+            None => {
+                if let Ok(mut guard) = PENDING_UPDATE.lock() {
+                    *guard = None;
+                }
+                Ok(UpdateCheckResult {
+                    available: false,
+                    current_version,
+                    version: None,
+                    body: None,
+                    date: None,
+                })
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn install_available_update(app: AppHandle) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        return Err("当前平台暂不支持应用内自动更新".to_string());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if IS_INSTALLING.swap(true, Ordering::SeqCst) {
+            return Err("更新正在下载或安装中，请稍候".to_string());
+        }
+
+        let result = run_install_flow(&app).await;
+        if result.is_err() {
+            IS_INSTALLING.store(false, Ordering::SeqCst);
+        }
+        result
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn run_install_flow(app: &AppHandle) -> Result<(), String> {
+    let cached = PENDING_UPDATE
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+
+    let update = match cached {
+        Some(u) => u,
+        None => {
+            let updater = app
+                .updater()
+                .map_err(|e| format!("初始化更新引擎失败: {}", e))?;
+            updater
+                .check()
+                .await
+                .map_err(|e| format!("获取更新包信息失败: {}", e))?
+                .ok_or_else(|| "当前已是最新版本".to_string())?
+        }
+    };
+
+    let _ = app.emit(
+        "updater://progress",
+        UpdateProgressEvent {
+            stage: "downloading".to_string(),
+            downloaded: 0,
+            total: None,
+            percent: Some(0),
+        },
+    );
+
+    let app_for_progress = app.clone();
+    let app_for_finish = app.clone();
+    let mut downloaded: u64 = 0;
+    let mut total_size: Option<u64> = None;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+    let bytes = update
+        .download(
+            move |chunk_length, content_length| {
+                downloaded = downloaded.saturating_add(chunk_length as u64);
+                if content_length.is_some() {
+                    total_size = content_length;
+                }
+                let now = Instant::now();
+                let reached_end = total_size.map(|t| downloaded >= t).unwrap_or(false);
+                if reached_end || now.duration_since(last_emit) >= Duration::from_millis(120) {
+                    last_emit = now;
+                    let percent = total_size.and_then(|t| {
+                        if t == 0 {
+                            None
+                        } else {
+                            Some(((downloaded.saturating_mul(100)) / t).min(100) as u8)
+                        }
+                    });
+                    let _ = app_for_progress.emit(
+                        "updater://progress",
+                        UpdateProgressEvent {
+                            stage: "downloading".to_string(),
+                            downloaded,
+                            total: total_size,
+                            percent,
+                        },
+                    );
+                }
+            },
+            move || {
+                let _ = app_for_finish.emit(
+                    "updater://progress",
+                    UpdateProgressEvent {
+                        stage: "verifying".to_string(),
+                        downloaded: 0,
+                        total: None,
+                        percent: Some(100),
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("下载或校验更新包失败: {}", e))?;
+
+    let _ = app.emit(
+        "updater://progress",
+        UpdateProgressEvent {
+            stage: "installing".to_string(),
+            downloaded: bytes.len() as u64,
+            total: Some(bytes.len() as u64),
+            percent: Some(100),
+        },
+    );
+
+    // 关键步骤：下载与签名校验全部通过后，先优雅终止内嵌 Node.js + WeKnora Lite 子进程，
+    // 释放 38749/38750 端口与 Windows 文件锁，再执行原子替换并重启应用。
+    crate::prepare_for_update_shutdown();
+
+    if let Err(err) = update.install(bytes) {
+        crate::reset_quit_flag();
+        return Err(format!("安装更新失败（请重新打开应用后重试）: {}", err));
+    }
+
+    app.restart();
+}

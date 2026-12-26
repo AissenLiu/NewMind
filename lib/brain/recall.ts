@@ -1,7 +1,9 @@
 import { getDb } from '@/lib/db';
+import { getOrComputeCached } from '@/lib/cache';
 import { getLicenseStatus } from '@/lib/license';
 import { getNote, listNotes } from '@/lib/services/notes';
 import { getTask, listTasks } from '@/lib/services/tasks';
+import { parseSubtasks } from '@/lib/taskTypes';
 import { searchClipboard } from '@/lib/services/clipboard';
 import {
   listEnrichedKnowledgeBases,
@@ -14,26 +16,35 @@ import { isEngineWarm, resolveWeKnoraRuntimeDir, warmEngineInBackground } from '
 import { resolveModelForScene } from '@/lib/models/registry';
 import { mapWeKnoraKnowledgeToEntities } from '@/lib/brain/lake-sync';
 import {
-  MEMORY_KIND_META,
   type AgentSourceType,
   type BrainLayer,
-  type BrainMemoryRecord,
   type MemoryKind,
   type RecallCitation,
   type RecallContextResponse,
   type RecallEngineTier,
   type RecallResultItem,
 } from '@/lib/brain/types';
+import { listBrainProjects } from '@/lib/brain/sessions/project';
 import {
-  getBrainMemoriesByIds,
-  getBrainMemory,
-  listBrainMemories,
-  listBrainProjects,
-  touchMemoriesOnRecall,
-} from '@/lib/brain/memory-service';
-import { listAgentSessions, readSessionTranscriptForPreview } from '@/lib/brain/sessions/scanner';
+  ensureSessionsFullTextIndexed,
+  listAgentSessions,
+  readSessionTranscriptForPreview,
+} from '@/lib/brain/sessions/scanner';
 import { searchFtsLayer } from '@/lib/brain/fts';
-import { redactHardSecrets } from '@/lib/brain/privacy';
+import { evaluateLayerFreshness } from '@/lib/brain/strength';
+import { getBrainSettings } from '@/lib/brain/settings';
+import {
+  getAllowedLayers,
+  isLayerAllowed,
+  isProjectAllowed,
+  LAYER_DISPLAY_NAME,
+} from '@/lib/brain/access';
+import {
+  isNotePrivate,
+  isPathBlocked,
+  redactForMcpEgress,
+  redactHardSecrets,
+} from '@/lib/brain/privacy';
 import { getCurrentMcpOrigin } from '@/lib/mcp/client-context';
 
 function buildOpenUrl(pathWithQuery: string, origin?: string): string {
@@ -76,7 +87,7 @@ const LAYER_LABELS: Record<BrainLayer, string> = {
   brain: '长期记忆',
 };
 
-const ALL_LAYERS: BrainLayer[] = ['brain', 'notes', 'kb', 'tasks', 'sessions'];
+const ALL_LAYERS: BrainLayer[] = ['sessions', 'notes', 'kb', 'tasks'];
 
 type IntentHint =
   | 'working_state'
@@ -157,11 +168,29 @@ async function raceTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{
   }
 }
 
+async function getSyncedBindingCounts(): Promise<Record<string, number>> {
+  return getOrComputeCached({
+    key: 'brain:binding_counts',
+    ttlMs: 20_000,
+    domains: ['brain', 'notes', 'sessions', 'kb'],
+    loader: async () => {
+      const db = await getDb();
+      const rows = (await db.all(
+        `SELECT entity_type, COUNT(*) AS c FROM brain_index_bindings WHERE sync_state = 'synced' GROUP BY entity_type`
+      )) as Array<{ entity_type: string; c: number }>;
+      const counts: Record<string, number> = {};
+      for (const r of rows) counts[r.entity_type] = Number(r.c || 0);
+      return counts;
+    },
+  });
+}
+
 /**
  * L5 One Brain 统一召回与融合精排引擎：
  * - 彻底消除 LIMIT 200/300 内存全扫截断，L1/L2/L4/L5 全量走原生双语 SQLite FTS5
- * - L3 资料库走 WeKnora 混合检索 + Rerank
- * - 项目软加权防多项目串台（当前项目 ×1.28、通用 ×1.08、其他项目 ×0.65）
+ * - L3 资料库走 WeKnora 混合检索 + 本地 kb_document_meta 零 HTTP 极速兜底
+ * - 支持 fast（纯本地亚毫秒检索）、compact（智能混合）、deep（深度语义）三档模式
+ * - 进程级版本化缓存 + Single-Flight 并发合并，热查询 < 0.2ms
  */
 export async function recallContext(params: {
   query?: string;
@@ -172,21 +201,63 @@ export async function recallContext(params: {
   dateTo?: string;
   agentType?: AgentSourceType;
   includeWiki?: boolean;
-  mode?: 'compact' | 'deep';
+  mode?: 'fast' | 'compact' | 'deep';
   limit?: number;
   origin?: string;
+  enforceAccessPolicy?: boolean;
+}): Promise<RecallContextResponse> {
+  const mode = params.mode === 'deep' ? 'deep' : params.mode === 'fast' ? 'fast' : 'compact';
+  const cacheKey = `recall:${JSON.stringify([
+    (params.query || '').trim().toLowerCase(),
+    params.project || '',
+    params.layers ? [...params.layers].sort() : null,
+    params.kinds ? [...params.kinds].sort() : null,
+    params.dateFrom || '',
+    params.dateTo || '',
+    params.agentType || '',
+    params.includeWiki !== false,
+    mode,
+    params.limit ?? null,
+    params.origin || '',
+    Boolean(params.enforceAccessPolicy),
+  ])}`;
+
+  return getOrComputeCached({
+    key: cacheKey,
+    ttlMs: 30_000,
+    domains: ['brain', 'notes', 'tasks', 'sessions', 'kb', 'brain_settings', 'license'],
+    loader: () => recallContextUncached({ ...params, mode }),
+  });
+}
+
+async function recallContextUncached(params: {
+  query?: string;
+  project?: string;
+  layers?: BrainLayer[];
+  kinds?: MemoryKind[];
+  dateFrom?: string;
+  dateTo?: string;
+  agentType?: AgentSourceType;
+  includeWiki?: boolean;
+  mode: 'fast' | 'compact' | 'deep';
+  limit?: number;
+  origin?: string;
+  enforceAccessPolicy?: boolean;
 }): Promise<RecallContextResponse> {
   const query = (params.query || '').trim();
   const dateFrom = normalizeDatePrefix(params.dateFrom) || undefined;
   const dateTo = normalizeDatePrefix(params.dateTo) || undefined;
   const agentType = params.agentType || undefined;
   const origin = params.origin;
-  const mode = params.mode === 'deep' ? 'deep' : 'compact';
+  const mode = params.mode;
   const limit = Math.min(30, Math.max(1, params.limit ?? (mode === 'deep' ? 16 : 10)));
   const maxSnippetLen = mode === 'deep' ? 900 : 280;
 
   const license = await getLicenseStatus();
   const proActive = license.active;
+  const enforcePolicy = Boolean(params.enforceAccessPolicy);
+  const brainSettings = enforcePolicy ? await getBrainSettings() : null;
+  const accessPolicy = brainSettings?.access_policy ?? null;
 
   const explicitLayers =
     Array.isArray(params.layers) && params.layers.length > 0
@@ -194,38 +265,65 @@ export async function recallContext(params: {
       : null;
   const routedMode: 'auto' | 'explicit' = explicitLayers ? 'explicit' : 'auto';
   const intentHint: IntentHint = query ? detectIntentHint(query) : 'balanced';
-  // 若显式指定了 agentType 但未指定 layers，自动聚焦 sessions + brain
+  // 若显式指定了 agentType 但未指定 layers，自动聚焦 sessions
   const requestedLayers: BrainLayer[] =
-    explicitLayers ?? (agentType ? ['sessions', 'brain'] : ALL_LAYERS);
+    explicitLayers ?? (agentType ? ['sessions'] : ALL_LAYERS);
 
-  const allowedLayers = proActive
+  if (enforcePolicy && accessPolicy && !accessPolicy.mcp_enabled) {
+    return {
+      query,
+      routed_mode: routedMode,
+      intent_hint: intentHint,
+      engine_tier: 'sqlite_fts5',
+      degraded_reason: 'mcp_paused',
+      searched_layers: [],
+      matched_project: null,
+      pro_active: proActive,
+      total: 0,
+      stale_count: 0,
+      access_summary: {
+        filtered_by_policy: 0,
+        redacted_count: 0,
+        blocked_layers: requestedLayers,
+      },
+      items: [],
+    };
+  }
+
+  const proFilteredLayers = proActive
     ? requestedLayers
     : requestedLayers.filter((l) => l === 'tasks');
 
+  const layerSplit =
+    enforcePolicy && accessPolicy
+      ? getAllowedLayers(proFilteredLayers, accessPolicy)
+      : { allowed: proFilteredLayers, blocked: [] as BrainLayer[] };
+  const allowedLayers = layerSplit.allowed;
+  const blockedLayers = layerSplit.blocked;
+  let filteredByPolicy = 0;
+
   const upgradeHint =
     !proActive && requestedLayers.some((l) => l !== 'tasks')
-      ? '笔记、本地资料库、AI 会话与长期记忆属于 NewMind Pro 权益，当前仅返回待办结果。开启 14 天试用或激活 Pro 后即可解锁完整跨源检索。'
+      ? '笔记、本地知识库与本机 AI 会话属于 NewMind Pro 权益，当前仅返回待办结果。开启 14 天试用或激活 Pro 后即可解锁完整跨源检索。'
       : undefined;
 
   const matchedProject = proActive ? await resolveMatchedProject(params.project, query) : null;
-  const kindFilterSet =
-    Array.isArray(params.kinds) && params.kinds.length > 0 ? new Set(params.kinds) : null;
 
-  // 检测语义引擎可用性与 Stale-While-Waking 冷启竞速配置
+  // 检测语义引擎可用性与 Stale-While-Waking 冷启竞速配置（fast 模式纯走本地亚毫秒 FTS5）
   const needsSemantic =
-    proActive && Boolean(query) && allowedLayers.some((l) => l !== 'tasks');
+    mode !== 'fast' && proActive && Boolean(query) && allowedLayers.some((l) => l !== 'tasks');
   let semanticEnabled = false;
-  let semanticTimeoutMs = mode === 'deep' ? 8000 : 1200;
-  let sysMemoriesKbId = '';
+  let semanticTimeoutMs = mode === 'deep' ? 8000 : 350;
   let sysNotesKbId = '';
   let sysSessionsKbId = '';
   let sysWikiKbId = '';
   let degradedReason: string | undefined;
 
   if (needsSemantic) {
-    const [kbSettings, embedSpec] = await Promise.all([
+    const [kbSettings, embedSpec, bindingCounts] = await Promise.all([
       getKbSettings().catch(() => null),
       resolveModelForScene('embedding').catch(() => null),
+      getSyncedBindingCounts().catch(() => ({} as Record<string, number>)),
     ]);
     const hasEngine =
       kbSettings &&
@@ -234,185 +332,29 @@ export async function recallContext(params: {
         : Boolean(resolveWeKnoraRuntimeDir()));
 
     if (kbSettings && hasEngine && embedSpec) {
-      sysMemoriesKbId = kbSettings.sysMemoriesKbId || '';
-      sysNotesKbId = kbSettings.sysNotesKbId || '';
-      sysSessionsKbId = kbSettings.sysSessionsKbId || '';
+      // 仅对实际存在已同步向量绑定的系统库发起语义检索，空库直接 0ms 跳过
+      sysNotesKbId = (bindingCounts.note ?? 0) > 0 ? kbSettings.sysNotesKbId || '' : '';
+      sysSessionsKbId =
+        (bindingCounts.session_summary ?? 0) > 0 ? kbSettings.sysSessionsKbId || '' : '';
       sysWikiKbId = kbSettings.sysWikiKbId || '';
       if (!isEngineWarm()) {
-        // 非阻塞预热，不阻塞主链路；compact 模式下最多竞速等待 1200ms
+        // 非阻塞预热，不阻塞主链路；compact 模式下冷启竞速仅等 350ms 立即用 FTS5 返回
         warmEngineInBackground();
       } else {
-        semanticTimeoutMs = mode === 'deep' ? 8000 : 3500;
+        semanticTimeoutMs = mode === 'deep' ? 8000 : 2000;
       }
       semanticEnabled = true;
     }
   }
 
   const items: RecallResultItem[] = [];
-  const touchedMemoryIds: string[] = [];
   let usedWeKnora = false;
   let usedFts5 = false;
 
   await Promise.all(
     allowedLayers.map(async (layer) => {
       try {
-        if (layer === 'brain') {
-          let candidates: Array<{
-            mem: BrainMemoryRecord;
-            relScore: number;
-            engine: 'sqlite_fts5' | 'weknora_hybrid';
-          }> = [];
-
-          if (query) {
-            const ftsPromise = searchFtsLayer('brain', query, { limit: Math.max(25, limit * 2) });
-            const wkPromise =
-              semanticEnabled && sysMemoriesKbId
-                ? raceTimeout(
-                    wkHybridSearch(sysMemoriesKbId, {
-                      queryText: query,
-                      matchCount: Math.max(20, limit * 2),
-                    }),
-                    semanticTimeoutMs
-                  )
-                : Promise.resolve({ timedOut: false, value: undefined });
-
-            const [ftsHits, wkRace] = await Promise.all([ftsPromise, wkPromise]);
-            if (wkRace.timedOut && !degradedReason) {
-              degradedReason = 'semantic_engine_warming';
-            }
-
-            const ftsScoreMap = new Map<string, number>();
-            if (ftsHits.length > 0) {
-              usedFts5 = true;
-              for (const h of ftsHits) ftsScoreMap.set(h.entity_id, h.score);
-            }
-
-            const wkScoreMap = new Map<string, number>();
-            const wkResults = Array.isArray(wkRace.value) ? wkRace.value : [];
-            if (wkResults.length > 0) {
-              usedWeKnora = true;
-              const knToMem = await mapWeKnoraKnowledgeToEntities(
-                'memory',
-                wkResults.map((r) => r.knowledge_id)
-              );
-              for (const r of wkResults) {
-                const memId = knToMem.get(r.knowledge_id);
-                if (!memId) continue;
-                const sc = Math.min(1, Math.max(0.1, Number(r.score ?? 0.55)));
-                wkScoreMap.set(memId, Math.max(wkScoreMap.get(memId) ?? 0, sc));
-              }
-            }
-
-            const allIds = Array.from(new Set([...ftsScoreMap.keys(), ...wkScoreMap.keys()]));
-            if (allIds.length > 0) {
-              const memMap = await getBrainMemoriesByIds(allIds);
-              for (const id of allIds) {
-                const mem = memMap.get(id);
-                if (!mem || mem.status !== 'active' || mem.superseded_by) continue;
-                if (kindFilterSet && !kindFilterSet.has(mem.kind)) continue;
-                if (!inDateRange(mem.updated_at || mem.created_at, dateFrom, dateTo)) continue;
-                const sFts = ftsScoreMap.get(id);
-                const sWk = wkScoreMap.get(id);
-                // Tier 2 双路融合：0.72 * S_wk + 0.28 * S_fts；新写未向量化走 FTS5 兜底保 Read-Your-Writes
-                const relScore =
-                  sWk !== undefined && sFts !== undefined
-                    ? 0.72 * sWk + 0.28 * sFts
-                    : sWk !== undefined
-                    ? sWk
-                    : sFts ?? 0.4;
-                candidates.push({
-                  mem,
-                  relScore,
-                  engine: sWk !== undefined ? 'weknora_hybrid' : 'sqlite_fts5',
-                });
-              }
-            }
-          } else {
-            const recent = await listBrainMemories({ status: 'active', limit: 60 });
-            candidates = recent
-              .filter(
-                (m) =>
-                  (!kindFilterSet || kindFilterSet.has(m.kind)) &&
-                  inDateRange(m.updated_at || m.created_at, dateFrom, dateTo)
-              )
-              .slice(0, 30)
-              .map((mem) => ({ mem, relScore: 0.55, engine: 'sqlite_fts5' as const }));
-          }
-
-          const scored = candidates.map(({ mem, relScore, engine }) => {
-            const wPin = mem.is_pinned ? 1.3 : 1.0;
-            const wFixed = mem.is_user_edited || mem.origin === 'user' ? 1.08 : 1.0;
-            const wStrength =
-              0.85 + 0.35 * Math.min(1, Math.log(1 + Math.max(0, mem.strength)) / Math.log(6));
-
-            // One Brain 软加权防串台
-            let wProj = 1.0;
-            if (matchedProject) {
-              if (mem.project_key === matchedProject.project_key) wProj = 1.28;
-              else if (mem.project_key === '') wProj = 1.08;
-              else wProj = 0.65;
-            } else if (mem.project_key === '') {
-              wProj = 1.06;
-            }
-
-            const wIntent =
-              intentHint === 'procedural' && mem.kind === 'procedure' ? 1.18 : 1.0;
-
-            const authority =
-              mem.is_pinned
-                ? 1.0
-                : mem.kind === 'rule' || mem.kind === 'profile'
-                ? 0.98
-                : mem.kind === 'procedure'
-                ? 0.93
-                : mem.kind === 'preference'
-                ? 0.9
-                : mem.kind === 'fact' || mem.kind === 'episode'
-                ? 0.84
-                : 0.8;
-
-            const govScore = Math.min(1.3, relScore * wPin * wFixed * wStrength * wProj * wIntent);
-            const finalScore =
-              0.7 * govScore + 0.22 * authority + 0.08 * recencyFactor(mem.updated_at, 90);
-            return { mem, finalScore, authority, engine };
-          });
-
-          scored.sort((a, b) => b.finalScore - a.finalScore);
-
-          for (const { mem, finalScore, authority, engine } of scored.slice(0, limit)) {
-            touchedMemoryIds.push(mem.id);
-            const citation: RecallCitation = {
-              cite_key: `[L5-${items.length + 1}]`,
-              source_layer: 'brain',
-              origin_layer: mem.source_layer,
-              origin_ref_id: mem.source_ref_id,
-              origin_title: mem.source_title || undefined,
-              engine,
-            };
-            items.push({
-              layer: 'brain',
-              layer_label: LAYER_LABELS.brain,
-              id: mem.id,
-              title: `[${MEMORY_KIND_META[mem.kind].shortLabel}] ${mem.text.split('\n')[0].slice(0, 60)}`,
-              snippet: `${mem.text}${mem.why ? `\n原因：${mem.why}` : ''}`.slice(0, maxSnippetLen),
-              score: Math.round(finalScore * 1000) / 1000,
-              authority,
-              project_key: mem.project_key,
-              project_name: mem.project_name || '通用',
-              kind: mem.kind,
-              open_url: buildOpenUrl(`/context/memory?memoryId=${encodeURIComponent(mem.id)}`, origin),
-              citation,
-              meta: {
-                origin: mem.origin,
-                pinned: mem.is_pinned,
-                tags: mem.tags,
-                use_count: mem.use_count,
-                promoted_note_id: mem.promoted_note_id,
-              },
-              updated_at: mem.updated_at,
-            });
-          }
-        } else if (layer === 'notes') {
+        if (layer === 'notes') {
           if (query) {
             const ftsPromise = searchFtsLayer('notes', query, { limit: Math.max(15, limit) });
             const wkPromise =
@@ -467,10 +409,34 @@ export async function recallContext(params: {
               )) as Array<Record<string, unknown>>;
               const rowMap = new Map(rows.map((r) => [String(r.id), r]));
 
+              const noteTagsMap = new Map<string, string[]>();
+              if (enforcePolicy) {
+                const tagRows = (await db.all(
+                  `SELECT note_id, tag FROM note_tags WHERE note_id IN (${placeholders})`,
+                  allIds
+                )) as Array<{ note_id: string; tag: string }>;
+                for (const tr of tagRows) {
+                  const arr = noteTagsMap.get(tr.note_id) ?? [];
+                  arr.push(tr.tag);
+                  noteTagsMap.set(tr.note_id, arr);
+                }
+              }
+
               const noteScored = allIds
                 .map((id) => {
                   const n = rowMap.get(id);
                   if (!n) return null;
+                  if (
+                    enforcePolicy &&
+                    brainSettings &&
+                    isNotePrivate(
+                      { tags: noteTagsMap.get(id) ?? [], content: String(n.content || '') },
+                      brainSettings.privacy_rules
+                    )
+                  ) {
+                    filteredByPolicy++;
+                    return null;
+                  }
                   const noteDate = String(n.daily_date || n.updated_at || '');
                   if (!inDateRange(noteDate, dateFrom, dateTo)) return null;
                   const sFts = ftsMap.get(id);
@@ -521,6 +487,14 @@ export async function recallContext(params: {
           } else {
             const recentNotes = await listNotes({ limit: dateFrom || dateTo ? 80 : Math.min(limit, 8) });
             for (const n of recentNotes) {
+              if (
+                enforcePolicy &&
+                brainSettings &&
+                isNotePrivate({ tags: n.tags, content: n.content }, brainSettings.privacy_rules)
+              ) {
+                filteredByPolicy++;
+                continue;
+              }
               if (!inDateRange(n.daily_date || n.updated_at, dateFrom, dateTo)) continue;
               items.push({
                 layer: 'notes',
@@ -652,7 +626,7 @@ export async function recallContext(params: {
             }
           }
 
-          // 无向量模型或语义搜索未命中时，兜底按文档标题查知识库文档清单（不依赖向量模型，直接返回可打开的文档与直达链接）
+          // 无向量模型或语义搜索未命中时，优先查本地 SQLite kb_document_meta（<0.5ms 零 HTTP 开销）
           if (kbAdded === 0) {
             const qTokens = query
               .toLowerCase()
@@ -661,52 +635,120 @@ export async function recallContext(params: {
               .filter(Boolean)
               .slice(0, 4);
 
-            // 优先从运行中/可用的 WeKnora 读取真实文档标题清单（纯元数据查询，零 Embedding 费用）
-            const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
-            const visibleKbs = allKbs.filter((kb) => kb.mcp_access !== 'private');
-            for (const kb of visibleKbs.slice(0, 6)) {
-              if (kbAdded >= Math.min(limit, 8)) break;
-              const pageRes = await wkListKnowledge(kb.id, { page: 1, pageSize: 30 }).catch(() => null);
-              for (const doc of pageRes?.data ?? []) {
-                const docTitle = doc.title || doc.file_name || '知识库文档';
+            const db = await getDb();
+            const localDocs = (await db.all(
+              `SELECT m.knowledge_id, m.kb_id, m.title, m.file_type, m.updated_at, m.created_at
+               FROM kb_document_meta m
+               LEFT JOIN kb_permissions p ON p.kb_id = m.kb_id
+               WHERE COALESCE(p.mcp_access, 'readonly') <> 'private'
+                 AND COALESCE(p.kb_role, 'user') = 'user'
+               ORDER BY m.updated_at DESC
+               LIMIT 100`
+            )) as Array<{
+              knowledge_id: string;
+              kb_id: string;
+              title: string;
+              file_type: string;
+              updated_at: string;
+              created_at: string;
+            }>;
+
+            if (localDocs.length > 0) {
+              for (const doc of localDocs) {
+                const docTitle = doc.title || '知识库文档';
                 const docDate = doc.updated_at || doc.created_at || '';
                 if (!inDateRange(docDate, dateFrom, dateTo)) continue;
                 if (qTokens.length > 0) {
-                  const hay = `${docTitle} ${kb.name} ${doc.file_type || ''}`.toLowerCase();
+                  const hay = `${docTitle} ${doc.file_type || ''}`.toLowerCase();
                   if (!qTokens.some((tok) => hay.includes(tok))) continue;
                 }
                 usedFts5 = true;
                 items.push({
                   layer: 'kb',
                   layer_label: LAYER_LABELS.kb,
-                  id: `${doc.id}:0`,
-                  title: `${docTitle} · ${kb.name}`,
-                  snippet: `知识库「${kb.name}」文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(docDate)}（调用 read_item 可读取文档正文）`,
+                  id: `${doc.knowledge_id}:0`,
+                  title: docTitle,
+                  snippet: `知识库文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(docDate)}（调用 read_item 可读取文档正文）`,
                   score: query ? 0.68 : 0.48,
                   authority: 0.88,
                   open_url: buildOpenUrl(
-                    `/knowledge?kbId=${encodeURIComponent(kb.id)}&docId=${encodeURIComponent(doc.id)}`,
+                    `/knowledge?kbId=${encodeURIComponent(doc.kb_id)}&docId=${encodeURIComponent(doc.knowledge_id)}`,
                     origin
                   ),
                   citation: {
                     cite_key: `[L3-${items.length + 1}]`,
                     source_layer: 'kb',
                     origin_title: docTitle,
-                    kb_id: kb.id,
-                    kb_name: kb.name,
+                    kb_id: doc.kb_id,
                     chunk_index: 0,
                     engine: 'hot_sqlite',
                   },
                   meta: {
-                    knowledge_id: doc.id,
-                    kb_id: kb.id,
-                    kb_name: kb.name,
+                    knowledge_id: doc.knowledge_id,
+                    kb_id: doc.kb_id,
                     file_type: doc.file_type,
                   },
                   updated_at: docDate,
                 });
                 kbAdded++;
                 if (kbAdded >= Math.min(limit, 8)) break;
+              }
+            } else if (mode !== 'fast' && isEngineWarm()) {
+              // 仅当本地元数据完全为空且引擎热态时，并行读取 WeKnora 文档清单兜底
+              const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
+              const visibleKbs = allKbs
+                .filter((kb) => kb.mcp_access !== 'private')
+                .slice(0, 6);
+              const pages = await Promise.all(
+                visibleKbs.map((kb) =>
+                  wkListKnowledge(kb.id, { page: 1, pageSize: 30 })
+                    .then((res) => ({ kb, docs: res?.data ?? [] }))
+                    .catch(() => ({ kb, docs: [] }))
+                )
+              );
+              for (const { kb, docs } of pages) {
+                if (kbAdded >= Math.min(limit, 8)) break;
+                for (const doc of docs) {
+                  const docTitle = doc.title || doc.file_name || '知识库文档';
+                  const docDate = doc.updated_at || doc.created_at || '';
+                  if (!inDateRange(docDate, dateFrom, dateTo)) continue;
+                  if (qTokens.length > 0) {
+                    const hay = `${docTitle} ${kb.name} ${doc.file_type || ''}`.toLowerCase();
+                    if (!qTokens.some((tok) => hay.includes(tok))) continue;
+                  }
+                  usedFts5 = true;
+                  items.push({
+                    layer: 'kb',
+                    layer_label: LAYER_LABELS.kb,
+                    id: `${doc.id}:0`,
+                    title: `${docTitle} · ${kb.name}`,
+                    snippet: `知识库「${kb.name}」文档${doc.file_type ? ` (${doc.file_type})` : ''} · 更新于 ${normalizeDatePrefix(docDate)}（调用 read_item 可读取文档正文）`,
+                    score: query ? 0.68 : 0.48,
+                    authority: 0.88,
+                    open_url: buildOpenUrl(
+                      `/knowledge?kbId=${encodeURIComponent(kb.id)}&docId=${encodeURIComponent(doc.id)}`,
+                      origin
+                    ),
+                    citation: {
+                      cite_key: `[L3-${items.length + 1}]`,
+                      source_layer: 'kb',
+                      origin_title: docTitle,
+                      kb_id: kb.id,
+                      kb_name: kb.name,
+                      chunk_index: 0,
+                      engine: 'hot_sqlite',
+                    },
+                    meta: {
+                      knowledge_id: doc.id,
+                      kb_id: kb.id,
+                      kb_name: kb.name,
+                      file_type: doc.file_type,
+                    },
+                    updated_at: docDate,
+                  });
+                  kbAdded++;
+                  if (kbAdded >= Math.min(limit, 8)) break;
+                }
               }
             }
           }
@@ -762,27 +804,46 @@ export async function recallContext(params: {
             const ftsHits = await searchFtsLayer('tasks', query, { limit: Math.max(15, limit) });
             if (ftsHits.length > 0) {
               usedFts5 = true;
-              for (const h of ftsHits.slice(0, limit)) {
-                const t = await getTask(h.entity_id);
-                if (!t) continue;
-                const authority = t.completed ? 0.5 : t.is_pinned ? 0.85 : 0.74;
+              const topHits = ftsHits.slice(0, limit);
+              const hitIds = topHits.map((h) => h.entity_id);
+              const db = await getDb();
+              const ph = hitIds.map(() => '?').join(', ');
+              const taskRows = (await db.all(
+                `SELECT id, text, completed, date, is_pinned, tag_text, subtasks, created_at
+                 FROM tasks WHERE id IN (${ph})`,
+                hitIds
+              )) as Array<Record<string, unknown>>;
+              const taskMap = new Map(taskRows.map((r) => [String(r.id), r]));
+
+              for (const h of topHits) {
+                const row = taskMap.get(h.entity_id);
+                if (!row) continue;
+                const completed = Boolean(row.completed);
+                const isPinned = Boolean(row.is_pinned);
+                const taskText = String(row.text ?? '');
+                const taskDate = String(row.date ?? '');
+                const tagText = (row.tag_text as string | null) ?? null;
+                const createdAt = String(row.created_at ?? '');
+                const subtasks = parseSubtasks(row.subtasks);
+
+                const authority = completed ? 0.5 : isPinned ? 0.85 : 0.74;
                 const wIntent = intentHint === 'working_state' ? 1.2 : 1.0;
                 const finalScore =
-                  0.7 * Math.min(1.2, h.score * (t.completed ? 0.75 : 1.1) * wIntent) +
+                  0.7 * Math.min(1.2, h.score * (completed ? 0.75 : 1.1) * wIntent) +
                   0.22 * authority +
-                  0.08 * recencyFactor(t.created_at, 14);
+                  0.08 * recencyFactor(createdAt, 14);
                 const subtasksText =
-                  t.subtasks.length > 0
-                    ? `子任务：${t.subtasks.map((s) => `${s.completed ? '[x]' : '[ ]'} ${s.text}`).join('；')}`
+                  subtasks.length > 0
+                    ? `子任务：${subtasks.map((s) => `${s.completed ? '[x]' : '[ ]'} ${s.text}`).join('；')}`
                     : '';
                 items.push({
                   layer: 'tasks',
                   layer_label: LAYER_LABELS.tasks,
-                  id: t.id,
-                  title: `${t.completed ? '[已完成] ' : ''}${t.text}`,
+                  id: String(row.id),
+                  title: `${completed ? '[已完成] ' : ''}${taskText}`,
                   snippet: [
-                    `日期：${t.date}`,
-                    t.tag_text ? `标签：#${t.tag_text}` : '',
+                    `日期：${taskDate}`,
+                    tagText ? `标签：#${tagText}` : '',
                     subtasksText,
                   ]
                     .filter(Boolean)
@@ -790,19 +851,19 @@ export async function recallContext(params: {
                     .slice(0, maxSnippetLen),
                   score: Math.round(finalScore * 1000) / 1000,
                   authority,
-                  open_url: buildOpenUrl(`/?date=${encodeURIComponent(t.date)}`, origin),
+                  open_url: buildOpenUrl(`/?date=${encodeURIComponent(taskDate)}`, origin),
                   citation: {
                     cite_key: `[L1-${items.length + 1}]`,
                     source_layer: 'tasks',
                     engine: 'sqlite_fts5',
                   },
                   meta: {
-                    date: t.date,
-                    completed: t.completed,
-                    is_pinned: t.is_pinned,
-                    tag: t.tag_text,
+                    date: taskDate,
+                    completed,
+                    is_pinned: isPinned,
+                    tag: tagText,
                   },
-                  updated_at: t.created_at,
+                  updated_at: createdAt,
                 });
               }
             }
@@ -830,6 +891,7 @@ export async function recallContext(params: {
           }
         } else if (layer === 'sessions') {
           if (query) {
+            await ensureSessionsFullTextIndexed().catch(() => {});
             const ftsPromise = searchFtsLayer('sessions', query, {
               limit: Math.min(limit, 12),
             });
@@ -850,9 +912,13 @@ export async function recallContext(params: {
             }
 
             const ftsMap = new Map<string, number>();
+            const ftsSnippetMap = new Map<string, string>();
             if (ftsHits.length > 0) {
               usedFts5 = true;
-              for (const h of ftsHits) ftsMap.set(h.entity_id, h.score);
+              for (const h of ftsHits) {
+                ftsMap.set(h.entity_id, h.score);
+                if (h.matched_snippet) ftsSnippetMap.set(h.entity_id, h.matched_snippet);
+              }
             }
 
             const wkMap = new Map<string, number>();
@@ -898,6 +964,15 @@ export async function recallContext(params: {
               for (const id of allIds) {
                 const s = rowMap.get(id);
                 if (!s) continue;
+                if (enforcePolicy && accessPolicy && brainSettings) {
+                  if (
+                    !isProjectAllowed(String(s.project_key || ''), accessPolicy) ||
+                    isPathBlocked(String(s.project_cwd || ''), brainSettings.privacy_rules)
+                  ) {
+                    filteredByPolicy++;
+                    continue;
+                  }
+                }
                 if (agentType && String(s.agent_type) !== agentType) continue;
                 if (!inDateRange(String(s.session_updated_at || ''), dateFrom, dateTo)) continue;
 
@@ -917,11 +992,12 @@ export async function recallContext(params: {
                     ? 0.7
                     : 1.0;
                 const wIntent = intentHint === 'session_trace' ? 1.25 : 1.0;
-                const authority = 0.62;
+                const authority = 0.86;
                 const finalScore =
-                  0.7 * Math.min(1.15, relScore * wProj * wIntent) +
+                  0.7 * Math.min(1.2, relScore * wProj * wIntent) +
                   0.22 * authority +
                   0.08 * recencyFactor(String(s.session_updated_at || ''), 45);
+                const matchedSnippet = ftsSnippetMap.get(id) || '';
                 const summary = String(s.summary_text || '');
                 items.push({
                   layer: 'sessions',
@@ -929,6 +1005,7 @@ export async function recallContext(params: {
                   id: String(s.id),
                   title: `[${String(s.agent_type)}] ${String(s.title || '')}`,
                   snippet: (
+                    matchedSnippet ||
                     summary ||
                     `时间：${normalizeDatePrefix(String(s.session_updated_at || ''))} · 项目：${String(s.project_name || '通用')} · 共 ${Number(s.message_count || 0)} 轮对话`
                   ).slice(0, maxSnippetLen),
@@ -937,7 +1014,7 @@ export async function recallContext(params: {
                   project_key: pKey,
                   project_name: String(s.project_name || '通用'),
                   open_url: buildOpenUrl(
-                    `/context/sources?source=sessions&sessionId=${encodeURIComponent(String(s.id))}`,
+                    `/context?sessions=1&sessionId=${encodeURIComponent(String(s.id))}`,
                     origin
                   ),
                   citation: {
@@ -964,6 +1041,15 @@ export async function recallContext(params: {
             });
             let sessAdded = 0;
             for (const s of sessions) {
+              if (enforcePolicy && accessPolicy && brainSettings) {
+                if (
+                  !isProjectAllowed(s.project_key, accessPolicy) ||
+                  isPathBlocked(s.project_cwd, brainSettings.privacy_rules)
+                ) {
+                  filteredByPolicy++;
+                  continue;
+                }
+              }
               if (!inDateRange(s.session_updated_at, dateFrom, dateTo)) continue;
               items.push({
                 layer: 'sessions',
@@ -979,7 +1065,7 @@ export async function recallContext(params: {
                 project_key: s.project_key,
                 project_name: s.project_name || '通用',
                 open_url: buildOpenUrl(
-                  `/context/sources?source=sessions&sessionId=${encodeURIComponent(s.id)}`,
+                  `/context?sessions=1&sessionId=${encodeURIComponent(s.id)}`,
                   origin
                 ),
                 citation: {
@@ -1006,12 +1092,6 @@ export async function recallContext(params: {
     })
   );
 
-  // 异步记录命中强化
-  if (touchedMemoryIds.length > 0) {
-    void touchMemoriesOnRecall(touchedMemoryIds.slice(0, 12));
-  }
-
-  // 同源冗余折叠：若 L5 记忆来源于某篇同样命中的 L2 笔记，保留高分方并把另一方挂入 related_items
   items.sort((a, b) => b.score - a.score);
   const deduped: RecallResultItem[] = [];
   const seenNoteIds = new Map<string, RecallResultItem>();
@@ -1038,34 +1118,66 @@ export async function recallContext(params: {
       continue;
     }
 
-    if (
-      item.layer === 'brain' &&
-      item.citation?.origin_layer === 'notes' &&
-      item.citation?.origin_ref_id
-    ) {
-      const refId = item.citation.origin_ref_id;
-      const existing = seenNoteIds.get(refId);
-      if (existing) {
-        existing.citation = {
-          ...(existing.citation ?? {
-            cite_key: `[L2]`,
-            source_layer: 'notes',
-            engine: 'sqlite_fts5',
-          }),
-          related_items: [
-            ...(existing.citation?.related_items ?? []),
-            { layer: 'brain', id: item.id, title: item.title },
-          ],
-        };
-        continue;
-      }
-      seenNoteIds.set(refId, item);
-    }
-
     deduped.push(item);
   }
 
   const finalItems = deduped.slice(0, limit);
+
+  // 为缺少 updated_at 的知识库命中批量补全文档更新时间，并统一计算所有条目的 freshness 元数据
+  const kbIdsMissingDate = Array.from(
+    new Set(
+      finalItems
+        .filter((it) => it.layer === 'kb' && !it.updated_at && typeof it.meta?.knowledge_id === 'string')
+        .map((it) => String(it.meta?.knowledge_id))
+    )
+  );
+  const kbDateMap = new Map<string, string>();
+  if (kbIdsMissingDate.length > 0) {
+    try {
+      const db = await getDb();
+      const ph = kbIdsMissingDate.map(() => '?').join(', ');
+      const rows = (await db.all(
+        `SELECT knowledge_id, updated_at FROM kb_document_meta WHERE knowledge_id IN (${ph})`,
+        kbIdsMissingDate
+      )) as Array<{ knowledge_id: string; updated_at: string }>;
+      for (const r of rows) {
+        if (r.updated_at) kbDateMap.set(r.knowledge_id, r.updated_at);
+      }
+    } catch {}
+  }
+
+  let redactedCount = 0;
+  for (const item of finalItems) {
+    if (item.layer === 'kb' && !item.updated_at && typeof item.meta?.knowledge_id === 'string') {
+      const dt = kbDateMap.get(String(item.meta.knowledge_id));
+      if (dt) item.updated_at = dt;
+    }
+    if (!item.freshness && item.layer !== 'brain') {
+      item.freshness = evaluateLayerFreshness({
+        layer: item.layer,
+        updatedAt: item.updated_at,
+        taskDate: typeof item.meta?.date === 'string' ? item.meta.date : null,
+        taskCompleted: Boolean(item.meta?.completed),
+      });
+    }
+    if (enforcePolicy && accessPolicy && brainSettings) {
+      const titleRedacted = redactForMcpEgress(item.title, {
+        policy: accessPolicy,
+        privacyRules: brainSettings.privacy_rules,
+        privacyRedactEnabled: brainSettings.privacy_redact_enabled,
+      });
+      const snippetRedacted = redactForMcpEgress(item.snippet, {
+        policy: accessPolicy,
+        privacyRules: brainSettings.privacy_rules,
+        privacyRedactEnabled: brainSettings.privacy_redact_enabled,
+      });
+      item.title = titleRedacted.text;
+      item.snippet = snippetRedacted.text;
+      redactedCount += titleRedacted.redactedCount + snippetRedacted.redactedCount;
+    }
+  }
+
+  const staleCount = finalItems.filter((it) => it.freshness?.status === 'stale').length;
   const engineTier: RecallEngineTier =
     usedWeKnora && usedFts5 ? 'mixed' : usedWeKnora ? 'weknora_hybrid' : 'sqlite_fts5';
 
@@ -1080,68 +1192,69 @@ export async function recallContext(params: {
     pro_active: proActive,
     upgrade_hint: upgradeHint,
     total: finalItems.length,
+    stale_count: staleCount,
+    access_summary: enforcePolicy
+      ? {
+          filtered_by_policy: filteredByPolicy,
+          redacted_count: redactedCount,
+          blocked_layers: blockedLayers,
+        }
+      : undefined,
     items: finalItems,
   };
 }
 
-/** 穿透直达任意一层读取完整原文详情（会话出站强制脱敏 + 完整分页，附带本机直达链接 open_url） */
+/** 穿透直达任意一层读取完整原文详情（含权限校验 + 出站强制脱敏 + 完整分页，附带本机直达链接 open_url） */
 export async function readContextItem(params: {
   layer: BrainLayer;
   id: string;
   page?: number;
   origin?: string;
+  enforceAccessPolicy?: boolean;
 }): Promise<Record<string, unknown>> {
   const license = await getLicenseStatus();
   if (!license.active && params.layer !== 'tasks') {
     throw new Error('读取笔记、知识库、会话与长期记忆详情需要激活 NewMind Pro 专业版授权');
   }
 
-  if (params.layer === 'brain') {
-    const mem = await getBrainMemory(params.id);
-    if (!mem) throw new Error('未找到对应的长期记忆');
-    let provenanceOpenUrl: string | undefined;
-    if (mem.source_ref_id) {
-      if (mem.source_layer === 'notes') {
-        provenanceOpenUrl = buildOpenUrl(
-          `/notes?noteId=${encodeURIComponent(mem.source_ref_id)}`,
-          params.origin
-        );
-      } else if (mem.source_layer === 'sessions') {
-        provenanceOpenUrl = buildOpenUrl(
-          `/context/sources?source=sessions&sessionId=${encodeURIComponent(mem.source_ref_id)}`,
-          params.origin
-        );
-      } else if (mem.source_layer === 'kb') {
-        provenanceOpenUrl = buildOpenUrl(
-          `/knowledge?docId=${encodeURIComponent(mem.source_ref_id)}`,
-          params.origin
-        );
-      }
+  const enforcePolicy = Boolean(params.enforceAccessPolicy);
+  const brainSettings = enforcePolicy ? await getBrainSettings() : null;
+  const policy = brainSettings?.access_policy ?? null;
+
+  if (enforcePolicy && policy) {
+    if (!policy.mcp_enabled) {
+      throw new Error('权限拦截：NewMind MCP 服务已暂停');
     }
-    return {
-      layer: 'brain',
-      open_url: buildOpenUrl(`/context/memory?memoryId=${encodeURIComponent(mem.id)}`, params.origin),
-      item: mem,
-      provenance:
-        mem.source_ref_id && mem.source_layer !== 'manual'
-          ? {
-              source_layer: mem.source_layer,
-              source_ref_id: mem.source_ref_id,
-              source_title: mem.source_title,
-              open_url: provenanceOpenUrl,
-              hint: `可调用 read_item(layer="${mem.source_layer}", id="${mem.source_ref_id}") 读取完整原文`,
-            }
-          : null,
-    };
+    if (!isLayerAllowed(params.layer, policy)) {
+      throw new Error(`权限拦截：来源「${LAYER_DISPLAY_NAME[params.layer]}」已禁止外部 AI 访问`);
+    }
   }
+
+  const redactOut = (text: string) =>
+    enforcePolicy && policy && brainSettings
+      ? redactForMcpEgress(text, {
+          policy,
+          privacyRules: brainSettings.privacy_rules,
+          privacyRedactEnabled: brainSettings.privacy_redact_enabled,
+        }).text
+      : text;
 
   if (params.layer === 'notes') {
     const note = await getNote(params.id);
     if (!note) throw new Error('未找到对应的笔记');
+    if (
+      enforcePolicy &&
+      brainSettings &&
+      isNotePrivate({ tags: note.tags, content: note.content }, brainSettings.privacy_rules)
+    ) {
+      throw new Error('权限拦截：该笔记包含隐私标签，禁止外部 AI 读取');
+    }
     return {
       layer: 'notes',
       open_url: buildOpenUrl(`/notes?noteId=${encodeURIComponent(note.id)}`, params.origin),
-      item: note,
+      item: enforcePolicy
+        ? { ...note, title: redactOut(note.title), content: redactOut(note.content) }
+        : note,
     };
   }
 
@@ -1160,7 +1273,14 @@ export async function readContextItem(params: {
             `/context/memory?view=wiki&slug=${encodeURIComponent(slug)}`,
             params.origin
           ),
-          item: wikiPage,
+          item:
+            enforcePolicy && wikiPage
+              ? {
+                  ...wikiPage,
+                  summary: wikiPage.summary ? redactOut(wikiPage.summary) : wikiPage.summary,
+                  content: wikiPage.content ? redactOut(wikiPage.content) : wikiPage.content,
+                }
+              : wikiPage,
         };
       }
     }
@@ -1169,13 +1289,28 @@ export async function readContextItem(params: {
     const page = params.page && params.page > 0 ? params.page : Math.max(1, Math.floor(chunkIndex / 8) + 1);
     const win = await readDocumentWindow({ knowledgeId, page, pageSize: 8 });
     const kbId = win.document?.knowledge_base_id || '';
+    if (enforcePolicy && kbId) {
+      const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
+      const kb = allKbs.find((k) => k.id === kbId);
+      if (kb?.mcp_access === 'private') {
+        throw new Error('权限拦截：该知识库已设为私有，禁止外部 AI 读取');
+      }
+    }
     return {
       layer: 'kb',
       open_url: buildOpenUrl(
         `/knowledge?kbId=${encodeURIComponent(kbId)}&docId=${encodeURIComponent(knowledgeId)}`,
         params.origin
       ),
-      item: win,
+      item: enforcePolicy
+        ? {
+            ...win,
+            chunks: (win.chunks || []).map((c) => ({
+              ...c,
+              content: redactOut(c.content),
+            })),
+          }
+        : win,
     };
   }
 
@@ -1185,7 +1320,13 @@ export async function readContextItem(params: {
     return {
       layer: 'tasks',
       open_url: buildOpenUrl(`/?date=${encodeURIComponent(task.date)}`, params.origin),
-      item: task,
+      item: enforcePolicy
+        ? {
+            ...task,
+            text: redactOut(task.text),
+            subtasks: task.subtasks.map((s) => ({ ...s, text: redactOut(s.text) })),
+          }
+        : task,
     };
   }
 
@@ -1194,16 +1335,24 @@ export async function readContextItem(params: {
       params.id,
       params.page && params.page >= 1 ? { page: params.page, pageSize: 30 } : { limit: 40 }
     );
+    if (enforcePolicy && policy && brainSettings) {
+      if (
+        !isProjectAllowed(preview.session.project_key, policy) ||
+        isPathBlocked(preview.session.project_cwd, brainSettings.privacy_rules)
+      ) {
+        throw new Error('权限拦截：该会话所属项目或目录在隐私/权限屏蔽范围内');
+      }
+    }
     return {
       layer: 'sessions',
       open_url: buildOpenUrl(
-        `/context/sources?source=sessions&sessionId=${encodeURIComponent(params.id)}`,
+        `/context?sessions=1&sessionId=${encodeURIComponent(params.id)}`,
         params.origin
       ),
       session: {
         id: preview.session.id,
         agent_type: preview.session.agent_type,
-        title: preview.session.title,
+        title: redactOut(preview.session.title),
         project_name: preview.session.project_name || '通用',
         project_cwd: preview.session.project_cwd,
         session_updated_at: preview.session.session_updated_at,
@@ -1212,7 +1361,7 @@ export async function readContextItem(params: {
       turns: preview.turns.map((t) => ({
         index: t.index,
         role: t.role,
-        text: t.text,
+        text: redactOut(t.text),
         timestamp: t.timestamp,
       })),
       total_turns: preview.totalTurns,
@@ -1225,8 +1374,11 @@ export async function readContextItem(params: {
   throw new Error(`不支持的层级：${params.layer}`);
 }
 
-/** 一键获取 L1 实时工作态（今日及近期未完成待办 + 最近剪切板 + 可选置顶红线规则） */
-export async function getWorkingState(options?: { project?: string }): Promise<{
+/** 一键获取实时工作态（今日及近期未完成待办 + 最近剪切板 + 置顶笔记 + 最近 AI 会话） */
+export async function getWorkingState(options?: {
+  project?: string;
+  enforceAccessPolicy?: boolean;
+}): Promise<{
   today: string;
   active_tasks: Array<{
     id: string;
@@ -1237,36 +1389,92 @@ export async function getWorkingState(options?: { project?: string }): Promise<{
     subtasks: string[];
   }>;
   recent_clipboard: Array<{ id: string; content: string; created_at: string }>;
-  pinned_rules: Array<{ id: string; kind: string; text: string; project_name: string }>;
+  pinned_notes: Array<{ id: string; title: string; excerpt: string }>;
+  recent_sessions: Array<{
+    id: string;
+    agent_type: string;
+    title: string;
+    project_name: string;
+    session_updated_at: string;
+  }>;
 }> {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
+  const enforcePolicy = Boolean(options?.enforceAccessPolicy);
+  const brainSettings = enforcePolicy ? await getBrainSettings() : null;
+  const policy = brainSettings?.access_policy ?? null;
+
+  if (enforcePolicy && policy && !policy.mcp_enabled) {
+    throw new Error('权限拦截：NewMind MCP 服务已暂停');
+  }
+
+  const allowTasks = !enforcePolicy || !policy || isLayerAllowed('tasks', policy);
+  const allowNotes = !enforcePolicy || !policy || isLayerAllowed('notes', policy);
+  const allowSessions = !enforcePolicy || !policy || isLayerAllowed('sessions', policy);
+
+  const redactOut = (text: string) =>
+    enforcePolicy && policy && brainSettings
+      ? redactForMcpEgress(text, {
+          policy,
+          privacyRules: brainSettings.privacy_rules,
+          privacyRedactEnabled: brainSettings.privacy_redact_enabled,
+        }).text
+      : redactHardSecrets(text).text;
+
   const [tasks, clipboard, license] = await Promise.all([
-    listTasks({ completed: false, limit: 30 }),
-    searchClipboard({ limit: 8 }).catch(() => []),
+    allowTasks ? listTasks({ completed: false, limit: 30 }) : Promise.resolve([]),
+    allowTasks ? searchClipboard({ limit: 8 }).catch(() => []) : Promise.resolve([]),
     getLicenseStatus(),
   ]);
 
-  let pinnedRules: Array<{ id: string; kind: string; text: string; project_name: string }> = [];
+  let pinnedNotes: Array<{ id: string; title: string; excerpt: string }> = [];
+  let recentSessions: Array<{
+    id: string;
+    agent_type: string;
+    title: string;
+    project_name: string;
+    session_updated_at: string;
+  }> = [];
+
   if (license.active) {
-    const [matchedProject, allActive] = await Promise.all([
-      resolveMatchedProject(options?.project),
-      listBrainMemories({ status: 'active', limit: 60 }),
+    const matchedProject = await resolveMatchedProject(options?.project);
+    const [notesList, sessList] = await Promise.all([
+      allowNotes ? listNotes({ pinnedOnly: true, limit: 5 }) : Promise.resolve([]),
+      allowSessions
+        ? listAgentSessions({
+            projectKey: matchedProject?.project_key || 'all',
+            limit: 6,
+          })
+        : Promise.resolve([]),
     ]);
-    pinnedRules = allActive
-      .filter(
-        (m) =>
-          (m.is_pinned || m.kind === 'rule') &&
-          (m.project_key === '' ||
-            (matchedProject && m.project_key === matchedProject.project_key))
+
+    pinnedNotes = notesList
+      .filter((n) =>
+        enforcePolicy && brainSettings
+          ? !isNotePrivate({ tags: n.tags, content: n.content }, brainSettings.privacy_rules)
+          : true
+      )
+      .map((n) => ({
+        id: n.id,
+        title: redactOut(n.title),
+        excerpt: redactOut((n.content || '').slice(0, 220)),
+      }));
+
+    recentSessions = sessList
+      .filter((s) =>
+        enforcePolicy && policy && brainSettings
+          ? isProjectAllowed(s.project_key, policy) &&
+            !isPathBlocked(s.project_cwd, brainSettings.privacy_rules)
+          : true
       )
       .slice(0, 5)
-      .map((m) => ({
-        id: m.id,
-        kind: m.kind,
-        text: m.text,
-        project_name: m.project_name || '通用',
+      .map((s) => ({
+        id: s.id,
+        agent_type: s.agent_type,
+        title: redactOut(s.title),
+        project_name: s.project_name || '通用',
+        session_updated_at: s.session_updated_at,
       }));
   }
 
@@ -1274,17 +1482,18 @@ export async function getWorkingState(options?: { project?: string }): Promise<{
     today,
     active_tasks: tasks.map((t) => ({
       id: t.id,
-      text: t.text,
+      text: redactOut(t.text),
       date: t.date,
       is_pinned: t.is_pinned,
       tag: t.tag_text ?? null,
-      subtasks: t.subtasks.filter((s) => !s.completed).map((s) => s.text),
+      subtasks: t.subtasks.filter((s) => !s.completed).map((s) => redactOut(s.text)),
     })),
     recent_clipboard: clipboard.map((c) => ({
       id: c.id,
-      content: redactHardSecrets(c.content.slice(0, 300)).text,
+      content: redactOut(c.content.slice(0, 300)),
       created_at: c.created_at,
     })),
-    pinned_rules: pinnedRules,
+    pinned_notes: pinnedNotes,
+    recent_sessions: recentSessions,
   };
 }

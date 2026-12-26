@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion, getOrComputeCached } from '@/lib/cache';
 import type { AgentSessionRecord, AgentSourceType } from '@/lib/brain/types';
 import {
   LOCAL_SESSION_ADAPTERS,
@@ -9,8 +10,51 @@ import {
 import { deriveProjectDisplayName, resolveProjectFromCwd } from '@/lib/brain/sessions/project';
 import { parseWebConversationPayload } from '@/lib/brain/sessions/web-import';
 import { getBrainSettings } from '@/lib/brain/settings';
-import { isPathBlocked, redactForExternalLlm } from '@/lib/brain/privacy';
+import { isPathBlocked, redactForExternalLlm, redactHardSecrets } from '@/lib/brain/privacy';
 import { upsertFtsSession } from '@/lib/brain/fts';
+
+/**
+ * 将清洗脱敏后的会话多轮正文拼装为高密度全文索引文本（首尾兼顾，上限 16000 字），
+ * 零 LLM 消耗即可支持 SQLite 双语 FTS5 毫秒级精准搜原话。
+ */
+export function buildSessionIndexBody(turns: TranscriptTurn[], maxChars = 16000): string {
+  if (!Array.isArray(turns) || turns.length === 0) return '';
+  const formatted: string[] = [];
+  for (const t of turns) {
+    const clean = redactHardSecrets((t.text || '').replace(/\s+/g, ' ').trim()).text;
+    if (!clean) continue;
+    const prefix = t.role === 'user' ? '用户：' : 'AI：';
+    formatted.push(`${prefix}${clean.slice(0, 1200)}`);
+  }
+  const joined = formatted.join('\n');
+  if (joined.length <= maxChars) return joined;
+  // 长会话同时保留开头（背景需求）与末尾（最终结论）
+  const headLen = Math.floor(maxChars * 0.45);
+  const tailLen = maxChars - headLen - 6;
+  return `${joined.slice(0, headLen)}\n……\n${joined.slice(-tailLen)}`;
+}
+
+async function readTranscriptBodyForDiscovered(item: {
+  agentType: AgentSourceType;
+  filePath: string;
+  externalId: string;
+  rawTranscript?: string;
+}): Promise<string> {
+  try {
+    let turns: TranscriptTurn[] = [];
+    if (item.agentType === 'web_import') {
+      turns = JSON.parse(item.rawTranscript || '[]') as TranscriptTurn[];
+    } else {
+      const adapter = LOCAL_SESSION_ADAPTERS[item.agentType];
+      if (adapter && item.filePath) {
+        turns = await adapter.readTurns(item.filePath, item.externalId);
+      }
+    }
+    return buildSessionIndexBody(turns);
+  } catch {
+    return '';
+  }
+}
 
 export interface LocalScanPreview {
   totalFound: number;
@@ -20,37 +64,45 @@ export interface LocalScanPreview {
 
 /**
  * 免费版/未激活也可安全执行的本机对话只读预览（只统计数量与标题，不入库、不调用 LLM）。
+ * 内置 30s 进程缓存 + Single-Flight 合并，避免多组件并发重复扫盘。
  */
 export async function previewLocalAgentSessions(
   lookbackDays = -1
 ): Promise<LocalScanPreview> {
-  const sinceMs =
-    lookbackDays <= 0 ? 0 : Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
-  const byAgent: Record<string, number> = {};
-  const all: DiscoveredSession[] = [];
+  return getOrComputeCached({
+    key: `sessions:preview:${lookbackDays}`,
+    ttlMs: 30_000,
+    domains: ['sessions'],
+    loader: async () => {
+      const sinceMs =
+        lookbackDays <= 0 ? 0 : Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
+      const byAgent: Record<string, number> = {};
+      const all: DiscoveredSession[] = [];
 
-  await Promise.all(
-    Object.values(LOCAL_SESSION_ADAPTERS).map(async (adapter) => {
-      try {
-        const list = await adapter.discover({ sinceMs, maxSessions: 300 });
-        byAgent[adapter.agentType] = list.length;
-        all.push(...list);
-      } catch {
-        byAgent[adapter.agentType] = 0;
-      }
-    })
-  );
+      await Promise.all(
+        Object.values(LOCAL_SESSION_ADAPTERS).map(async (adapter) => {
+          try {
+            const list = await adapter.discover({ sinceMs, maxSessions: 300 });
+            byAgent[adapter.agentType] = list.length;
+            all.push(...list);
+          } catch {
+            byAgent[adapter.agentType] = 0;
+          }
+        })
+      );
 
-  all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return {
-    totalFound: all.length,
-    byAgent,
-    recentTitles: all.slice(0, 8).map((s) => ({
-      agentType: s.agentType,
-      title: s.title,
-      updatedAt: s.updatedAt,
-    })),
-  };
+      all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return {
+        totalFound: all.length,
+        byAgent,
+        recentTitles: all.slice(0, 8).map((s) => ({
+          agentType: s.agentType,
+          title: s.title,
+          updatedAt: s.updatedAt,
+        })),
+      };
+    },
+  });
 }
 
 export async function scanLocalAgentSessions(options: {
@@ -70,55 +122,108 @@ export async function scanLocalAgentSessions(options: {
     lookbackDays <= 0 ? 0 : Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
   const maxPerAgent = options.maxPerAgent ?? 300;
 
-  const scannedAgents: AgentSourceType[] = [];
+  const activeEntries = Object.entries(LOCAL_SESSION_ADAPTERS).filter(([agentKey]) => {
+    const agentType = agentKey as Exclude<AgentSourceType, 'web_import'>;
+    return Boolean(options.enabledAgents[agentType]);
+  });
+  const scannedAgents = activeEntries.map(
+    ([agentKey]) => agentKey as Exclude<AgentSourceType, 'web_import'>
+  );
+
+  // 1. 全量并行发现所有已启用的本地 Agent 会话 + 1 次 SQL 预加载全部已有会话元数据
+  const [adapterResults, existingRows] = await Promise.all([
+    Promise.all(
+      activeEntries.map(async ([agentKey, adapter]) => {
+        try {
+          return await adapter.discover({ sinceMs, maxSessions: maxPerAgent });
+        } catch (err) {
+          console.warn(`[brain/scanner] 扫描 ${agentKey} 失败:`, err);
+          return [] as DiscoveredSession[];
+        }
+      })
+    ),
+    db.all<
+      Array<{
+        id: string;
+        agent_type: string;
+        external_id: string;
+        file_path: string;
+        project_cwd: string;
+        project_key: string;
+        project_name: string;
+        title: string;
+        message_count: number;
+        session_updated_at: string;
+        status: string;
+        summary_text?: string;
+      }>
+    >(
+      `SELECT id, agent_type, external_id, file_path, project_cwd, project_key, project_name,
+              title, message_count, session_updated_at, status, summary_text
+       FROM agent_sessions`
+    ),
+  ]);
+
+  const existingMap = new Map<string, (typeof existingRows)[number]>();
+  for (const r of existingRows) {
+    existingMap.set(`${r.agent_type}::${r.external_id}`, r);
+  }
+
   let discovered = 0;
   let created = 0;
   let updated = 0;
   let blocked = 0;
 
-  for (const [agentKey, adapter] of Object.entries(LOCAL_SESSION_ADAPTERS)) {
-    const agentType = agentKey as Exclude<AgentSourceType, 'web_import'>;
-    if (!options.enabledAgents[agentType]) continue;
-    scannedAgents.push(agentType);
-
-    let list: DiscoveredSession[] = [];
-    try {
-      list = await adapter.discover({ sinceMs, maxSessions: maxPerAgent });
-    } catch (err) {
-      console.warn(`[brain/scanner] 扫描 ${agentType} 失败:`, err);
-      continue;
-    }
-
+  const allowedItems: DiscoveredSession[] = [];
+  const uniqueCwds = new Set<string>();
+  for (const list of adapterResults) {
     for (const item of list) {
-      // L2 隐私目录/项目黑名单：命中的本地工作目录永不采集
       if (isPathBlocked(item.projectCwd, settings.privacy_rules)) {
         blocked++;
         continue;
       }
-
       discovered++;
-      const resolved = await resolveProjectFromCwd(item.projectCwd);
-      const projectKey = resolved?.projectKey ?? '';
-      const projectName = resolved?.projectName ?? '';
-      const now = new Date().toISOString();
+      allowedItems.push(item);
+      if (item.projectCwd) uniqueCwds.add(item.projectCwd);
+    }
+  }
 
-      const existing = (await db.get(
-        `SELECT id, message_count, session_updated_at, status, summary_text FROM agent_sessions
-         WHERE agent_type = ? AND external_id = ?`,
-        [item.agentType, item.externalId]
-      )) as
-        | {
-            id: string;
-            message_count: number;
-            session_updated_at: string;
-            status: string;
-            summary_text?: string;
-          }
-        | undefined;
+  // 2. 并行解析唯一工作目录（命中 5 分钟进程缓存，避免数百次重复 .git/config 扫盘）
+  const cwdMap = new Map<string, { projectKey: string; projectName: string }>();
+  await Promise.all(
+    Array.from(uniqueCwds).map(async (cwd) => {
+      const resolved = await resolveProjectFromCwd(cwd);
+      cwdMap.set(cwd, {
+        projectKey: resolved?.projectKey ?? '',
+        projectName: resolved?.projectName ?? '',
+      });
+    })
+  );
+
+  // 3. 脏检查跳过无变更会话，将全部真实新增/更新合并为单次原子事务提交
+  const now = new Date().toISOString();
+  const ftsUpdates: Array<{
+    id: string;
+    project_key: string;
+    project_name: string;
+    agent_type: AgentSourceType;
+    external_id: string;
+    file_path: string;
+    title: string;
+    summary_text?: string;
+    project_cwd: string;
+  }> = [];
+
+  await db.transaction(async (tx) => {
+    for (const item of allowedItems) {
+      const proj = item.projectCwd ? cwdMap.get(item.projectCwd) : undefined;
+      const projectKey = proj?.projectKey ?? '';
+      const projectName = proj?.projectName ?? '';
+      const existing = existingMap.get(`${item.agentType}::${item.externalId}`);
 
       if (!existing) {
         const id = randomUUID();
-        await db.run(
+        await tx.run(
           `INSERT INTO agent_sessions
            (id, agent_type, external_id, file_path, project_cwd, project_key, project_name, title,
             message_count, cursor_offset, session_updated_at, status, created_at, updated_at)
@@ -138,20 +243,33 @@ export async function scanLocalAgentSessions(options: {
             now,
           ]
         );
-        await upsertFtsSession({
+        ftsUpdates.push({
           id,
           project_key: projectKey,
           project_name: projectName,
           agent_type: item.agentType,
+          external_id: item.externalId,
+          file_path: item.filePath,
           title: item.title,
           project_cwd: item.projectCwd,
-        }).catch(() => {});
+        });
         created++;
       } else {
         const hasNewContent =
           item.messageCount > existing.message_count ||
           item.updatedAt > existing.session_updated_at;
-        await db.run(
+        const metadataChanged =
+          hasNewContent ||
+          item.filePath !== existing.file_path ||
+          (item.projectCwd && item.projectCwd !== existing.project_cwd) ||
+          projectKey !== existing.project_key ||
+          projectName !== existing.project_name ||
+          item.title !== existing.title;
+
+        // 无任何字段变更时 0 SQL 写入、0 FTS 写入
+        if (!metadataChanged) continue;
+
+        await tx.run(
           `UPDATE agent_sessions
            SET file_path = ?, project_cwd = COALESCE(NULLIF(?, ''), project_cwd),
                project_key = ?, project_name = ?, title = ?, message_count = ?, session_updated_at = ?,
@@ -173,21 +291,158 @@ export async function scanLocalAgentSessions(options: {
         );
         if (hasNewContent) {
           updated++;
-          await upsertFtsSession({
+          ftsUpdates.push({
             id: existing.id,
             project_key: projectKey,
             project_name: projectName,
             agent_type: item.agentType,
+            external_id: item.externalId,
+            file_path: item.filePath,
             title: item.title,
             summary_text: existing.summary_text || '',
             project_cwd: item.projectCwd,
-          }).catch(() => {});
+          });
         }
       }
     }
+  });
+
+  // 4. 并行读取新增/更新会话的完整清洗正文并单事务写入 FTS5（零 LLM 消耗）
+  if (ftsUpdates.length > 0) {
+    const enriched: Array<{ item: (typeof ftsUpdates)[number]; body: string }> = [];
+    const CONCURRENCY = 8;
+    let idx = 0;
+    const workers = Array.from(
+      { length: Math.min(CONCURRENCY, ftsUpdates.length) },
+      async () => {
+        while (idx < ftsUpdates.length) {
+          const cur = ftsUpdates[idx++];
+          const body = await readTranscriptBodyForDiscovered({
+            agentType: cur.agent_type,
+            filePath: cur.file_path,
+            externalId: cur.external_id,
+          });
+          enriched.push({ item: cur, body });
+        }
+      }
+    );
+    await Promise.all(workers);
+
+    await db.transaction(async () => {
+      for (const { item, body } of enriched) {
+        await upsertFtsSession({
+          id: item.id,
+          project_key: item.project_key,
+          project_name: item.project_name,
+          agent_type: item.agent_type,
+          title: item.title,
+          summary_text: item.summary_text,
+          transcript_text: body,
+          project_cwd: item.project_cwd,
+        }).catch(() => {});
+      }
+    });
+  }
+
+  if (created > 0 || updated > 0) {
+    bumpDomainVersion('sessions');
   }
 
   return { scannedAgents, discovered, created, updated, blocked };
+}
+
+const FTS_SESSIONS_FULLTEXT_KEY = 'fts_sessions_fulltext_v1';
+const globalForFulltext = globalThis as unknown as {
+  __newmindSessionsFulltextReady?: boolean;
+  __newmindSessionsFulltextPromise?: Promise<number> | null;
+};
+
+/**
+ * 一次性自动回填：将已有本地会话的完整清洗正文全部建入 fts_sessions（零 LLM 费用）。
+ */
+export async function ensureSessionsFullTextIndexed(force = false): Promise<number> {
+  if (!force && globalForFulltext.__newmindSessionsFulltextReady) return 0;
+  if (!force && globalForFulltext.__newmindSessionsFulltextPromise) {
+    return globalForFulltext.__newmindSessionsFulltextPromise;
+  }
+
+  const task = (async () => {
+    const db = await getDb();
+    if (!force) {
+      const done = await db.get<{ key: string }>(
+        `SELECT key FROM app_migrations WHERE key = ?`,
+        [FTS_SESSIONS_FULLTEXT_KEY]
+      );
+      if (done?.key === FTS_SESSIONS_FULLTEXT_KEY) {
+        globalForFulltext.__newmindSessionsFulltextReady = true;
+        return 0;
+      }
+    }
+
+    const rows = (await db.all(
+      `SELECT id, agent_type, external_id, file_path, project_cwd, project_key, project_name,
+              title, summary_text, raw_transcript
+       FROM agent_sessions`
+    )) as Array<{
+      id: string;
+      agent_type: AgentSourceType;
+      external_id: string;
+      file_path: string;
+      project_cwd: string;
+      project_key: string;
+      project_name: string;
+      title: string;
+      summary_text: string;
+      raw_transcript: string;
+    }>;
+
+    const prepared: Array<{ row: (typeof rows)[number]; body: string }> = [];
+    const CONCURRENCY = 8;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(CONCURRENCY, rows.length) }, async () => {
+      while (cursor < rows.length) {
+        const row = rows[cursor++];
+        const body = await readTranscriptBodyForDiscovered({
+          agentType: row.agent_type,
+          filePath: row.file_path,
+          externalId: row.external_id,
+          rawTranscript: row.raw_transcript,
+        });
+        prepared.push({ row, body });
+      }
+    });
+    await Promise.all(workers);
+
+    await db.transaction(async () => {
+      for (const { row, body } of prepared) {
+        await upsertFtsSession({
+          id: row.id,
+          project_key: row.project_key,
+          project_name: row.project_name,
+          agent_type: row.agent_type,
+          title: row.title,
+          summary_text: row.summary_text,
+          transcript_text: body,
+          project_cwd: row.project_cwd,
+        }).catch(() => {});
+      }
+      await db.run(
+        `INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, datetime('now'))`,
+        [FTS_SESSIONS_FULLTEXT_KEY]
+      );
+    });
+
+    globalForFulltext.__newmindSessionsFulltextReady = true;
+    bumpDomainVersion('sessions');
+    return prepared.length;
+  })().finally(() => {
+    globalForFulltext.__newmindSessionsFulltextPromise = null;
+  });
+
+  if (!force) {
+    globalForFulltext.__newmindSessionsFulltextPromise = task;
+  }
+  return task;
 }
 
 export async function importWebConversations(params: {
@@ -235,9 +490,11 @@ export async function importWebConversations(params: {
       project_name: projectName,
       agent_type: 'web_import',
       title: conv.title,
+      transcript_text: buildSessionIndexBody(conv.turns),
     }).catch(() => {});
     sessionIds.push(id);
   }
+  bumpDomainVersion('sessions');
 
   return { imported: sessionIds.length, sessionIds };
 }

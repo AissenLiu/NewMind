@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
 import { getLicenseStatus } from '@/lib/license';
 import type { AgentSourceType } from '@/lib/brain/types';
 import { getBrainSettings } from '@/lib/brain/settings';
@@ -9,11 +8,6 @@ import {
   readSessionTranscriptForPreview,
   scanLocalAgentSessions,
 } from '@/lib/brain/sessions/scanner';
-import { distillPendingSessions, distillSessionById } from '@/lib/brain/distiller';
-import {
-  importFromClaudeMem,
-  importFromMagpieMemory,
-} from '@/lib/brain/memory-service';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -27,34 +21,11 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const sessionId = url.searchParams.get('sessionId')?.trim();
     if (sessionId) {
-      const db = await getDb();
-      const [preview, memories] = await Promise.all([
-        readSessionTranscriptForPreview(sessionId, 80).catch(() => null),
-        db.all<
-          Array<{
-            id: string;
-            project_key: string;
-            project_name: string;
-            kind: string;
-            status: string;
-            text: string;
-            why: string;
-            source_excerpt: string;
-            created_at: string;
-          }>
-        >(
-          `SELECT id, project_key, project_name, kind, status, text, why, source_excerpt, created_at
-           FROM brain_memories
-           WHERE source_session_id = ?
-           ORDER BY created_at DESC`,
-          [sessionId]
-        ),
-      ]);
+      const preview = await readSessionTranscriptForPreview(sessionId, 80).catch(() => null);
       return NextResponse.json({
         session: preview?.session ?? null,
         totalTurns: preview?.totalTurns ?? 0,
         turns: preview?.turns ?? [],
-        memories,
       });
     }
 
@@ -96,23 +67,6 @@ export async function POST(request: Request) {
       return NextResponse.json(result);
     }
 
-    if (action === 'distill_one') {
-      const sessionId = String(body?.sessionId || '').trim();
-      if (!sessionId) {
-        return NextResponse.json({ error: '缺少 sessionId' }, { status: 400 });
-      }
-      const result = await distillSessionById(sessionId);
-      return NextResponse.json(result);
-    }
-
-    if (action === 'distill') {
-      const result = await distillPendingSessions({
-        maxSessions: typeof body?.maxSessions === 'number' ? body.maxSessions : 5,
-        scanFirst: body?.scanFirst !== false,
-      });
-      return NextResponse.json(result);
-    }
-
     if (action === 'import_web') {
       const rawText = String(body?.rawText || '');
       const result = await importWebConversations({
@@ -121,16 +75,6 @@ export async function POST(request: Request) {
         projectKey: typeof body?.projectKey === 'string' ? body.projectKey : '',
       });
       return NextResponse.json(result, { status: 201 });
-    }
-
-    if (action === 'import_magpie') {
-      const result = await importFromMagpieMemory();
-      return NextResponse.json(result);
-    }
-
-    if (action === 'import_claudemem') {
-      const result = await importFromClaudeMem();
-      return NextResponse.json(result);
     }
 
     return NextResponse.json({ error: `不支持的 action：${action}` }, { status: 400 });

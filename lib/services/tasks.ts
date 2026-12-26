@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion } from '@/lib/cache';
 import { deleteFtsTask, upsertFtsTask } from '@/lib/brain/fts';
 import {
   compareTaskGroupDateDesc,
@@ -198,6 +199,7 @@ export async function createTask(input: TaskInput): Promise<TaskRecord> {
   const created = await getTask(id);
   if (!created) throw new Error('创建待办后无法读回记录');
   await upsertFtsTask(created).catch(() => {});
+  bumpDomainVersion('tasks');
   return created;
 }
 
@@ -256,6 +258,7 @@ export async function updateTask(id: string, patch: TaskPatch): Promise<TaskReco
   const updated = await getTask(id);
   if (updated) {
     await upsertFtsTask(updated).catch(() => {});
+    bumpDomainVersion('tasks');
   }
   return updated;
 }
@@ -269,6 +272,7 @@ export async function deleteTask(id: string): Promise<boolean> {
   const result = await db.run('DELETE FROM tasks WHERE id = ?', [id]);
   if ((result.changes ?? 0) > 0) {
     await deleteFtsTask(id).catch(() => {});
+    bumpDomainVersion('tasks');
     return true;
   }
   return false;

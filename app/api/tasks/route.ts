@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion } from '@/lib/cache';
 import { upsertFtsTask } from '@/lib/brain/fts';
 import { compareTaskGroupDateDesc } from '@/lib/taskDates';
 import { parseSubtasks, serializeSubtasks } from '@/lib/taskTypes';
@@ -146,6 +147,7 @@ export async function POST(req: NextRequest) {
       tag_text: tag_text || null,
       subtasks: parsedSubtasks,
     }).catch(() => {});
+    bumpDomainVersion('tasks');
 
     return NextResponse.json(
       {

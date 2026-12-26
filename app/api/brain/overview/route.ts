@@ -1,13 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { getOrComputeCached } from '@/lib/cache';
 import { getLicenseStatus } from '@/lib/license';
 import { getBrainSettings } from '@/lib/brain/settings';
-import {
-  detectPromotionSuggestions,
-  listBrainMemories,
-  listBrainProjects,
-} from '@/lib/brain/memory-service';
-import { getLatestDreamLog } from '@/lib/brain/dreamer';
+import { listBrainProjects } from '@/lib/brain/sessions/project';
 import { previewLocalAgentSessions } from '@/lib/brain/sessions/scanner';
 import {
   parseOrInferTraceSummary,
@@ -29,11 +25,16 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const wantPreview = url.searchParams.get('preview') === '1';
 
-    const [db, license, settings] = await Promise.all([
-      getDb(),
-      getLicenseStatus(),
-      getBrainSettings(),
-    ]);
+    const payload = await getOrComputeCached({
+      key: `api:brain:overview:${wantPreview ? 'preview' : 'std'}`,
+      ttlMs: 4_000,
+      domains: ['license', 'brain_settings', 'brain', 'sessions', 'tasks', 'notes', 'kb', 'mcp'],
+      loader: async () => {
+        const [db, license, settings] = await Promise.all([
+          getDb(),
+          getLicenseStatus(),
+          getBrainSettings(),
+        ]);
 
     // 按本机时区零点换算为 SQLite UTC 时间字符串，避免 UTC 跨日导致「今日调用」不准
     const localMidnight = new Date();
@@ -42,7 +43,6 @@ export async function GET(request: Request) {
     const todayStartMs = localMidnight.getTime();
 
     const [
-      memCounts,
       sessCounts,
       sessByAgentRows,
       mcpCountRow,
@@ -52,18 +52,8 @@ export async function GET(request: Request) {
       kbCountRow,
       kbDocsCountRow,
     ] = await Promise.all([
-      db.get<{ active: number; candidate: number; archived: number }>(
-        `SELECT
-           SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
-           SUM(CASE WHEN status = 'candidate' THEN 1 ELSE 0 END) AS candidate,
-           SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS archived
-         FROM brain_memories`
-      ),
-      db.get<{ total: number; pending: number }>(
-        `SELECT
-           COUNT(*) AS total,
-           SUM(CASE WHEN status IN ('discovered', 'error') THEN 1 ELSE 0 END) AS pending
-         FROM agent_sessions`
+      db.get<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM agent_sessions`
       ),
       db.all<Array<{ agent_type: string; count: number }>>(
         `SELECT agent_type, COUNT(*) AS count FROM agent_sessions GROUP BY agent_type`
@@ -250,52 +240,42 @@ export async function GET(request: Request) {
           b.totalRecentCalls - a.totalRecentCalls
       );
 
-    const [projects, latestDream, promotions, pendingCandidates, localPreview] = await Promise.all([
+    const [projects, localPreview] = await Promise.all([
       license.active ? listBrainProjects() : Promise.resolve([]),
-      license.active ? getLatestDreamLog() : Promise.resolve(null),
-      license.active ? detectPromotionSuggestions() : Promise.resolve([]),
-      license.active
-        ? listBrainMemories({ status: 'candidate', limit: 8 })
-        : Promise.resolve([]),
       !license.active || wantPreview ? previewLocalAgentSessions(-1) : Promise.resolve(null),
     ]);
 
-    return NextResponse.json({
-      proActive: license.active,
-      counts: {
-        activeMemories: Number(memCounts?.active || 0),
-        candidateMemories: Number(memCounts?.candidate || 0),
-        archivedMemories: Number(memCounts?.archived || 0),
-        sessionsTotal: Number(sessCounts?.total || 0),
-        sessionsPending: Number(sessCounts?.pending || 0),
-        todayMcpCalls: Number(mcpCountRow?.count || 0),
-        projectsCount: projects.length,
-        activeTasks: Number(tasksCountRow?.count || 0),
-        notesTotal: Number(notesCountRow?.count || 0),
-        kbTotal: Number(kbCountRow?.count || 0),
-        kbDocsTotal: Number(kbDocsCountRow?.count || 0),
-      },
-      mcpStats: {
-        todayCalls: Number(mcpCountRow?.count || 0),
-        todayKnowledgeHits,
-        avgDurationMs: mcpCountRow?.avg_ms ? Math.round(Number(mcpCountRow.avg_ms)) : 0,
-        todayErrors: Number(mcpCountRow?.errors || 0),
-      },
-      sessionsByAgent,
-      mcpClients,
-      recentMcpLogs: enrichedLogs,
-      pendingCandidates,
-      projects,
-      latestDream,
-      promotions,
-      localPreview,
-      settings: {
-        auto_distill_enabled: settings.auto_distill_enabled,
-        dream_enabled: settings.dream_enabled,
-        dream_last_run_at: settings.dream_last_run_at,
-        privacy_redact_enabled: settings.privacy_redact_enabled,
+        return {
+          proActive: license.active,
+          counts: {
+            sessionsTotal: Number(sessCounts?.total || 0),
+            todayMcpCalls: Number(mcpCountRow?.count || 0),
+            projectsCount: projects.length,
+            activeTasks: Number(tasksCountRow?.count || 0),
+            notesTotal: Number(notesCountRow?.count || 0),
+            kbTotal: Number(kbCountRow?.count || 0),
+            kbDocsTotal: Number(kbDocsCountRow?.count || 0),
+          },
+          mcpStats: {
+            todayCalls: Number(mcpCountRow?.count || 0),
+            todayKnowledgeHits,
+            avgDurationMs: mcpCountRow?.avg_ms ? Math.round(Number(mcpCountRow.avg_ms)) : 0,
+            todayErrors: Number(mcpCountRow?.errors || 0),
+          },
+          sessionsByAgent,
+          mcpClients,
+          recentMcpLogs: enrichedLogs,
+          projects,
+          localPreview,
+          settings: {
+            privacy_redact_enabled: settings.privacy_redact_enabled,
+            access_policy: settings.access_policy,
+          },
+        };
       },
     });
+
+    return NextResponse.json(payload);
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : '获取 Context 状态失败' },

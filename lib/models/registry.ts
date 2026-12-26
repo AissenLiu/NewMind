@@ -67,7 +67,7 @@ export const AI_SCENE_META: Record<
 > = {
   chat_main: {
     label: '对话模型',
-    description: '待办拆解、笔记润色、记忆提炼、知识库问答与个人百科统一使用',
+    description: '待办拆解、笔记润色、知识库问答与知识库百科图谱统一使用',
     modelType: 'chat',
   },
   brain_distill: {

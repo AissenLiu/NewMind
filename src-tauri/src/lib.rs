@@ -1,9 +1,11 @@
+mod updater;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 const ICON_GRAPHITE: &[u8] = include_bytes!("../icons/variants/graphite.png");
 const ICON_PORCELAIN: &[u8] = include_bytes!("../icons/variants/porcelain.png");
@@ -65,8 +67,17 @@ fn set_app_icon(app: AppHandle, icon_id: String) -> Result<(), String> {
 
 // 全局持有 Node.js 子进程句柄
 static SERVER_PROCESS: Mutex<Option<std::process::Child>> = Mutex::new(None);
-// 仅在托盘点击「彻底退出」或系统真正退出时置为 true
+// 仅在托盘点击「彻底退出」或自动更新重启时置为 true
 static SHOULD_QUIT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn prepare_for_update_shutdown() {
+    SHOULD_QUIT.store(true, Ordering::SeqCst);
+    kill_server_process();
+}
+
+pub(crate) fn reset_quit_flag() {
+    SHOULD_QUIT.store(false, Ordering::SeqCst);
+}
 
 fn kill_server_process() {
     if let Ok(mut guard) = SERVER_PROCESS.lock() {
@@ -106,14 +117,15 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// 轮询等待服务器端口就绪
+/// 轮询等待服务器端口就绪（25ms 高频检测，消除 500ms 冷启动空等）
 #[cfg(not(debug_assertions))]
 fn wait_for_server(port: u16, max_attempts: u32) -> bool {
-    for _ in 0..max_attempts {
+    let attempts = max_attempts.saturating_mul(20);
+    for _ in 0..attempts {
         if std::net::TcpStream::connect(format!("127.0.0.1:{}", port)).is_ok() {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
     false
 }
@@ -347,16 +359,23 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init());
 
-    // 桌面端单实例锁：重复双击直接唤起已有主窗口，防止抢占固定 MCP 端口 38749
+    // 桌面端单实例锁 + 自动更新插件
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                show_main_window(app);
+            }))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     let app = builder
-        .invoke_handler(tauri::generate_handler![set_app_icon])
+        .invoke_handler(tauri::generate_handler![
+            set_app_icon,
+            updater::get_app_version,
+            updater::check_for_update,
+            updater::install_available_update
+        ])
         .setup(move |app| {
             // ── 生产模式：启动内嵌 Next.js 服务器 ─────────────────────────
             #[cfg(not(debug_assertions))]
@@ -384,8 +403,9 @@ pub fn run() {
 
             // ── 系统托盘：常驻保活提醒、剪切板与 MCP 服务 ────────────────
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let update_item = MenuItem::with_id(app, "check_update", "检查更新...", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "彻底退出", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &update_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .tooltip("NewMind")
@@ -393,6 +413,10 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app_handle, event| match event.id.as_ref() {
                     "show" => show_main_window(app_handle),
+                    "check_update" => {
+                        show_main_window(app_handle);
+                        let _ = app_handle.emit("updater://open-check", ());
+                    }
                     "quit" => {
                         SHOULD_QUIT.store(true, Ordering::SeqCst);
                         kill_server_process();

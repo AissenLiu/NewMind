@@ -1,13 +1,5 @@
-import { Suspense } from 'react';
-import ContextGate from '@/components/context/ContextGate';
-import ContextMemoryView from '@/components/context/ContextMemoryView';
+import { redirect } from 'next/navigation';
 
-export default function ContextMemoryPage() {
-  return (
-    <ContextGate>
-      <Suspense>
-        <ContextMemoryView />
-      </Suspense>
-    </ContextGate>
-  );
+export default function ContextMemoryRedirectPage() {
+  redirect('/context');
 }

@@ -15,6 +15,8 @@ import {
   detectMcpClientFromRequest,
   runWithMcpClientContext,
 } from '@/lib/mcp/client-context';
+import { recordToolCall } from '@/lib/mcp/audit';
+import { getBrainSettings } from '@/lib/brain/settings';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -63,8 +65,45 @@ async function handle(request: Request): Promise<Response> {
 
   if (rejected) return rejected;
 
-  const profile = resolveProfile(request);
   const clientName = detectMcpClientFromRequest(request);
+  const settings = await getBrainSettings().catch(() => null);
+  const policy = settings?.access_policy;
+
+  if (policy && !policy.mcp_enabled) {
+    void recordToolCall({
+      tool_name: 'mcp_gate',
+      args: { method: request.method },
+      result_summary: {
+        action_label: 'MCP 服务已暂停（拦截）',
+        layers_hit: [],
+        hit_count: 0,
+        items: [],
+      },
+      ok: false,
+      error: 'NewMind MCP 服务已在权限管控中暂停',
+      duration_ms: 0,
+      client_origin: clientName,
+    });
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        error: {
+          code: -32003,
+          message: 'NewMind MCP 服务已在权限管控中暂停，请在 Context「权限管控」中重新开启。',
+        },
+        id: null,
+      }),
+      {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
+  }
+
+  let profile = resolveProfile(request);
+  if (policy?.write_mode === 'disabled') {
+    profile = 'readonly';
+  }
   let requestOrigin: string | undefined;
   try {
     requestOrigin = new URL(request.url).origin;

@@ -22,12 +22,15 @@ import {
 } from 'lucide-react';
 import { useCommands } from '@/hooks/useCommands';
 import { useNow } from '@/hooks/useNow';
+import dynamic from 'next/dynamic';
 import RightSidebar from '@/components/RightSidebar';
-import ReminderModal, { TaskReminderData } from '@/components/ReminderModal';
 import TaskAccordionDetail from '@/components/TaskAccordionDetail';
 import OverdueRolloverBanner from '@/components/OverdueRolloverBanner';
-import AiExtractModal from '@/components/AiExtractModal';
 import AppleCheckbox from '@/components/AppleCheckbox';
+import type { TaskReminderData } from '@/components/ReminderModal';
+
+const ReminderModal = dynamic(() => import('@/components/ReminderModal'), { ssr: false });
+const AiExtractModal = dynamic(() => import('@/components/AiExtractModal'), { ssr: false });
 import {
   compareTaskGroupDateDesc,
   formatTaskGroupDate,

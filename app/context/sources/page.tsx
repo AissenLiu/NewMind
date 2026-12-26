@@ -1,13 +1,14 @@
-import { Suspense } from 'react';
-import ContextGate from '@/components/context/ContextGate';
-import ContextSourcesView from '@/components/context/ContextSourcesView';
+import { redirect } from 'next/navigation';
 
-export default function ContextSourcesPage() {
-  return (
-    <ContextGate>
-      <Suspense fallback={null}>
-        <ContextSourcesView />
-      </Suspense>
-    </ContextGate>
-  );
+export default async function ContextSourcesRedirectPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = await searchParams;
+  const sessionId = typeof sp.sessionId === 'string' ? sp.sessionId.trim() : '';
+  if (sessionId) {
+    redirect(`/context?sessions=1&sessionId=${encodeURIComponent(sessionId)}`);
+  }
+  redirect('/context?sessions=1');
 }

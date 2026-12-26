@@ -1,15 +1,35 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
-import { ArrowUpRight, CheckCircle2, Loader2, Plug, Radar, Search, Sparkles, X } from 'lucide-react';
+import dynamic from 'next/dynamic';
+import { useSearchParams } from 'next/navigation';
+import { Activity, Loader2, Plug, Radar, Shield } from 'lucide-react';
 import type { McpTraceLayer, McpTraceSummary } from '@/lib/mcp/audit';
+import type { McpAccessPolicy } from '@/lib/brain/types';
+import { summarizeAccessPolicy } from '@/lib/brain/access';
 import ContextFlowCanvas, {
   LAYER_SHORT_LABEL,
   type ActiveRouteTrace,
   type FlowAgentNode,
   type FlowSourceNode,
 } from '@/components/context/ContextFlowCanvas';
+import { openContextConnectModal } from '@/components/context/ContextConnectModal';
+import {
+  CONTEXT_ACCESS_UPDATED_EVENT,
+  openContextAccessModal,
+} from '@/components/context/ContextAccessModal';
+import type { ContextOverlayMode } from '@/components/context/ContextSessionsModal';
+import type { ObserveTab } from '@/components/context/ContextObserveView';
+
+const ContextSessionsModal = dynamic(
+  () => import('@/components/context/ContextSessionsModal'),
+  { ssr: false }
+);
+
+const ContextObserveView = dynamic(
+  () => import('@/components/context/ContextObserveView'),
+  { ssr: false }
+);
 
 type McpClientTelemetry = {
   client: string;
@@ -41,8 +61,6 @@ type McpTraceLog = {
 
 type OverviewPayload = {
   counts: {
-    activeMemories: number;
-    candidateMemories: number;
     sessionsTotal: number;
     todayMcpCalls: number;
     projectsCount: number;
@@ -51,14 +69,12 @@ type OverviewPayload = {
     kbTotal: number;
     kbDocsTotal: number;
   };
-  mcpStats: {
-    todayCalls: number;
-    todayKnowledgeHits: number;
-    avgDurationMs: number;
-    todayErrors: number;
-  };
   mcpClients: McpClientTelemetry[];
   recentMcpLogs: McpTraceLog[];
+  settings?: {
+    privacy_redact_enabled?: boolean;
+    access_policy?: McpAccessPolicy;
+  };
 };
 
 function nameToClientKey(name: string): string {
@@ -72,53 +88,45 @@ function nameToClientKey(name: string): string {
 }
 
 export default function ContextOverview() {
+  const searchParams = useSearchParams();
   const [data, setData] = useState<OverviewPayload | null>(null);
+  const [overlayMode, setOverlayMode] = useState<ContextOverlayMode>(null);
+  const [overlaySessionId, setOverlaySessionId] = useState<string | null>(null);
+  const [observeOpen, setObserveOpen] = useState(false);
+  const [observeClient, setObserveClient] = useState<string | null>(null);
+  const [observeTab, setObserveTab] = useState<ObserveTab>('calls');
   const [loading, setLoading] = useState(true);
-  const [ingesting, setIngesting] = useState(false);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(true);
-  const [quickQuery, setQuickQuery] = useState('');
-  const [quickTesting, setQuickTesting] = useState(false);
-  const [quickHitText, setQuickHitText] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
 
-  useEffect(() => {
-    try {
-      setOnboardingDismissed(localStorage.getItem('newmind-context-onboarding-dismissed') === '1');
-    } catch {
-      setOnboardingDismissed(false);
-    }
+  const openObserveModal = useCallback((client?: string | null, tab: ObserveTab = 'calls') => {
+    setObserveClient(client ?? null);
+    setObserveTab(tab);
+    setObserveOpen(true);
   }, []);
 
-  const dismissOnboarding = () => {
-    setOnboardingDismissed(true);
-    try {
-      localStorage.setItem('newmind-context-onboarding-dismissed', '1');
-    } catch {}
-  };
+  const closeObserveModal = useCallback(() => {
+    setObserveOpen(false);
+    setObserveClient(null);
+  }, []);
 
-  const handleQuickTestRecall = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!quickQuery.trim()) return;
-    try {
-      setQuickTesting(true);
-      const res = await fetch('/api/brain/recall', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: quickQuery.trim(), limit: 5 }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || '试搜失败');
-      setQuickHitText(
-        json.total > 0
-          ? `命中 ${json.total} 条相关上下文`
-          : '暂未命中，先点左方「同步上下文」再试'
-      );
-    } catch (err) {
-      setQuickHitText(err instanceof Error ? err.message : '试搜失败');
-    } finally {
-      setQuickTesting(false);
+  useEffect(() => {
+    const sessId = searchParams.get('sessionId')?.trim();
+    if (sessId) {
+      setOverlaySessionId(sessId);
+      setOverlayMode('sessions');
+    } else if (searchParams.get('sessions') === '1') {
+      setOverlayMode('sessions');
+    } else if (searchParams.get('privacy') === '1') {
+      setOverlayMode('privacy');
+    } else if (searchParams.get('observe') === '1') {
+      const client = searchParams.get('client')?.trim() || null;
+      const tab: ObserveTab = searchParams.get('tab') === 'engine' ? 'engine' : 'calls';
+      setObserveClient(client);
+      setObserveTab(tab);
+      setObserveOpen(true);
     }
-  };
+  }, [searchParams]);
+  const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -127,9 +135,9 @@ export default function ContextOverview() {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch('/api/brain/overview');
-      if (res.ok) {
-        setData((await res.json()) as OverviewPayload);
+      const ovRes = await fetch('/api/brain/overview');
+      if (ovRes.ok) {
+        setData((await ovRes.json()) as OverviewPayload);
       }
     } finally {
       setLoading(false);
@@ -144,31 +152,34 @@ export default function ContextOverview() {
         void load();
       }
     }, 6000);
-    return () => window.clearInterval(timer);
+    const onPolicyUpdated = () => {
+      void load();
+    };
+    window.addEventListener(CONTEXT_ACCESS_UPDATED_EVENT, onPolicyUpdated);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener(CONTEXT_ACCESS_UPDATED_EVENT, onPolicyUpdated);
+    };
   }, [load]);
 
-  const handleQuickIngestAll = async () => {
+  const handleScanSessions = async () => {
     try {
-      setIngesting(true);
-      const res = await fetch('/api/brain/ingest', {
+      setScanning(true);
+      const res = await fetch('/api/brain/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: 'all' }),
+        body: JSON.stringify({ action: 'scan' }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || '入库失败');
+      if (!res.ok) throw new Error(json?.error || '扫描失败');
       await load();
-      const results = (json.results || []) as Array<{
-        memoriesCreated?: number;
-        candidatesCreated?: number;
-      }>;
-      const m = results.reduce((s, r) => s + (r.memoriesCreated || 0), 0);
-      const c = results.reduce((s, r) => s + (r.candidatesCreated || 0), 0);
-      showToast(`同步完成：新增 ${m} 条生效记忆，${c} 条待确认`);
+      showToast(
+        `扫描完成：共 ${json.discovered} 段本机对话（新增 ${json.created}，更新 ${json.updated}）`
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '同步失败');
+      showToast(err instanceof Error ? err.message : '扫描失败');
     } finally {
-      setIngesting(false);
+      setScanning(false);
     }
   };
 
@@ -178,37 +189,40 @@ export default function ContextOverview() {
       {
         id: 'tasks',
         label: '待办',
-        sublabel: '日常行动与优先级',
+        sublabel: '实时可搜 · 工作状态',
         count: data.counts.activeTasks,
         unit: '未完',
-        href: '/context/sources?source=tasks',
+        href: '/',
         active: data.counts.activeTasks > 0,
       },
       {
         id: 'notes',
         label: '笔记',
-        sublabel: '沉淀的个人经验',
+        sublabel: '实时可搜 · 个人经验',
         count: data.counts.notesTotal,
         unit: '篇',
-        href: '/context/sources?source=notes',
+        href: '/notes',
         active: data.counts.notesTotal > 0,
       },
       {
         id: 'kb',
         label: '知识库',
-        sublabel: '外部文档与参考资料',
+        sublabel: '实时可搜 · 文档参考',
         count: data.counts.kbDocsTotal,
         unit: '文档',
-        href: '/context/sources?source=kb',
+        href: '/knowledge',
         active: data.counts.kbDocsTotal > 0 || data.counts.kbTotal > 0,
       },
       {
         id: 'sessions',
         label: 'AI 会话',
-        sublabel: '本机 AI 聊天记录',
+        sublabel: '自动扫描 · 点击浏览对话',
         count: data.counts.sessionsTotal,
         unit: '段',
-        href: '/context/sources?source=sessions',
+        onClick: () => {
+          setOverlaySessionId(null);
+          setOverlayMode('sessions');
+        },
         active: data.counts.sessionsTotal > 0,
       },
     ];
@@ -266,179 +280,112 @@ export default function ContextOverview() {
   }
 
   const hasLiveTraffic = activeAgents.some((a) => a.status === 'live');
+  const totalIndexedItems =
+    data.counts.activeTasks +
+    data.counts.notesTotal +
+    data.counts.kbDocsTotal +
+    data.counts.sessionsTotal;
 
   return (
     <div className="flex h-full w-full flex-col bg-[var(--surface-canvas)] overflow-hidden">
       {/* 极简透明感顶栏 */}
       <header className="h-14 px-7 border-b border-[var(--border-hairline)] flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900">
-            Context 概览
+          <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900 shrink-0">
+            上下文网关
           </h1>
-          <span className="h-3.5 w-[1px] bg-[var(--border-hairline)]" />
+          <span className="h-3.5 w-[1px] bg-[var(--border-hairline)] shrink-0" />
           <span className="text-[12px] text-gray-400 truncate">
-            个人上下文汇总与外部 AI 路由流向
+            四类本地数据实时全文索引 · 统一 MCP 出口
           </span>
           {toast && (
-            <span className="ml-2 text-[11.5px] text-gray-500 truncate">· {toast}</span>
+            <span className="ml-1 text-[11.5px] text-emerald-600 dark:text-emerald-400 truncate">
+              · {toast}
+            </span>
           )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={handleQuickIngestAll}
-            disabled={ingesting}
+            onClick={handleScanSessions}
+            disabled={scanning}
             className="apple-btn-secondary h-8 px-3 text-[12px]"
           >
-            {ingesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            同步上下文
+            {scanning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Radar className="h-3.5 w-3.5" />
+            )}
+            {scanning ? '扫描中…' : '扫描新对话'}
           </button>
-          <Link
-            href="/context/connect"
+          <button
+            type="button"
+            onClick={() => openObserveModal()}
+            className="apple-btn-secondary h-8 px-3 text-[12px]"
+          >
+            <Activity className="h-3.5 w-3.5" />
+            调用记录
+          </button>
+          {(() => {
+            const policy = data.settings?.access_policy;
+            const summary = policy ? summarizeAccessPolicy(policy) : null;
+            const isPaused = policy ? !policy.mcp_enabled : false;
+            return (
+              <button
+                type="button"
+                onClick={openContextAccessModal}
+                className={`apple-btn-secondary h-8 px-3 text-[12px] ${
+                  isPaused ? 'border-red-500/40 text-red-600 dark:text-red-400' : ''
+                }`}
+              >
+                <Shield className="h-3.5 w-3.5" />
+                <span>{summary?.restricted ? summary.label : '权限管控'}</span>
+                {summary?.restricted && (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isPaused ? 'bg-red-500' : 'bg-amber-500'
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })()}
+          <button
+            type="button"
+            onClick={openContextConnectModal}
             className="apple-btn-primary h-8 px-3 text-[12px]"
           >
             <Plug className="h-3.5 w-3.5" />
             接入外部 AI
-          </Link>
+          </button>
         </div>
       </header>
 
       {/* 主舞台（空态引导采用自然流排版，绝不遮挡画布） */}
       <div className="relative flex-1 flex flex-col min-h-0 overflow-y-auto">
-        {!onboardingDismissed &&
-          data.counts.activeMemories === 0 &&
-          activeAgents.length === 0 && (
-            <div className="mx-6 mt-4 shrink-0">
-              <div className="mx-auto max-w-[1000px] rounded-2xl border border-gray-900/12 dark:border-white/15 bg-[var(--surface-elevated)] p-4 shadow-xs">
-                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)]">
-                  <div className="flex items-center gap-2 text-[12.5px] font-semibold text-gray-900">
-                    <Sparkles className="h-3.5 w-3.5 text-gray-500" />
-                    3 步开启个人 AI 上下文中心（无需配置 API Key 也可先体验）
-                  </div>
-                  <button
-                    type="button"
-                    onClick={dismissOnboarding}
-                    className="text-gray-400 hover:text-gray-900"
-                    title="收起引导"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {/* Step 1 */}
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2.5">
-                    <div>
-                      <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
-                        <span>STEP 01</span>
-                        {data.counts.sessionsTotal > 0 && (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                        )}
-                      </div>
-                      <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
-                        汇总本机工作上下文
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-gray-500 leading-relaxed">
-                        已发现 {data.counts.sessionsTotal} 段 AI 对话、{data.counts.notesTotal} 篇笔记、{data.counts.activeTasks} 条待办。
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={ingesting}
-                        onClick={handleQuickIngestAll}
-                        className="apple-btn-primary h-7 px-2.5 text-[11px] flex-1 justify-center"
-                      >
-                        {ingesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Radar className="h-3 w-3" />}
-                        同步上下文
-                      </button>
-                      <Link
-                        href="/context/sources"
-                        className="apple-btn-secondary h-7 px-2 text-[11px]"
-                      >
-                        管理来源
-                      </Link>
-                    </div>
-                  </div>
-
-                  {/* Step 2 */}
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2.5">
-                    <div>
-                      <div className="flex items-center justify-between text-[11px] font-mono text-gray-400">
-                        <span>STEP 02</span>
-                        {activeAgents.length > 0 && (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                        )}
-                      </div>
-                      <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
-                        一句话接入外部 AI
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-gray-500 leading-relaxed">
-                        复制一句接入提示词发给 Claude Code / Cursor / Antigravity / Codex，让 AI 自己完成配置。
-                      </p>
-                    </div>
-                    <Link
-                      href="/context/connect"
-                      className="apple-btn-secondary h-7 px-2.5 text-[11px] justify-center"
-                    >
-                      <Plug className="h-3 w-3" />
-                      前往接入 →
-                    </Link>
-                  </div>
-
-                  {/* Step 3 */}
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-3 flex flex-col justify-between gap-2">
-                    <div>
-                      <div className="text-[11px] font-mono text-gray-400">STEP 03</div>
-                      <div className="mt-1 text-[12.5px] font-semibold text-gray-900">
-                        试搜验证命中效果
-                      </div>
-                    </div>
-                    <form onSubmit={handleQuickTestRecall} className="space-y-1.5">
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          value={quickQuery}
-                          onChange={(e) => setQuickQuery(e.target.value)}
-                          placeholder="搜一条待办或笔记关键词..."
-                          className="apple-input h-7 text-[11.5px] flex-1"
-                        />
-                        <button
-                          type="submit"
-                          disabled={quickTesting || !quickQuery.trim()}
-                          className="apple-btn-primary h-7 px-2.5 text-[11px] shrink-0"
-                        >
-                          {quickTesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />}
-                        </button>
-                      </div>
-                      {quickHitText && (
-                        <div className="text-[10.5px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
-                          {quickHitText}
-                        </div>
-                      )}
-                    </form>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
         <ContextFlowCanvas
           sources={flowSources}
           agents={activeAgents}
           lake={{
-            activeMemories: data.counts.activeMemories,
-            candidateMemories: data.counts.candidateMemories,
+            totalIndexedItems,
             projectsCount: data.counts.projectsCount,
             todayMcpCalls: data.counts.todayMcpCalls,
             hasLiveTraffic,
           }}
           activeTrace={latestTrace}
+          onOpenObserve={(client) => openObserveModal(client)}
         />
       </div>
 
       {/* 底部极简实时状态 HUD 条 */}
       <footer className="h-12 px-7 border-t border-[var(--border-hairline)] bg-[var(--surface-inspector)]/85 backdrop-blur-md flex items-center justify-between gap-4 shrink-0 text-[11.5px]">
-        <div className="flex items-center gap-2 min-w-0 flex-1 text-gray-500">
+        <button
+          type="button"
+          onClick={() => openObserveModal(latestTrace?.client)}
+          className="flex items-center gap-2 min-w-0 flex-1 text-left text-gray-500 hover:text-gray-900 transition-colors cursor-pointer"
+          title="点击查看完整 MCP 调用记录"
+        >
           <span
             className={`h-1.5 w-1.5 rounded-full shrink-0 ${
               latestTrace
@@ -478,44 +425,51 @@ export default function ContextOverview() {
               MCP 服务就绪 · 接入外部 AI 后这里会实时显示每次检索与命中记录
             </p>
           )}
-        </div>
+        </button>
 
         <div className="flex items-center gap-5 shrink-0">
-          <div className="hidden md:flex items-center gap-4 font-mono text-[11px] text-gray-400 tabular-nums">
-            <span>
-              今日调用 <strong className="text-gray-900 font-semibold">{data.mcpStats.todayCalls}</strong>
-            </span>
-            <span>
-              获取知识{' '}
-              <strong className="text-gray-900 font-semibold">
-                {data.mcpStats.todayKnowledgeHits}
-              </strong>{' '}
-              条
-            </span>
-            {data.mcpStats.avgDurationMs > 0 && (
-              <span>
-                均耗时{' '}
-                <strong className="text-gray-900 font-semibold">
-                  {data.mcpStats.avgDurationMs}ms
-                </strong>
-              </span>
-            )}
-            {data.mcpStats.todayErrors > 0 && (
-              <span className="text-red-500">
-                异常 <strong>{data.mcpStats.todayErrors}</strong>
-              </span>
-            )}
-          </div>
-
-          <Link
-            href="/context/observe"
-            className="inline-flex items-center gap-1 font-medium text-gray-700 hover:text-gray-900 transition-colors"
+          <button
+            type="button"
+            onClick={() => setOverlayMode('privacy')}
+            className="inline-flex items-center gap-1 text-gray-500 hover:text-gray-900 transition-colors cursor-pointer"
           >
-            观测详情
-            <ArrowUpRight className="h-3.5 w-3.5" />
-          </Link>
+            隐私与规则
+          </button>
         </div>
       </footer>
+
+      {overlayMode && (
+        <ContextSessionsModal
+          mode={overlayMode}
+          initialSessionId={overlaySessionId}
+          onClose={() => {
+            setOverlayMode(null);
+            setOverlaySessionId(null);
+          }}
+          onDataChanged={() => void load()}
+        />
+      )}
+
+      {observeOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/28 backdrop-blur-sm p-4 sm:p-6 animate-apple-backdrop"
+          onClick={closeObserveModal}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="MCP 调用记录与后台状态"
+            onClick={(e) => e.stopPropagation()}
+            className="apple-sheet animate-apple-sheet flex flex-col w-full max-w-6xl h-[min(88vh,780px)] overflow-hidden bg-[var(--surface-canvas)]"
+          >
+            <ContextObserveView
+              initialClient={observeClient}
+              initialTab={observeTab}
+              onClose={closeObserveModal}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

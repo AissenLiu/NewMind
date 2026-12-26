@@ -1,11 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  ArrowUpRight,
   Check,
   Copy,
   Cpu,
@@ -15,13 +12,15 @@ import {
   RefreshCw,
   Search,
   Terminal,
+  X,
 } from 'lucide-react';
 import type { McpTraceLayer, McpTraceSummary } from '@/lib/mcp/audit';
 import type { TokenLedgerOverview } from '@/lib/brain/ledger';
 import type { DaemonJobKey, SchedulerJobState } from '@/lib/brain/scheduler';
 import { LAYER_SHORT_LABEL } from '@/components/context/ContextFlowCanvas';
+import { openContextConnectModal } from '@/components/context/ContextConnectModal';
 
-type ObserveTab = 'calls' | 'engine';
+export type ObserveTab = 'calls' | 'engine';
 type ObserveRange = 'today' | '7d' | '30d' | 'all';
 
 type ObserveLog = {
@@ -96,10 +95,17 @@ const RANGE_OPTIONS: Array<{ id: ObserveRange; label: string }> = [
   { id: 'all', label: '全部' },
 ];
 
-const JOB_LABELS: Record<DaemonJobKey, { title: string; desc: string }> = {
-  sync_worker: { title: '语义索引更新', desc: '将最新记忆、笔记与会话同步到语义搜索引擎' },
-  four_source_ingest: { title: '定时上下文同步', desc: '按设定频率扫描待办、笔记、知识库与本机 AI 对话' },
-  dream_and_wiki: { title: '定期整理与百科更新', desc: '合并重复记忆、归档过时条目，并按需刷新个人百科' },
+const ACTIVE_DAEMON_JOBS: DaemonJobKey[] = ['local_session_scan', 'sync_worker'];
+
+const JOB_LABELS: Partial<Record<DaemonJobKey, { title: string; desc: string }>> = {
+  local_session_scan: {
+    title: '本机 AI 会话全文索引',
+    desc: '静默扫描 14 端本机 AI 对话原文，更新 SQLite + 双语 FTS5 倒排索引（0 Token 消耗）',
+  },
+  sync_worker: {
+    title: 'WeKnora 语义索引同步（可选）',
+    desc: '若配置了语义检索引擎，将笔记与会话增量同步到向量库以支持语义召回',
+  },
 };
 
 const JOB_STATUS_LABEL: Record<string, string> = {
@@ -111,13 +117,8 @@ const JOB_STATUS_LABEL: Record<string, string> = {
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
-  distill_sessions: '对话记忆提炼',
-  ingest_notes: '笔记与待办同步',
-  ingest_kb: '知识库摘要提炼',
-  dream: '自动去重整理',
-  wiki: '个人百科更新',
   embed_sync: '语义索引构建',
-  chat: 'AI 对话问答',
+  chat: 'AI 对话与百科',
 };
 
 function formatLocalTs(iso: string, isToday: boolean): string {
@@ -141,11 +142,17 @@ function prettyJson(raw: string | null): string {
   }
 }
 
-export default function ContextObserveView() {
-  const searchParams = useSearchParams();
-  const initialClient = searchParams.get('client') || null;
-  const initialTab: ObserveTab = searchParams.get('tab') === 'engine' ? 'engine' : 'calls';
+type ContextObserveViewProps = {
+  initialClient?: string | null;
+  initialTab?: ObserveTab;
+  onClose?: () => void;
+};
 
+export default function ContextObserveView({
+  initialClient = null,
+  initialTab = 'calls',
+  onClose,
+}: ContextObserveViewProps) {
   const [tab, setTab] = useState<ObserveTab>(initialTab);
   const [range, setRange] = useState<ObserveRange>('7d');
   const [loading, setLoading] = useState(true);
@@ -154,10 +161,6 @@ export default function ContextObserveView() {
   const [observe, setObserve] = useState<ObservePayload | null>(null);
   const [daemon, setDaemon] = useState<DaemonPayload | null>(null);
   const [runningAction, setRunningAction] = useState<string | null>(null);
-  const [llmBudget, setLlmBudget] = useState<number>(200000);
-  const [embedBudget, setEmbedBudget] = useState<number>(500000);
-  const [savingBudget, setSavingBudget] = useState(false);
-  const budgetInitedRef = useRef(false);
 
   const [clientFilter, setClientFilter] = useState<string | null>(initialClient);
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'err'>('all');
@@ -181,13 +184,7 @@ export default function ContextObserveView() {
         ]);
         if (obsRes.ok) setObserve((await obsRes.json()) as ObservePayload);
         if (dmRes.ok) {
-          const dm = (await dmRes.json()) as DaemonPayload;
-          setDaemon(dm);
-          if (!budgetInitedRef.current && dm.ledger?.today) {
-            setLlmBudget(dm.ledger.today.llmBudget);
-            setEmbedBudget(dm.ledger.today.embedBudget);
-            budgetInitedRef.current = true;
-          }
+          setDaemon((await dmRes.json()) as DaemonPayload);
         }
       } finally {
         setLoading(false);
@@ -198,12 +195,25 @@ export default function ContextObserveView() {
   );
 
   useEffect(() => {
-    const c = searchParams.get('client');
-    if (c) {
+    setClientFilter(initialClient);
+    if (initialClient) {
       setTab('calls');
-      setClientFilter(c);
+    } else {
+      setTab(initialTab);
     }
-  }, [searchParams]);
+  }, [initialClient, initialTab]);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   useEffect(() => {
     void loadAll(true);
@@ -271,27 +281,6 @@ export default function ContextObserveView() {
     }
   };
 
-  const handleSaveBudget = async () => {
-    try {
-      setSavingBudget(true);
-      const res = await fetch('/api/brain/settings', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          daily_llm_token_budget: llmBudget,
-          daily_embed_char_budget: embedBudget,
-        }),
-      });
-      if (!res.ok) throw new Error('保存限额失败');
-      await loadAll(true);
-      notify('后台每日用量上限已保存');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存失败');
-    } finally {
-      setSavingBudget(false);
-    }
-  };
-
   if (loading || !observe) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[var(--surface-canvas)] text-gray-400">
@@ -329,7 +318,7 @@ export default function ContextObserveView() {
               }`}
             >
               <Cpu className="h-3.5 w-3.5" />
-              后台任务与用量
+              后台状态
             </button>
           </div>
           {toast && <span className="text-[11.5px] text-gray-400 truncate">· {toast}</span>}
@@ -358,11 +347,21 @@ export default function ContextObserveView() {
             type="button"
             onClick={() => loadAll(false)}
             disabled={refreshing}
-            title="刷新观测数据"
+            title="刷新调用记录"
             className="apple-btn-secondary h-8 w-8 px-0 justify-center"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭调用记录"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </header>
 
@@ -376,12 +375,19 @@ export default function ContextObserveView() {
               当前时间范围内暂无外部 AI 调用记录
             </h3>
             <p className="text-[12px] text-gray-400 leading-relaxed">
-              将 Claude Code、Cursor、Antigravity 或 Codex 接入 NewMind 后，每次检索与命中明细都会实时记录在这里。
+              可切换右上角时间范围查看历史记录，或将 Claude Code、Cursor、Antigravity、Codex 接入 NewMind，每次检索与命中明细都会实时展示在这里。
             </p>
-            <Link href="/context/connect" className="apple-btn-primary h-8.5 px-4 text-[12px]">
-              前往接入外部 AI
-              <ArrowUpRight className="h-3.5 w-3.5" />
-            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                onClose?.();
+                openContextConnectModal();
+              }}
+              className="apple-btn-primary h-8.5 px-4 text-[12px]"
+            >
+              <Plug className="h-3.5 w-3.5" />
+              接入外部 AI
+            </button>
           </div>
         ) : (
         <div className="flex-1 overflow-y-auto flex flex-col">
@@ -794,10 +800,10 @@ export default function ContextObserveView() {
         </div>
         )
       ) : (
-        /* ==================== 视角二：后台同步任务与 7 日模型用量 ==================== */
+        /* ==================== 视角二：后台扫描与索引状态 ==================== */
         <div className="flex-1 overflow-y-auto p-6">
           <div className="mx-auto max-w-5xl space-y-6">
-            {/* 1. 后台同步与语义索引状态 */}
+            {/* 1. 后台扫描与索引状态 */}
             <section className="apple-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
@@ -808,112 +814,104 @@ export default function ContextObserveView() {
                   />
                   <div>
                     <div className="text-[14px] font-semibold text-gray-900">
-                      后台同步与语义索引
+                      后台扫描与索引状态
                     </div>
                     <div className="text-[11.5px] text-gray-400">
-                      最小化到托盘后仍在后台安静运行，自动保持上下文与语义搜索最新
+                      本机 SQLite + FTS5 全文直连检索 0 Token 消耗；后台每 5 分钟静默扫描新对话并按需维护语义索引
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={runningAction !== null}
-                  onClick={() => void triggerDaemon('backfill_sync')}
-                  className="apple-btn-primary h-8 px-3 text-[12px]"
-                >
-                  {runningAction === 'backfill_sync' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  刷新语义索引
-                </button>
               </div>
 
-              {daemon && (
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                  {[
-                    { label: '待建立索引', value: daemon.syncQueue.pending + daemon.syncQueue.retryWait },
-                    { label: '已索引记忆', value: daemon.syncQueue.syncedMemories },
-                    { label: '已索引笔记', value: daemon.syncQueue.syncedNotes },
-                    { label: '已索引会话', value: daemon.syncQueue.syncedSessions },
-                    { label: '待清理回收', value: daemon.syncQueue.softDeleted },
-                  ].map((item) => (
-                    <div
-                      key={item.label}
-                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60 px-3.5 py-2.5"
-                    >
-                      <div className="text-[11px] text-gray-400">{item.label}</div>
-                      <div className="mt-1 text-[19px] font-semibold font-mono text-gray-900 tabular-nums">
-                        {item.value}
+              {daemon &&
+                daemon.syncQueue.pending +
+                  daemon.syncQueue.retryWait +
+                  daemon.syncQueue.syncedNotes +
+                  daemon.syncQueue.syncedSessions +
+                  daemon.syncQueue.softDeleted >
+                  0 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      {
+                        label: '待同步语义索引',
+                        value: daemon.syncQueue.pending + daemon.syncQueue.retryWait,
+                      },
+                      { label: '已语义索引笔记', value: daemon.syncQueue.syncedNotes },
+                      { label: '已语义索引会话', value: daemon.syncQueue.syncedSessions },
+                      { label: '待清理回收', value: daemon.syncQueue.softDeleted },
+                    ].map((item) => (
+                      <div
+                        key={item.label}
+                        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/60 px-3.5 py-2.5"
+                      >
+                        <div className="text-[11px] text-gray-400">{item.label}</div>
+                        <div className="mt-1 text-[19px] font-semibold font-mono text-gray-900 tabular-nums">
+                          {item.value}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
 
               <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-                {(['sync_worker', 'four_source_ingest', 'dream_and_wiki'] as DaemonJobKey[]).map(
-                  (key) => {
-                    const st = jobMap.get(key);
-                    const meta = JOB_LABELS[key];
-                    const busy = runningAction === key || daemon?.runningJobs.includes(key);
-                    const rawStatus = st?.last_status || 'idle';
-                    return (
-                      <div
-                        key={key}
-                        className="px-4 py-3 flex items-center justify-between gap-3 text-[12px]"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-gray-900">{meta.title}</span>
-                            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] text-gray-500">
-                              {JOB_STATUS_LABEL[rawStatus] || rawStatus}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-gray-400 truncate mt-0.5">
-                            {st?.last_summary || meta.desc}
-                          </div>
+                {ACTIVE_DAEMON_JOBS.map((key) => {
+                  const st = jobMap.get(key);
+                  const meta = JOB_LABELS[key] ?? { title: key, desc: '' };
+                  const busy = runningAction === key || daemon?.runningJobs.includes(key);
+                  const rawStatus = st?.last_status || 'idle';
+                  return (
+                    <div
+                      key={key}
+                      className="px-4 py-3 flex items-center justify-between gap-3 text-[12px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-gray-900">{meta.title}</span>
+                          <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] text-gray-500">
+                            {JOB_STATUS_LABEL[rawStatus] || rawStatus}
+                          </span>
                         </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          {st?.last_run_at && (
-                            <span className="hidden sm:inline font-mono text-[10.5px] text-gray-400">
-                              {new Date(st.last_run_at).toLocaleTimeString('zh-CN', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void triggerDaemon('run_job', key)}
-                            className="apple-btn-secondary h-7 px-2.5 text-[11px]"
-                          >
-                            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-                            立即运行
-                          </button>
+                        <div className="text-[11px] text-gray-400 truncate mt-0.5">
+                          {st?.last_summary || meta.desc}
                         </div>
                       </div>
-                    );
-                  }
-                )}
+                      <div className="flex items-center gap-3 shrink-0">
+                        {st?.last_run_at && (
+                          <span className="hidden sm:inline font-mono text-[10.5px] text-gray-400">
+                            {new Date(st.last_run_at).toLocaleTimeString('zh-CN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void triggerDaemon('run_job', key)}
+                          className="apple-btn-secondary h-7 px-2.5 text-[11px]"
+                        >
+                          {busy ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Play className="h-3 w-3" />
+                          )}
+                          立即运行
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
-            {/* 2. 近 7 天模型用量统计 */}
-            {daemon?.ledger && (
+            {/* 2. 近 7 天模型用量（仅在产生过向量/对话模型调用时展示） */}
+            {daemon?.ledger && daemon.ledger.byCategory.length > 0 && (
               <section className="apple-card p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-[14px] font-semibold text-gray-900">近 7 天模型用量统计</div>
-                    <div className="text-[11.5px] text-gray-400">
-                      区分云端 API 消耗与本机 Ollama 免费用量，方便掌控成本
-                    </div>
+                <div>
+                  <div className="text-[14px] font-semibold text-gray-900">近 7 天模型用量</div>
+                  <div className="text-[11.5px] text-gray-400">
+                    仅统计向量索引同步与主动触发的 AI 对话消耗；本机 FTS5 全文检索不消耗模型额度
                   </div>
-                  <span className="font-mono text-[11px] text-gray-400">
-                    今日限额已用 {daemon.ledger.today.llmPercent}%
-                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -939,81 +937,24 @@ export default function ContextObserveView() {
 
                   <div className="rounded-xl border border-[var(--border-hairline)] p-4 space-y-2">
                     <div className="text-[11.5px] font-medium text-gray-600">按任务类型分布</div>
-                    {daemon.ledger.byCategory.length === 0 ? (
-                      <div className="py-8 text-center text-[12px] text-gray-400">
-                        近 7 天暂无后台模型调用记录
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-[var(--border-hairline)]">
-                        {daemon.ledger.byCategory.map((c) => (
-                          <div
-                            key={c.category}
-                            className="py-2 flex items-center justify-between text-[11.5px]"
-                          >
-                            <span className="text-gray-700">
-                              {CATEGORY_LABELS[c.category] || c.category}
-                            </span>
-                            <span className="font-mono text-gray-500 tabular-nums">
-                              {c.totalTokens > 0
-                                ? `${c.totalTokens.toLocaleString()} tok`
-                                : `${c.embedChars.toLocaleString()} chars`}{' '}
-                              · {c.calls} 次
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* 后台自动任务每日用量保护（就地调节） */}
-                <div className="border-t border-[var(--border-hairline)] pt-4 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                    <span className="font-medium text-gray-600">后台自动任务每日用量保护</span>
-                    <span className="text-gray-400">
-                      达到上限后自动暂停后台同步以防 API 余额刷爆（手动操作与本机 Ollama 不受限）
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                    <div>
-                      <label className="block text-[11px] text-gray-500 mb-1">
-                        每日云端对话 Token 上限（今日 {daemon.ledger.today.cloudTokens.toLocaleString()}）
-                      </label>
-                      <input
-                        type="number"
-                        min={10000}
-                        step={10000}
-                        value={llmBudget}
-                        onChange={(e) => setLlmBudget(Number(e.target.value))}
-                        className="apple-input h-8 text-[12px] font-mono"
-                      />
+                    <div className="divide-y divide-[var(--border-hairline)]">
+                      {daemon.ledger.byCategory.map((c) => (
+                        <div
+                          key={c.category}
+                          className="py-2 flex items-center justify-between text-[11.5px]"
+                        >
+                          <span className="text-gray-700">
+                            {CATEGORY_LABELS[c.category] || c.category}
+                          </span>
+                          <span className="font-mono text-gray-500 tabular-nums">
+                            {c.totalTokens > 0
+                              ? `${c.totalTokens.toLocaleString()} tok`
+                              : `${c.embedChars.toLocaleString()} chars`}{' '}
+                            · {c.calls} 次
+                          </span>
+                        </div>
+                      ))}
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-gray-500 mb-1">
-                        每日云端向量字数上限（今日 {daemon.ledger.today.embedChars.toLocaleString()}）
-                      </label>
-                      <input
-                        type="number"
-                        min={20000}
-                        step={50000}
-                        value={embedBudget}
-                        onChange={(e) => setEmbedBudget(Number(e.target.value))}
-                        className="apple-input h-8 text-[12px] font-mono"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      disabled={savingBudget}
-                      onClick={() => void handleSaveBudget()}
-                      className="apple-btn-secondary h-8 px-3.5 text-[12px] justify-center"
-                    >
-                      {savingBudget ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Check className="h-3.5 w-3.5" />
-                      )}
-                      保存限额
-                    </button>
                   </div>
                 </div>
               </section>

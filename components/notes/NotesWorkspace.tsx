@@ -2,107 +2,101 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CalendarDays,
-  Code2,
   Download,
-  Eye,
   FilePlus2,
   FileText,
-  Folder,
-  ImagePlus,
-  Network,
+  MoreHorizontal,
   PanelLeft,
-  PanelRight,
-  Pin,
-  Sparkles,
+  Star,
   Trash2,
-  X,
 } from 'lucide-react';
 import {
   buildFolderPathMap,
   countNoteWords,
+  extractOutline,
   formatNoteFullTime,
   formatNoteTime,
   sortNotes,
   type NoteDetail,
   type NoteFolder,
-  type NoteGraphData,
-  type NoteGraphNode,
   type NoteRecord,
-  type NoteTagCount,
 } from '@/lib/notes';
 import { useResizablePane } from '@/hooks/useResizablePane';
 import ConfirmDialog from '@/components/ConfirmDialog';
-import ObsidianEditor, { type EditorViewMode } from '@/components/notes/ObsidianEditor';
-import NoteExplorerPane, { type ExplorerTab } from '@/components/notes/NoteExplorerPane';
-import NoteInspectorPane, { type InspectorTab } from '@/components/notes/NoteInspectorPane';
-import NoteGraphView from '@/components/notes/NoteGraphView';
+import NotionTipTapEditor from '@/components/notes/NotionTipTapEditor';
+import NoteExplorerPane from '@/components/notes/NoteExplorerPane';
 import NoteQuickSwitcher from '@/components/notes/NoteQuickSwitcher';
 
-type OpenTab = { kind: 'note'; id: string } | { kind: 'graph'; id: '__graph__' };
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
-const TABS_STORAGE_KEY = 'focusflow-notes-open-tabs';
-const ACTIVE_TAB_STORAGE_KEY = 'focusflow-notes-active-tab';
+const ACTIVE_NOTE_STORAGE_KEY = 'focusflow-notes-active-note';
+const LEGACY_ACTIVE_TAB_KEY = 'focusflow-notes-active-tab';
 const LEFT_COLLAPSED_KEY = 'focusflow-notes-left-collapsed';
-const RIGHT_COLLAPSED_KEY = 'focusflow-notes-right-collapsed';
-const VIEW_MODE_KEY = 'focusflow-notes-editor-mode';
 
 export default function NotesWorkspace() {
   const [folders, setFolders] = useState<NoteFolder[]>([]);
   const [notes, setNotes] = useState<NoteRecord[]>([]);
-  const [tags, setTags] = useState<NoteTagCount[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  const [tabs, setTabs] = useState<OpenTab[]>([]);
-  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [activeDetail, setActiveDetail] = useState<NoteDetail | null>(null);
 
   const [draftTitle, setDraftTitle] = useState('');
   const [draftContent, setDraftContent] = useState('');
-  const [selectedText, setSelectedText] = useState('');
-  const [editorMode, setEditorMode] = useState<EditorViewMode>('live');
-
-  const [explorerTab, setExplorerTab] = useState<ExplorerTab>('files');
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('outline');
 
   const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
-  const [jumpToLine, setJumpToLine] = useState<{ line: number; token: number } | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const [isTypingFocus, setIsTypingFocus] = useState(false);
+  const [activeOutlineIdx, setActiveOutlineIdx] = useState(0);
 
-  const [globalGraph, setGlobalGraph] = useState<NoteGraphData>({ nodes: [], edges: [] });
-  const [localGraph, setLocalGraph] = useState<NoteGraphData>({ nodes: [], edges: [] });
+  const [enterTitleToken, setEnterTitleToken] = useState(0);
+  const [focusStartToken, setFocusStartToken] = useState(0);
+  const [focusEndToken, setFocusEndToken] = useState(0);
+  const [jumpToLine, setJumpToLine] = useState<{ line: number; token: number } | null>(null);
 
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [isSaving, setIsSaving] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone?: 'normal' | 'error' } | null>(null);
 
-  const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
+  const [noteToDelete, setNoteToDelete] = useState<NoteRecord | null>(null);
   const [deletingNote, setDeletingNote] = useState(false);
   const [folderToDelete, setFolderToDelete] = useState<NoteFolder | null>(null);
   const [deletingFolder, setDeletingFolder] = useState(false);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const titleRef = useRef<HTMLTextAreaElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusTitleIdRef = useRef<string | null>(null);
+
+  // Track the exact latest draft so async save responses never overwrite newer edits
+  // and beforeunload/unmount flushes always persist the freshest text.
+  const latestDraftRef = useRef<{
+    id: string | null;
+    title: string;
+    content: string;
+    folder_id: string | null;
+    is_pinned: boolean;
+    dirty: boolean;
+  }>({
+    id: null,
+    title: '',
+    content: '',
+    folder_id: null,
+    is_pinned: false,
+    dirty: false,
+  });
 
   const leftPane = useResizablePane({
     storageKey: 'focusflow-notes-left-width',
-    defaultWidth: 256,
-    minWidth: 200,
-    maxWidth: 420,
+    defaultWidth: 228,
+    minWidth: 192,
+    maxWidth: 340,
     direction: 'right',
-  });
-
-  const rightPane = useResizablePane({
-    storageKey: 'focusflow-notes-right-width',
-    defaultWidth: 276,
-    minWidth: 220,
-    maxWidth: 420,
-    direction: 'left',
   });
 
   const showToast = useCallback((text: string, tone: 'normal' | 'error' = 'normal') => {
@@ -118,87 +112,126 @@ export default function NotesWorkspace() {
     }
     setSaveState(state);
     if (state === 'saved') {
-      saveTimerRef.current = setTimeout(() => setSaveState('idle'), 1600);
+      saveTimerRef.current = setTimeout(() => setSaveState('idle'), 1200);
     }
   }, []);
 
-  const activeNoteId = activeTabId && activeTabId !== '__graph__' ? activeTabId : null;
+  const handleTypingActivity = useCallback(() => {
+    setIsTypingFocus(true);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => setIsTypingFocus(false), 2600);
+  }, []);
 
-  const notesById = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
   const folderPaths = useMemo(() => buildFolderPathMap(folders), [folders]);
-  const allNoteTitles = useMemo(() => notes.map((n) => n.title), [notes]);
-  const allTagNames = useMemo(() => tags.map((t) => t.tag), [tags]);
+  const outline = useMemo(() => extractOutline(draftContent), [draftContent]);
 
   const isDirty = useMemo(() => {
     if (!activeDetail || activeDetail.id !== activeNoteId) return false;
-    return draftTitle !== activeDetail.title || draftContent !== activeDetail.content;
+    const effectiveTitle = draftTitle.trim() || '未命名笔记';
+    return effectiveTitle !== activeDetail.title || draftContent !== activeDetail.content;
   }, [activeDetail, activeNoteId, draftContent, draftTitle]);
 
-  // Load persisted UI preferences once
+  useEffect(() => {
+    latestDraftRef.current = {
+      id: activeDetail && activeDetail.id === activeNoteId ? activeNoteId : null,
+      title: draftTitle,
+      content: draftContent,
+      folder_id: activeDetail?.folder_id ?? null,
+      is_pinned: activeDetail?.is_pinned ?? false,
+      dirty: isDirty,
+    };
+  }, [activeDetail, activeNoteId, draftContent, draftTitle, isDirty]);
+
+  // Flush unsaved edits on page unload or route unmount via keepalive fetch
+  useEffect(() => {
+    const flushUnsaved = () => {
+      const snap = latestDraftRef.current;
+      if (!snap.id || !snap.dirty) return;
+      try {
+        void fetch(`/api/notes/${snap.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({
+            title: snap.title.trim() || '未命名笔记',
+            content: snap.content,
+            folder_id: snap.folder_id,
+            is_pinned: snap.is_pinned,
+          }),
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('beforeunload', flushUnsaved);
+    return () => {
+      window.removeEventListener('beforeunload', flushUnsaved);
+      flushUnsaved();
+    };
+  }, []);
+
+  // Auto-resize Notion-style title textarea
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [draftTitle, activeDetail?.id]);
+
+  // Auto-focus title when a newly created note renders
+  useEffect(() => {
+    if (
+      activeDetail &&
+      pendingFocusTitleIdRef.current === activeDetail.id &&
+      titleRef.current
+    ) {
+      pendingFocusTitleIdRef.current = null;
+      requestAnimationFrame(() => {
+        titleRef.current?.focus();
+      });
+    }
+  }, [activeDetail]);
+
+  // Load persisted sidebar preference once
   useEffect(() => {
     try {
       if (localStorage.getItem(LEFT_COLLAPSED_KEY) === '1') setLeftCollapsed(true);
-      if (localStorage.getItem(RIGHT_COLLAPSED_KEY) === '1') setRightCollapsed(true);
-      const savedMode = localStorage.getItem(VIEW_MODE_KEY);
-      if (savedMode === 'live' || savedMode === 'source' || savedMode === 'reading') {
-        setEditorMode(savedMode);
-      }
     } catch {
       // ignore
     }
   }, []);
 
-  // Persist open tabs
+  // Persist active note ID
   useEffect(() => {
     if (isLoading) return;
     try {
-      localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs));
-      if (activeTabId) localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTabId);
-      else localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+      if (activeNoteId) localStorage.setItem(ACTIVE_NOTE_STORAGE_KEY, activeNoteId);
+      else localStorage.removeItem(ACTIVE_NOTE_STORAGE_KEY);
     } catch {
       // ignore
     }
-  }, [activeTabId, isLoading, tabs]);
+  }, [activeNoteId, isLoading]);
 
   const fetchMeta = useCallback(async () => {
     const res = await fetch('/api/notes?meta=1');
     const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || '读取笔记库失败');
+    if (!res.ok) throw new Error(data?.error || '读取笔记失败');
     const loadedNotes = sortNotes((Array.isArray(data.notes) ? data.notes : []) as NoteRecord[]);
     const loadedFolders = (Array.isArray(data.folders) ? data.folders : []) as NoteFolder[];
-    const loadedTags = (Array.isArray(data.tags) ? data.tags : []) as NoteTagCount[];
     setNotes(loadedNotes);
     setFolders(loadedFolders);
-    setTags(loadedTags);
-    return { notes: loadedNotes, folders: loadedFolders, tags: loadedTags };
-  }, []);
-
-  const fetchGlobalGraph = useCallback(async () => {
-    try {
-      const res = await fetch('/api/notes/graph');
-      if (!res.ok) return;
-      const data = (await res.json()) as NoteGraphData;
-      setGlobalGraph(data);
-    } catch {
-      // ignore
-    }
+    return { notes: loadedNotes, folders: loadedFolders };
   }, []);
 
   const fetchNoteDetail = useCallback(async (id: string) => {
     try {
-      const [detailRes, localGraphRes] = await Promise.all([
-        fetch(`/api/notes/${id}`),
-        fetch(`/api/notes/graph?centerId=${encodeURIComponent(id)}&depth=1`),
-      ]);
+      const detailRes = await fetch(`/api/notes/${id}`);
       if (detailRes.ok) {
         const detail = (await detailRes.json()) as NoteDetail;
         setActiveDetail(detail);
-        setDraftTitle(detail.title);
+        setDraftTitle(detail.title === '未命名笔记' && !detail.content.trim() ? '' : detail.title);
         setDraftContent(detail.content);
-      }
-      if (localGraphRes.ok) {
-        const g = (await localGraphRes.json()) as NoteGraphData;
-        setLocalGraph(g);
       }
     } catch (e) {
       console.error(e);
@@ -215,56 +248,37 @@ export default function NotesWorkspace() {
         if (cancelled) return;
 
         const validIds = new Set(loadedNotes.map((n) => n.id));
-        let restoredTabs: OpenTab[] = [];
         let restoredActive: string | null = null;
-
-        try {
-          const rawTabs = localStorage.getItem(TABS_STORAGE_KEY);
-          if (rawTabs) {
-            const parsed = JSON.parse(rawTabs) as OpenTab[];
-            if (Array.isArray(parsed)) {
-              restoredTabs = parsed.filter(
-                (t) =>
-                  t &&
-                  ((t.kind === 'graph' && t.id === '__graph__') ||
-                    (t.kind === 'note' && validIds.has(t.id)))
-              );
-            }
-          }
-          const rawActive = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
-          if (
-            rawActive &&
-            restoredTabs.some((t) => t.id === rawActive)
-          ) {
-            restoredActive = rawActive;
-          }
-        } catch {
-          // ignore
-        }
 
         const urlNoteId =
           typeof window !== 'undefined'
             ? new URLSearchParams(window.location.search).get('noteId')?.trim() || null
             : null;
         if (urlNoteId && validIds.has(urlNoteId)) {
-          if (!restoredTabs.some((t) => t.id === urlNoteId)) {
-            restoredTabs = [{ kind: 'note', id: urlNoteId }, ...restoredTabs];
-          }
           restoredActive = urlNoteId;
         }
 
-        if (restoredTabs.length === 0 && loadedNotes.length > 0) {
-          restoredTabs = [{ kind: 'note', id: loadedNotes[0].id }];
-          restoredActive = loadedNotes[0].id;
-        } else if (!restoredActive && restoredTabs.length > 0) {
-          restoredActive = restoredTabs[0].id;
+        if (!restoredActive) {
+          try {
+            const saved =
+              localStorage.getItem(ACTIVE_NOTE_STORAGE_KEY) ||
+              localStorage.getItem(LEGACY_ACTIVE_TAB_KEY);
+            if (saved && saved !== '__graph__' && validIds.has(saved)) {
+              restoredActive = saved;
+            }
+          } catch {
+            // ignore
+          }
         }
 
-        setTabs(restoredTabs);
-        setActiveTabId(restoredActive);
+        if (!restoredActive && loadedNotes.length > 0) {
+          restoredActive = loadedNotes[0].id;
+        }
+
+        setActiveNoteId(restoredActive);
       } catch (e) {
         console.error(e);
-        showToast('读取笔记库失败', 'error');
+        showToast('读取笔记失败', 'error');
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -275,21 +289,21 @@ export default function NotesWorkspace() {
     };
   }, [fetchMeta, showToast]);
 
-  // Fetch active note detail or global graph whenever activeTabId changes
+  // Fetch active note detail whenever activeNoteId changes
   useEffect(() => {
-    if (!activeTabId) {
+    setIsScrolled(false);
+    setIsTypingFocus(false);
+    setActiveOutlineIdx(0);
+    if (!activeNoteId) {
       setActiveDetail(null);
       setDraftTitle('');
       setDraftContent('');
-      setLocalGraph({ nodes: [], edges: [] });
       return;
     }
-    if (activeTabId === '__graph__') {
-      void fetchGlobalGraph();
-      return;
-    }
-    void fetchNoteDetail(activeTabId);
-  }, [activeTabId, fetchGlobalGraph, fetchNoteDetail]);
+    // Skip re-fetching if we just created this exact note locally
+    if (activeDetail?.id === activeNoteId) return;
+    void fetchNoteDetail(activeNoteId);
+  }, [activeDetail?.id, activeNoteId, fetchNoteDetail]);
 
   const saveCurrentNote = useCallback(
     async ({
@@ -302,15 +316,19 @@ export default function NotesWorkspace() {
       if (!activeNoteId || !activeDetail || activeDetail.id !== activeNoteId) return true;
       if (!force && !patchOverride && !isDirty) return true;
 
+      const sentId = activeNoteId;
+      const sentTitle = draftTitle.trim() || '未命名笔记';
+      const sentContent = draftContent;
+
       try {
         setIsSaving(true);
         setTransientSaveState('saving');
-        const res = await fetch(`/api/notes/${activeNoteId}`, {
+        const res = await fetch(`/api/notes/${sentId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            title: draftTitle,
-            content: draftContent,
+            title: sentTitle,
+            content: sentContent,
             folder_id:
               patchOverride?.folder_id !== undefined
                 ? patchOverride.folder_id
@@ -324,8 +342,12 @@ export default function NotesWorkspace() {
         const data = (await res.json()) as NoteDetail & { error?: string };
         if (!res.ok) throw new Error(data?.error || '保存失败');
 
-        setActiveDetail(data);
-        setDraftTitle(data.title);
+        // Only update activeDetail baseline if we're still on the same note;
+        // NEVER overwrite draftTitle / draftContent so mid-flight typing is never clobbered.
+        if (latestDraftRef.current.id === sentId) {
+          setActiveDetail(data);
+        }
+
         setNotes((prev) =>
           sortNotes(
             prev.map((n) =>
@@ -345,15 +367,6 @@ export default function NotesWorkspace() {
           )
         );
 
-        // Refresh tags & local graph quietly
-        void fetchMeta().catch(() => {});
-        fetch(`/api/notes/graph?centerId=${encodeURIComponent(data.id)}&depth=1`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((g) => {
-            if (g) setLocalGraph(g as NoteGraphData);
-          })
-          .catch(() => {});
-
         setTransientSaveState('saved');
         return true;
       } catch (e) {
@@ -370,7 +383,6 @@ export default function NotesWorkspace() {
       activeNoteId,
       draftContent,
       draftTitle,
-      fetchMeta,
       isDirty,
       setTransientSaveState,
       showToast,
@@ -386,50 +398,18 @@ export default function NotesWorkspace() {
     return () => window.clearTimeout(timer);
   }, [activeNoteId, draftContent, draftTitle, isDirty, isSaving, saveCurrentNote]);
 
-  // Open a note in a tab (saving current note first if dirty)
-  const openNoteTab = useCallback(
+  const openNote = useCallback(
     async (id: string) => {
-      if (id === activeTabId) return;
+      if (id === activeNoteId) return;
       if (activeNoteId && isDirty) {
         await saveCurrentNote();
       }
-      setTabs((prev) =>
-        prev.some((t) => t.kind === 'note' && t.id === id) ? prev : [...prev, { kind: 'note', id }]
-      );
-      setActiveTabId(id);
+      setActiveDetail(null);
+      setActiveNoteId(id);
       setSaveState('idle');
+      setMoreMenuOpen(false);
     },
-    [activeNoteId, activeTabId, isDirty, saveCurrentNote]
-  );
-
-  const openGraphTab = useCallback(async () => {
-    if (activeNoteId && isDirty) {
-      await saveCurrentNote();
-    }
-    setTabs((prev) =>
-      prev.some((t) => t.kind === 'graph') ? prev : [...prev, { kind: 'graph', id: '__graph__' }]
-    );
-    setActiveTabId('__graph__');
-    void fetchGlobalGraph();
-  }, [activeNoteId, fetchGlobalGraph, isDirty, saveCurrentNote]);
-
-  const closeTab = useCallback(
-    async (id: string, e?: React.MouseEvent) => {
-      e?.stopPropagation();
-      if (id === activeNoteId && isDirty) {
-        await saveCurrentNote();
-      }
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.id === id);
-        const next = prev.filter((t) => t.id !== id);
-        if (activeTabId === id) {
-          const fallback = next[Math.min(idx, next.length - 1)] ?? null;
-          setActiveTabId(fallback?.id ?? null);
-        }
-        return next;
-      });
-    },
-    [activeNoteId, activeTabId, isDirty, saveCurrentNote]
+    [activeNoteId, isDirty, saveCurrentNote]
   );
 
   const handleCreateNote = useCallback(
@@ -443,19 +423,20 @@ export default function NotesWorkspace() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: customTitle || '未命名笔记',
-            content: customTitle ? `# ${customTitle}\n\n` : '',
+            content: '',
             folder_id: folderId ?? null,
           }),
         });
         const created = (await res.json()) as NoteDetail & { error?: string };
         if (!res.ok) throw new Error(created?.error || '创建失败');
 
+        pendingFocusTitleIdRef.current = created.id;
         setNotes((prev) => sortNotes([created, ...prev]));
-        setTabs((prev) => [...prev, { kind: 'note', id: created.id }]);
-        setActiveTabId(created.id);
+        setActiveNoteId(created.id);
         setActiveDetail(created);
-        setDraftTitle(created.title);
-        setDraftContent(created.content);
+        // Start blank when untitled so user can type immediately without erasing "未命名笔记"
+        setDraftTitle(customTitle ? created.title : '');
+        setDraftContent('');
         setSaveState('idle');
       } catch (e) {
         showToast(e instanceof Error ? e.message : '创建笔记失败', 'error');
@@ -464,49 +445,29 @@ export default function NotesWorkspace() {
     [activeNoteId, isDirty, saveCurrentNote, showToast]
   );
 
-  const handleOpenOrCreateWikilink = useCallback(
-    async (targetTitle: string) => {
-      const cleaned = targetTitle.trim();
-      if (!cleaned) return;
-      const existing = notes.find((n) => n.title.toLowerCase() === cleaned.toLowerCase());
-      if (existing) {
-        await openNoteTab(existing.id);
-      } else {
-        await handleCreateNote(activeDetail?.folder_id ?? null, cleaned);
-        showToast(`已创建并打开笔记「${cleaned}」`);
+  const handleTogglePinNote = useCallback(
+    async (note: NoteRecord) => {
+      const nextPinned = !note.is_pinned;
+      if (note.id === activeNoteId) {
+        await saveCurrentNote({ force: true, patchOverride: { is_pinned: nextPinned } });
+        return;
+      }
+      try {
+        const res = await fetch(`/api/notes/${note.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ is_pinned: nextPinned }),
+        });
+        if (!res.ok) throw new Error('操作失败');
+        setNotes((prev) =>
+          sortNotes(prev.map((n) => (n.id === note.id ? { ...n, is_pinned: nextPinned } : n)))
+        );
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : '操作失败', 'error');
       }
     },
-    [activeDetail?.folder_id, handleCreateNote, notes, openNoteTab, showToast]
+    [activeNoteId, saveCurrentNote, showToast]
   );
-
-  const handleOpenDailyNote = useCallback(async () => {
-    if (activeNoteId && isDirty) {
-      await saveCurrentNote();
-    }
-    try {
-      const res = await fetch('/api/notes/daily', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      const data = (await res.json()) as { note: NoteDetail; created: boolean; error?: string };
-      if (!res.ok) throw new Error(data?.error || '打开今日日记失败');
-
-      await fetchMeta();
-      setTabs((prev) =>
-        prev.some((t) => t.id === data.note.id) ? prev : [...prev, { kind: 'note', id: data.note.id }]
-      );
-      setActiveTabId(data.note.id);
-      setActiveDetail(data.note);
-      setDraftTitle(data.note.title);
-      setDraftContent(data.note.content);
-      setInspectorTab('tasks');
-      if (rightCollapsed) setRightCollapsed(false);
-      if (data.created) showToast(`已创建今日日记 ${data.note.title}`);
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : '打开今日日记失败', 'error');
-    }
-  }, [activeNoteId, fetchMeta, isDirty, rightCollapsed, saveCurrentNote, showToast]);
 
   // Folder operations
   const handleCreateFolder = async (name: string, parentId?: string | null) => {
@@ -600,23 +561,20 @@ export default function NotesWorkspace() {
     }
   };
 
-  // Delete active note
   const handleConfirmDeleteNote = async () => {
-    if (!activeNoteId) return;
+    if (!noteToDelete) return;
+    const deletedId = noteToDelete.id;
     try {
       setDeletingNote(true);
-      const res = await fetch(`/api/notes/${activeNoteId}`, { method: 'DELETE' });
+      const res = await fetch(`/api/notes/${deletedId}`, { method: 'DELETE' });
       if (!res.ok && res.status !== 204) throw new Error('删除笔记失败');
-      const deletedId = activeNoteId;
-      setConfirmDeleteNote(false);
-      setNotes((prev) => prev.filter((n) => n.id !== deletedId));
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.id === deletedId);
-        const next = prev.filter((t) => t.id !== deletedId);
-        const fallback = next[Math.min(idx, next.length - 1)] ?? null;
-        setActiveTabId(fallback?.id ?? null);
-        return next;
-      });
+      setNoteToDelete(null);
+      const remaining = notes.filter((n) => n.id !== deletedId);
+      setNotes(remaining);
+      if (deletedId === activeNoteId) {
+        setActiveDetail(null);
+        setActiveNoteId(remaining[0]?.id ?? null);
+      }
       void fetchMeta();
       showToast('已删除笔记');
     } catch (e) {
@@ -626,7 +584,6 @@ export default function NotesWorkspace() {
     }
   };
 
-  // Upload image asset
   const handleUploadImage = useCallback(
     async (file: File): Promise<string | null> => {
       try {
@@ -645,7 +602,6 @@ export default function NotesWorkspace() {
     [showToast]
   );
 
-  // Import .md / folder / .zip
   const handleImportFiles = async (fileList: FileList) => {
     try {
       setIsImporting(true);
@@ -676,7 +632,7 @@ export default function NotesWorkspace() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    showToast('正在打包导出整个笔记库 (.zip)');
+    showToast('正在打包导出全部笔记 (.zip)');
   };
 
   const handleExportCurrentMd = () => {
@@ -694,6 +650,42 @@ export default function NotesWorkspace() {
     URL.revokeObjectURL(url);
   };
 
+  const toggleLeft = useCallback(() => {
+    setLeftCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(LEFT_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const handleArrowUpFromBodyStart = useCallback(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, []);
+
+  const handleCanvasScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const container = e.currentTarget;
+    setIsScrolled(container.scrollTop > 8);
+
+    const headings = container.querySelectorAll('.nm-tiptap-prose h1, .nm-tiptap-prose h2, .nm-tiptap-prose h3, .nm-tiptap-prose h4, .nm-tiptap-prose h5, .nm-tiptap-prose h6');
+    if (headings.length === 0) return;
+
+    const containerTop = container.getBoundingClientRect().top;
+    let currentIdx = 0;
+    headings.forEach((h, idx) => {
+      const rect = h.getBoundingClientRect();
+      if (rect.top - containerTop <= 130) {
+        currentIdx = idx;
+      }
+    });
+    setActiveOutlineIdx(currentIdx);
+  }, []);
+
   // Global keyboard shortcuts inside Notes workspace
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -706,94 +698,22 @@ export default function NotesWorkspace() {
       } else if (key === 's') {
         e.preventDefault();
         void saveCurrentNote({ force: true });
-      } else if (key === '\\' && !e.shiftKey) {
+      } else if (key === '\\') {
         e.preventDefault();
-        setLeftCollapsed((prev) => {
-          const next = !prev;
-          try {
-            localStorage.setItem(LEFT_COLLAPSED_KEY, next ? '1' : '0');
-          } catch {}
-          return next;
-        });
-      } else if (key === '\\' && e.shiftKey) {
-        e.preventDefault();
-        setRightCollapsed((prev) => {
-          const next = !prev;
-          try {
-            localStorage.setItem(RIGHT_COLLAPSED_KEY, next ? '1' : '0');
-          } catch {}
-          return next;
-        });
+        toggleLeft();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saveCurrentNote]);
-
-  const toggleLeft = () => {
-    setLeftCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(LEFT_COLLAPSED_KEY, next ? '1' : '0');
-      } catch {}
-      return next;
-    });
-  };
-
-  const toggleRight = () => {
-    setRightCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(RIGHT_COLLAPSED_KEY, next ? '1' : '0');
-      } catch {}
-      return next;
-    });
-  };
-
-  const changeEditorMode = (mode: EditorViewMode) => {
-    setEditorMode(mode);
-    try {
-      localStorage.setItem(VIEW_MODE_KEY, mode);
-    } catch {}
-  };
+  }, [saveCurrentNote, toggleLeft]);
 
   const wordCount = useMemo(() => countNoteWords(draftContent), [draftContent]);
   const readMinutes = Math.max(1, Math.ceil(wordCount / 300));
-  const currentBreadcrumb = activeDetail?.folder_id
-    ? folderPaths.get(activeDetail.folder_id) ?? []
-    : [];
-
-  const saveLabel =
-    saveState === 'saving'
-      ? '保存中...'
-      : saveState === 'saved'
-      ? '已保存'
-      : saveState === 'error'
-      ? '保存失败'
-      : isDirty
-      ? '待保存'
-      : '已同步';
-
-  const saveColor =
-    saveState === 'error'
-      ? 'text-red-500'
-      : saveState === 'saved'
-      ? 'text-emerald-600'
-      : saveState === 'saving' || isDirty
-      ? 'text-amber-500'
-      : 'text-gray-400';
-
-  const handleOpenGraphNode = (node: NoteGraphNode) => {
-    if (node.exists) {
-      void openNoteTab(node.id);
-    } else {
-      void handleOpenOrCreateWikilink(node.title);
-    }
-  };
+  const showFloatingToc = Boolean(activeDetail) && outline.length >= 2;
 
   return (
     <div className="relative flex h-full w-full min-w-0 min-h-0 overflow-hidden bg-[var(--surface-canvas)]">
-      {/* ==================== 左栏：文件树 / 搜索 / 标签 ==================== */}
+      {/* ==================== 左栏：极简 Notion 目录 ==================== */}
       {!leftCollapsed && (
         <aside
           style={{ width: leftPane.width }}
@@ -802,22 +722,18 @@ export default function NotesWorkspace() {
           <NoteExplorerPane
             folders={folders}
             notes={notes}
-            tags={tags}
             activeNoteId={activeNoteId}
-            activeTab={explorerTab}
-            selectedTag={selectedTag}
-            onChangeTab={setExplorerTab}
-            onSelectTag={setSelectedTag}
-            onSelectNote={(id) => void openNoteTab(id)}
+            activeTitleDraft={activeDetail ? draftTitle : undefined}
+            onSelectNote={(id) => void openNote(id)}
             onCreateNote={(fid) => void handleCreateNote(fid)}
+            onTogglePinNote={(note) => void handleTogglePinNote(note)}
+            onRequestDeleteNote={(note) => setNoteToDelete(note)}
             onCreateFolder={handleCreateFolder}
             onRenameFolder={handleRenameFolder}
             onToggleFolderExpand={handleToggleFolderExpand}
             onDeleteFolder={(folder) => setFolderToDelete(folder)}
             onMoveNoteToFolder={handleMoveNoteToFolder}
             onMoveFolderToParent={handleMoveFolderToParent}
-            onOpenDailyNote={() => void handleOpenDailyNote()}
-            onOpenGraphTab={() => void openGraphTab()}
             onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
             onImportFiles={handleImportFiles}
             onExportVault={handleExportVault}
@@ -842,108 +758,167 @@ export default function NotesWorkspace() {
         </aside>
       )}
 
-      {/* ==================== 中栏：多标签页 + 编辑器 / 关系图谱 ==================== */}
+      {/* ==================== 主画布：无边框沉浸顶栏 + 纯净白纸写作区 ==================== */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface-canvas)]">
-        {/* 顶部标签栏 (Tabs) */}
-        <div
+        <header
           data-tauri-drag-region
-          className="flex h-11 shrink-0 items-center gap-1 border-b border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-2"
+          onMouseEnter={() => setIsTypingFocus(false)}
+          className={`flex h-12 shrink-0 items-center justify-between gap-3 px-4 transition-colors ${
+            isScrolled
+              ? 'border-b border-[var(--border-hairline)]'
+              : 'border-b border-transparent'
+          }`}
         >
-          <button
-            type="button"
-            onClick={toggleLeft}
-            title={leftCollapsed ? '展开目录栏 (⌘\\)' : '收起目录栏 (⌘\\)'}
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
-              leftCollapsed
-                ? 'bg-[var(--surface-sidebar-active)] text-gray-900'
-                : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
+          {/* 左侧：目录开关 + 轻量面包屑 */}
+          <div
+            className={`flex min-w-0 items-center gap-1.5 transition-opacity duration-300 ${
+              isTypingFocus && !moreMenuOpen ? 'opacity-35 hover:opacity-100' : 'opacity-100'
             }`}
           >
-            <PanelLeft className="h-4 w-4" />
-          </button>
+            <button
+              type="button"
+              onClick={toggleLeft}
+              title={leftCollapsed ? '展开目录栏 (⌘\\)' : '收起目录栏 (⌘\\)'}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                leftCollapsed
+                  ? 'bg-[var(--surface-sidebar-active)] text-gray-900'
+                  : 'text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
+              }`}
+            >
+              <PanelLeft className="h-4 w-4" />
+            </button>
 
-          {/* 多标签滚动条 */}
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
-            {tabs.map((tab) => {
-              const isActive = tab.id === activeTabId;
-              const isGraph = tab.kind === 'graph';
-              const noteItem = isGraph ? null : notesById.get(tab.id);
-              const label = isGraph ? '关系图谱' : noteItem?.title || '未命名笔记';
-
-              return (
-                <div
-                  key={tab.id}
-                  onClick={() =>
-                    isGraph ? void openGraphTab() : void openNoteTab(tab.id)
-                  }
-                  onAuxClick={(e) => {
-                    if (e.button === 1) void closeTab(tab.id, e);
+            {activeDetail && (
+              <div className="flex min-w-0 items-center gap-1 text-[12.5px]">
+                <select
+                  value={activeDetail.folder_id ?? ''}
+                  onChange={(e) => {
+                    const nextFolderId = e.target.value || null;
+                    void saveCurrentNote({
+                      force: true,
+                      patchOverride: { folder_id: nextFolderId },
+                    });
                   }}
-                  className={`group flex h-7 max-w-[190px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] transition-all ${
-                    isActive
-                      ? 'border-[var(--border-hairline)] bg-[var(--surface-canvas)] font-medium text-gray-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
-                      : 'border-transparent text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-800'
+                  title="切换所在文件夹"
+                  className="max-w-[160px] cursor-pointer truncate rounded-md bg-transparent px-1.5 py-0.5 text-gray-400 outline-none transition-colors hover:bg-[var(--surface-hover)] hover:text-gray-700"
+                >
+                  <option value="">笔记</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {(folderPaths.get(f.id) ?? [f.name]).join(' / ')}
+                    </option>
+                  ))}
+                </select>
+                <span className="shrink-0 text-gray-300">/</span>
+                <span className="truncate font-medium text-gray-700">
+                  {draftTitle.trim() || '无标题'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* 右侧：静默保存点 + 收藏星标 + 更多菜单 */}
+          {activeDetail && (
+            <div
+              className={`relative flex shrink-0 items-center gap-1 transition-opacity duration-300 ${
+                isTypingFocus && !moreMenuOpen ? 'opacity-30 hover:opacity-100' : 'opacity-100'
+              }`}
+            >
+              {(saveState === 'saving' || saveState === 'error' || isDirty) && (
+                <span
+                  className={`mr-1.5 inline-flex items-center gap-1.5 text-[11.5px] ${
+                    saveState === 'error' ? 'text-red-500' : 'text-gray-400'
                   }`}
                 >
-                  {isGraph ? (
-                    <Network className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                  ) : noteItem?.is_daily ? (
-                    <CalendarDays className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-                  )}
-                  <span className="truncate">{label}</span>
-                  <button
-                    type="button"
-                    onClick={(e) => void closeTab(tab.id, e)}
-                    aria-label="关闭标签"
-                    className={`ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-[var(--surface-subtle)] ${
-                      isActive ? 'opacity-60 hover:opacity-100' : 'opacity-0 group-hover:opacity-75'
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      saveState === 'error' ? 'bg-red-500' : 'bg-amber-400 animate-pulse'
                     }`}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                  />
+                  {saveState === 'error' ? '保存失败' : '保存中'}
+                </span>
+              )}
 
-          <button
-            type="button"
-            onClick={() => void handleCreateNote(activeDetail?.folder_id ?? null)}
-            title="新建标签笔记"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
-          >
-            <FilePlus2 className="h-3.5 w-3.5" />
-          </button>
+              <button
+                type="button"
+                onClick={() => void handleTogglePinNote(activeDetail)}
+                title={activeDetail.is_pinned ? '取消收藏' : '收藏笔记'}
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                  activeDetail.is_pinned
+                    ? 'text-amber-500 hover:bg-[var(--surface-sidebar-hover)]'
+                    : 'text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
+                }`}
+              >
+                <Star
+                  className={`h-4 w-4 ${activeDetail.is_pinned ? 'fill-amber-400' : ''}`}
+                />
+              </button>
 
-          <button
-            type="button"
-            onClick={toggleRight}
-            title={rightCollapsed ? '展开右侧检视栏 (⌘⇧\\)' : '收起右侧检视栏 (⌘⇧\\)'}
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
-              !rightCollapsed
-                ? 'text-gray-600 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
-                : 'bg-[var(--surface-sidebar-active)] text-gray-900'
-            }`}
-          >
-            <PanelRight className="h-4 w-4" />
-          </button>
-        </div>
+              <button
+                type="button"
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+                title="页面选项"
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                  moreMenuOpen
+                    ? 'bg-[var(--surface-sidebar-active)] text-gray-900'
+                    : 'text-gray-400 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
+                }`}
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
 
-        {/* 主内容区域：空态 / 全局图谱 / 笔记编辑器 */}
+              {moreMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-20" onClick={() => setMoreMenuOpen(false)} />
+                  <div className="apple-popover absolute right-0 top-9 z-30 w-52 p-1.5 text-[12.5px] animate-apple-pop">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        handleExportCurrentMd();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900"
+                    >
+                      <Download className="h-3.5 w-3.5 text-gray-400" />
+                      导出 Markdown (.md)
+                    </button>
+
+                    <div className="my-1.5 border-t border-[var(--border-hairline)]" />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setNoteToDelete(activeDetail);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      删除笔记
+                    </button>
+
+                    <div
+                      className="mt-1.5 border-t border-[var(--border-hairline)] px-2.5 pt-2 pb-1 text-[11px] leading-4 text-gray-400 tabular-nums"
+                      title={`创建于 ${formatNoteFullTime(activeDetail.created_at)}`}
+                    >
+                      <div>
+                        {wordCount} 字 · 约 {readMinutes} 分钟阅读
+                      </div>
+                      <div className="mt-0.5">
+                        更新于 {formatNoteTime(activeDetail.updated_at)}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </header>
+
+        {/* 主内容区域 */}
         {isLoading ? (
           <div className="flex flex-1 items-center justify-center text-[13px] text-gray-400">
-            加载笔记库中...
-          </div>
-        ) : activeTabId === '__graph__' ? (
-          <div className="min-h-0 flex-1">
-            <NoteGraphView
-              data={globalGraph}
-              activeNoteId={null}
-              onOpenNote={handleOpenGraphNode}
-              onRefresh={() => void fetchGlobalGraph()}
-            />
+            加载中...
           </div>
         ) : !activeDetail ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
@@ -951,299 +926,172 @@ export default function NotesWorkspace() {
               <FileText className="h-6 w-6 text-gray-400" />
             </div>
             <div>
-              <h3 className="text-[15px] font-semibold text-gray-900">开始构建你的个人知识库</h3>
-              <p className="mt-1 max-w-md text-[12.5px] leading-5 text-gray-400">
-                支持多级文件夹、[[双向链接]]、#多级标签、实时预览 Markdown、关系图谱与今日日记。按{' '}
+              <h3 className="text-[15px] font-semibold text-gray-900">开始记录你的想法</h3>
+              <p className="mt-1 max-w-sm text-[12.5px] leading-5 text-gray-400">
+                在空白页直接写作，键入 <code className="rounded bg-[var(--surface-subtle)] px-1">/</code>{' '}
+                插入标题、待办、图片或表格。按{' '}
                 <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px]">
                   ⌘O
                 </kbd>{' '}
-                随时快速跳转。
+                随时快速搜索。
               </p>
             </div>
-            <div className="mt-1 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleCreateNote(null)}
-                className="apple-btn-primary h-8 px-3.5 text-[12.5px]"
-              >
-                <FilePlus2 className="h-3.5 w-3.5" />
-                新建笔记
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleOpenDailyNote()}
-                className="apple-btn-secondary h-8 px-3.5 text-[12.5px]"
-              >
-                <CalendarDays className="h-3.5 w-3.5 text-emerald-500" />
-                打开今日日记
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => void handleCreateNote(null)}
+              className="apple-btn-primary mt-1 h-8 px-4 text-[12.5px]"
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              新建笔记
+            </button>
           </div>
         ) : (
-          <>
-            {/* 面包屑 + 模式切换与操作栏 */}
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-1.5 text-[12px]">
-              <div className="flex min-w-0 items-center gap-1 text-gray-400">
-                <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/80" />
-                <select
-                  value={activeDetail.folder_id ?? ''}
+          <div className="relative min-h-0 flex-1 overflow-hidden">
+            {/* 纯净白纸滚动容器（点击留白底部自动聚焦正文末尾） */}
+            <div
+              ref={scrollContainerRef}
+              className="h-full w-full overflow-y-auto"
+              onScroll={handleCanvasScroll}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  setFocusEndToken((t) => t + 1);
+                }
+              }}
+            >
+              <div
+                className="mx-auto w-full max-w-[720px] px-8 pt-12 pb-32 sm:px-12"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    setFocusEndToken((t) => t + 1);
+                  }
+                }}
+              >
+                {/* Notion 大标题（回车新起一行，↓ 进正文首行，IME 保护） */}
+                <textarea
+                  ref={titleRef}
+                  rows={1}
+                  value={draftTitle}
                   onChange={(e) => {
-                    const nextFolderId = e.target.value || null;
-                    void saveCurrentNote({ force: true, patchOverride: { folder_id: nextFolderId } });
+                    setDraftTitle(e.target.value);
+                    handleTypingActivity();
                   }}
-                  title="切换所在文件夹"
-                  className="max-w-[200px] truncate rounded-md bg-transparent py-0.5 text-[12px] text-gray-600 outline-none hover:bg-[var(--surface-subtle)] cursor-pointer"
-                >
-                  <option value="">根目录</option>
-                  {folders.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {(folderPaths.get(f.id) ?? [f.name]).join(' / ')}
-                    </option>
-                  ))}
-                </select>
-                {currentBreadcrumb.length > 0 && <span className="text-gray-300">/</span>}
-                <span className="truncate font-medium text-gray-700">{draftTitle || '未命名笔记'}</span>
-              </div>
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      setEnterTitleToken((t) => t + 1);
+                    } else if (e.key === 'ArrowDown') {
+                      const el = e.currentTarget;
+                      if (el.selectionStart === el.value.length) {
+                        e.preventDefault();
+                        setFocusStartToken((t) => t + 1);
+                      }
+                    }
+                  }}
+                  onBlur={() => {
+                    if (isDirty) void saveCurrentNote();
+                  }}
+                  placeholder="无标题"
+                  className="w-full resize-none overflow-hidden border-none bg-transparent p-0 text-[32px] font-bold leading-[1.25] tracking-[-0.03em] text-gray-900 outline-none placeholder:text-gray-300"
+                />
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                {/* 实时预览 / 阅读 / 源码 三态切换 */}
-                <div className="apple-segment text-[11px]">
-                  {(
-                    [
-                      { key: 'live', label: '实时', icon: Sparkles },
-                      { key: 'reading', label: '阅读', icon: Eye },
-                      { key: 'source', label: '源码', icon: Code2 },
-                    ] as const
-                  ).map((item) => {
-                    const Icon = item.icon;
+                {/* Notion 所见即所得正文 */}
+                <div className="mt-5">
+                  <NotionTipTapEditor
+                    noteId={activeDetail.id}
+                    value={draftContent}
+                    onChange={setDraftContent}
+                    onUploadImage={handleUploadImage}
+                    onTypingActivity={handleTypingActivity}
+                    onArrowUpFromStart={handleArrowUpFromBodyStart}
+                    enterFromTitleRequest={enterTitleToken}
+                    focusStartRequest={focusStartToken}
+                    focusEndRequest={focusEndToken}
+                    jumpToLine={jumpToLine}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Notion 风格右侧悬浮迷你大纲（带当前章节高亮） */}
+            {showFloatingToc && (
+              <div className="group/toc absolute right-4 top-20 z-20 hidden lg:block">
+                <div className="flex cursor-pointer flex-col items-end gap-2 py-2 pl-4 pr-1">
+                  {outline.slice(0, 18).map((item, idx) => {
+                    const isCurrent = idx === activeOutlineIdx;
                     return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => changeEditorMode(item.key)}
-                        className={`inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 font-medium transition-all ${
-                          editorMode === item.key
-                            ? 'apple-segment-active'
-                            : 'text-gray-500 hover:text-gray-900'
-                        }`}
-                      >
-                        <Icon className="h-3 w-3" />
-                        <span>{item.label}</span>
-                      </button>
+                      <span
+                        key={`${item.line}-${idx}`}
+                        className={`block h-[2px] rounded-full transition-all ${
+                          isCurrent
+                            ? 'bg-gray-800 dark:bg-gray-200'
+                            : 'bg-gray-300/75 group-hover/toc:bg-gray-400'
+                        } ${item.level === 1 ? 'w-4' : item.level === 2 ? 'w-3' : 'w-2'}`}
+                      />
                     );
                   })}
                 </div>
 
-                {/* 插入图片 */}
-                <button
-                  type="button"
-                  onClick={() => imageInputRef.current?.click()}
-                  title="上传并插入本地图片（也可直接粘贴截图）"
-                  className="apple-btn-secondary h-7 w-7 !rounded-lg"
-                >
-                  <ImagePlus className="h-3.5 w-3.5" />
-                </button>
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (!file) return;
-                    const url = await handleUploadImage(file);
-                    if (url) {
-                      const alt = file.name.replace(/\.[^.]+$/, '') || 'image';
-                      setDraftContent((prev) => `${prev}${prev.endsWith('\n') || !prev ? '' : '\n'}![${alt}](${url})\n`);
-                    }
-                  }}
-                />
-
-                {/* 置顶 */}
-                <button
-                  type="button"
-                  onClick={() =>
-                    void saveCurrentNote({
-                      force: true,
-                      patchOverride: { is_pinned: !activeDetail.is_pinned },
-                    })
-                  }
-                  title={activeDetail.is_pinned ? '取消置顶' : '置顶笔记'}
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors ${
-                    activeDetail.is_pinned
-                      ? 'border-orange-200 bg-orange-50 text-orange-600'
-                      : 'border-[var(--border-control)] bg-[var(--surface-elevated)] text-gray-500 hover:text-gray-900'
-                  }`}
-                >
-                  <Pin className="h-3.5 w-3.5" />
-                </button>
-
-                {/* 导出单篇 .md */}
-                <button
-                  type="button"
-                  onClick={handleExportCurrentMd}
-                  title="导出当前笔记为 .md"
-                  className="apple-btn-secondary h-7 w-7 !rounded-lg"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </button>
-
-                {/* 删除 */}
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteNote(true)}
-                  title="删除当前笔记"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-control)] bg-[var(--surface-elevated)] text-gray-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 transition-colors"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {/* 笔记标题区（居中对齐编辑正文，类似 Obsidian Inline Title） */}
-            <div className="shrink-0 px-8 pt-6 pb-1">
-              <div className="mx-auto max-w-[700px]">
-                <input
-                  value={draftTitle}
-                  onChange={(e) => setDraftTitle(e.target.value)}
-                  onBlur={() => {
-                    if (isDirty) void saveCurrentNote();
-                  }}
-                  placeholder="无标题笔记"
-                  className="w-full border-none bg-transparent p-0 text-[26px] font-bold tracking-[-0.025em] text-gray-900 outline-none placeholder:text-gray-300"
-                />
-                {activeDetail.tags.length > 0 && (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    {activeDetail.tags.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTag(tag);
-                          setExplorerTab('files');
-                          if (leftCollapsed) setLeftCollapsed(false);
-                        }}
-                        className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-[var(--surface-sidebar-active)] transition-colors"
-                      >
-                        #{tag}
-                      </button>
-                    ))}
+                <div className="pointer-events-none absolute right-0 top-0 w-56 opacity-0 transition-all duration-150 group-hover/toc:pointer-events-auto group-hover/toc:opacity-100">
+                  <div className="apple-popover max-h-[60vh] overflow-y-auto p-2">
+                    <div className="px-2 pb-1.5 text-[10.5px] font-medium text-gray-400">
+                      目录大纲
+                    </div>
+                    <div className="space-y-0.5">
+                      {outline.map((item, idx) => {
+                        const isCurrent = idx === activeOutlineIdx;
+                        return (
+                          <button
+                            key={`${item.line}-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              setActiveOutlineIdx(idx);
+                              setJumpToLine({ line: item.line, token: Date.now() });
+                            }}
+                            style={{ paddingLeft: `${8 + (item.level - 1) * 10}px` }}
+                            className={`block w-full truncate rounded-lg py-1 pr-2 text-left text-[12px] transition-colors ${
+                              isCurrent
+                                ? 'bg-[var(--surface-sidebar-hover)] font-medium text-gray-900'
+                                : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900'
+                            }`}
+                          >
+                            {item.text}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                )}
+                </div>
               </div>
-            </div>
-
-            {/* CodeMirror 6 实时预览 / 阅读视图 / 源码编辑器 */}
-            <div className="min-h-0 flex-1 overflow-hidden">
-              <ObsidianEditor
-                noteId={activeDetail.id}
-                value={draftContent}
-                onChange={setDraftContent}
-                mode={editorMode}
-                allNoteTitles={allNoteTitles}
-                allTags={allTagNames}
-                onOpenWikilink={(title) => void handleOpenOrCreateWikilink(title)}
-                onClickTag={(tag) => {
-                  setSelectedTag(tag);
-                  setExplorerTab('files');
-                  if (leftCollapsed) setLeftCollapsed(false);
-                }}
-                onUploadImage={handleUploadImage}
-                onSelectionChange={setSelectedText}
-                jumpToLine={jumpToLine}
-              />
-            </div>
-
-            {/* 底部状态栏 */}
-            <div className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-inspector)] px-4 text-[11px] text-gray-400">
-              <div className="flex min-w-0 items-center gap-2 tabular-nums">
-                <span>{wordCount} 字</span>
-                <span className="text-gray-300">·</span>
-                <span>约 {readMinutes} 分钟阅读</span>
-                <span className="text-gray-300">·</span>
-                <span>{activeDetail.backlinks.length} 反向链接</span>
-                <span className="hidden md:inline text-gray-300">·</span>
-                <span
-                  className="hidden md:inline truncate"
-                  title={`创建于 ${formatNoteFullTime(activeDetail.created_at)}`}
-                >
-                  更新 {formatNoteTime(activeDetail.updated_at)}
-                </span>
-              </div>
-              <span className={`shrink-0 font-medium ${saveColor}`}>{saveLabel}</span>
-            </div>
-          </>
+            )}
+          </div>
         )}
       </div>
 
-      {/* ==================== 右栏：大纲 / 反向链接 / 待办 / AI ==================== */}
-      {!rightCollapsed && (
-        <aside
-          style={{ width: rightPane.width }}
-          className="relative flex h-full shrink-0 flex-col border-l border-[var(--border-hairline)]"
-        >
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            title="拖拽调整检视栏宽度，双击恢复默认"
-            onPointerDown={rightPane.handlePointerDown}
-            onDoubleClick={rightPane.resetWidth}
-            className="group/resizer absolute left-0 top-0 bottom-0 z-20 flex w-[6px] -translate-x-1/2 cursor-col-resize items-center justify-center"
-          >
-            <span
-              className={`h-full w-[2px] rounded-full transition-colors ${
-                rightPane.isResizing
-                  ? 'bg-gray-400/80'
-                  : 'bg-transparent group-hover/resizer:bg-gray-300/80'
-              }`}
-            />
-          </div>
-          <NoteInspectorPane
-            note={activeDetail}
-            draftContent={draftContent}
-            selectedText={selectedText}
-            localGraph={localGraph}
-            activeTab={inspectorTab}
-            onChangeTab={setInspectorTab}
-            onJumpToLine={(line) => {
-              if (editorMode === 'reading') changeEditorMode('live');
-              setJumpToLine({ line, token: Date.now() });
-            }}
-            onOpenNoteById={(id) => void openNoteTab(id)}
-            onOpenOrCreateTitle={(title) => void handleOpenOrCreateWikilink(title)}
-            onInsertIntoNote={(md) => {
-              setDraftContent((prev) => `${prev}${md}`);
-              showToast('已插入到当前笔记');
-            }}
-          />
-        </aside>
-      )}
-
-      {/* 快速切换器 Modal (Cmd/Ctrl+O) */}
+      {/* 快速搜索 Modal (Cmd/Ctrl+O) */}
       <NoteQuickSwitcher
         open={quickSwitcherOpen}
         notes={notes}
         folders={folders}
         onClose={() => setQuickSwitcherOpen(false)}
-        onSelectNote={(id) => void openNoteTab(id)}
+        onSelectNote={(id) => void openNote(id)}
         onCreateNote={(title) => void handleCreateNote(activeDetail?.folder_id ?? null, title)}
       />
 
       {/* 删除笔记确认 */}
       <ConfirmDialog
-        open={confirmDeleteNote}
+        open={Boolean(noteToDelete)}
         title="删除笔记"
         description={
-          activeDetail
-            ? `确认永久删除「${activeDetail.title}」吗？其他笔记中指向它的 [[双链]] 会保留为未创建链接。`
+          noteToDelete
+            ? `确认永久删除「${noteToDelete.title || '无标题'}」吗？`
             : ''
         }
         confirmLabel="删除"
         destructive
         busy={deletingNote}
         onConfirm={() => void handleConfirmDeleteNote()}
-        onCancel={() => setConfirmDeleteNote(false)}
+        onCancel={() => setNoteToDelete(null)}
       />
 
       {/* 删除文件夹确认 */}

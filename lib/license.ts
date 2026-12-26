@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion, getOrComputeCached } from '@/lib/cache';
 
 /**
  * NewMind Pro 离线激活码验签公钥（Ed25519 SPKI PEM）。
@@ -124,9 +125,9 @@ async function ensureSettingsRow() {
   return db;
 }
 
-export async function getLicenseStatus(): Promise<LicenseStatus> {
-  const db = await ensureSettingsRow();
-  const row = (await db.get(
+async function computeLicenseStatus(): Promise<LicenseStatus> {
+  const db = await getDb();
+  let row = (await db.get(
     `SELECT license_key, license_activated_at, trial_started_at, trial_last_seen_at
      FROM settings WHERE id = 1`
   )) as
@@ -137,6 +138,13 @@ export async function getLicenseStatus(): Promise<LicenseStatus> {
         trial_last_seen_at?: string | null;
       }
     | undefined;
+  if (!row) {
+    await ensureSettingsRow();
+    row = (await db.get(
+      `SELECT license_key, license_activated_at, trial_started_at, trial_last_seen_at
+       FROM settings WHERE id = 1`
+    )) as typeof row;
+  }
 
   const rawKey = (row?.license_key || '').trim();
   const trialStartedAt = row?.trial_started_at ? String(row.trial_started_at) : null;
@@ -238,6 +246,15 @@ export async function getLicenseStatus(): Promise<LicenseStatus> {
   };
 }
 
+export async function getLicenseStatus(): Promise<LicenseStatus> {
+  return getOrComputeCached({
+    key: 'license:status',
+    ttlMs: 60_000,
+    domains: ['license'],
+    loader: computeLicenseStatus,
+  });
+}
+
 /**
  * 主动触发式开启 14 天全功能本地试用（仅由用户在 Pro 欢迎页点击按钮调用，每台设备一次）。
  */
@@ -255,6 +272,7 @@ export async function startLocalTrial(): Promise<LicenseStatus> {
     `UPDATE settings SET trial_started_at = ?, trial_last_seen_at = ? WHERE id = 1`,
     [nowIso, nowIso]
   );
+  bumpDomainVersion('license');
 
   return getLicenseStatus();
 }
@@ -272,6 +290,7 @@ export async function activateLicenseKey(rawKey: string): Promise<LicenseStatus>
     `UPDATE settings SET license_key = ?, license_activated_at = ? WHERE id = 1`,
     [cleaned, now]
   );
+  bumpDomainVersion('license');
 
   return getLicenseStatus();
 }
@@ -279,5 +298,6 @@ export async function activateLicenseKey(rawKey: string): Promise<LicenseStatus>
 export async function deactivateLicenseKey(): Promise<LicenseStatus> {
   const db = await ensureSettingsRow();
   await db.run(`UPDATE settings SET license_key = '', license_activated_at = NULL WHERE id = 1`);
+  bumpDomainVersion('license');
   return getLicenseStatus();
 }

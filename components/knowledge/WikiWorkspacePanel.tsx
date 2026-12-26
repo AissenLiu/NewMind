@@ -42,6 +42,7 @@ import type {
 type WikiWorkspacePanelProps = {
   kb: EnrichedKnowledgeBase;
   chatConfigured: boolean;
+  preferredView?: 'wiki' | 'graph';
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
   onKbUpdated: () => void;
@@ -79,6 +80,7 @@ function preprocessWikiLinks(markdown: string): string {
 export default function WikiWorkspacePanel({
   kb,
   chatConfigured,
+  preferredView,
   onToast,
   onError,
   onKbUpdated,
@@ -92,9 +94,21 @@ export default function WikiWorkspacePanel({
   const [typeFilter, setTypeFilter] = useState('');
 
   // Layout: split (graph + reader), reader (directory + reader), graph (full canvas)
-  // 分屏模式默认折叠目录，避免 4~5 列并排挤压阅读区；可随时点按钮展开
-  const [viewMode, setViewMode] = useState<'split' | 'reader' | 'graph'>('split');
-  const [showDirectory, setShowDirectory] = useState(false);
+  const [viewMode, setViewMode] = useState<'split' | 'reader' | 'graph'>(
+    preferredView === 'graph' ? 'graph' : 'reader'
+  );
+  const [showDirectory, setShowDirectory] = useState(preferredView !== 'graph');
+
+  useEffect(() => {
+    if (!preferredView) return;
+    if (preferredView === 'graph') {
+      setViewMode('graph');
+      setShowDirectory(false);
+    } else {
+      setViewMode('reader');
+      setShowDirectory(true);
+    }
+  }, [preferredView]);
 
   // Graph state
   const [graph, setGraph] = useState<WeKnoraWikiGraphData>(EMPTY_GRAPH);

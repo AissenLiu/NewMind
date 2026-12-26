@@ -49,9 +49,7 @@ export async function POST(request: Request) {
 
     if (
       action === 'run_job' &&
-      ['sync_worker', 'four_source_ingest', 'dream_and_wiki'].includes(
-        String(body?.jobKey || '')
-      )
+      ['sync_worker', 'local_session_scan'].includes(String(body?.jobKey || ''))
     ) {
       const res = await runDaemonJob(body.jobKey as DaemonJobKey, { force: true });
       return NextResponse.json(res);

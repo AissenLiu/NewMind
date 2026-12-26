@@ -13,6 +13,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { McpTraceLayer } from '@/lib/mcp/audit';
+import { openContextConnectModal } from '@/components/context/ContextConnectModal';
 
 export interface FlowSourceNode {
   id: 'tasks' | 'notes' | 'kb' | 'sessions';
@@ -20,7 +21,8 @@ export interface FlowSourceNode {
   sublabel: string;
   count: number;
   unit: string;
-  href: string;
+  href?: string;
+  onClick?: () => void;
   active: boolean;
 }
 
@@ -60,13 +62,13 @@ type Props = {
   sources: FlowSourceNode[];
   agents: FlowAgentNode[];
   lake: {
-    activeMemories: number;
-    candidateMemories: number;
+    totalIndexedItems: number;
     projectsCount: number;
     todayMcpCalls: number;
     hasLiveTraffic: boolean;
   };
   activeTrace: ActiveRouteTrace | null;
+  onOpenObserve?: (client?: string) => void;
 };
 
 // 上层 4 列等宽网格中心：12.5%, 37.5%, 62.5%, 87.5%
@@ -110,6 +112,7 @@ export default function ContextFlowCanvas({
   agents,
   lake,
   activeTrace,
+  onOpenObserve,
 }: Props) {
   const [hoveredSource, setHoveredSource] = useState<number | null>(null);
   const [hoveredAgent, setHoveredAgent] = useState<number | null>(null);
@@ -120,7 +123,7 @@ export default function ContextFlowCanvas({
   const { colX: agentColX, hubX: agentHubX } = getDynamicAnchorX(Math.max(1, agentCount));
 
   const traceLayersSet = new Set<McpTraceLayer>(activeTrace?.layersHit ?? []);
-  const traceHitBrain = traceLayersSet.has('brain');
+  const hasTraceHits = (activeTrace?.hitCount ?? 0) > 0;
   const activeTraceClientLower = activeTrace?.client.toLowerCase() ?? '';
 
   const agentGridClass =
@@ -150,7 +153,7 @@ export default function ContextFlowCanvas({
         className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-[320px] w-[620px] rounded-full blur-3xl animate-context-breathe"
         style={{
           background:
-            lake.hasLiveTraffic || traceHitBrain
+            lake.hasLiveTraffic || hasTraceHits
               ? 'radial-gradient(circle, rgba(16,185,129,0.16) 0%, rgba(99,102,241,0.08) 45%, transparent 72%)'
               : 'radial-gradient(circle, rgba(99,102,241,0.12) 0%, rgba(148,163,184,0.06) 48%, transparent 72%)',
         }}
@@ -165,65 +168,84 @@ export default function ContextFlowCanvas({
             const hitCount = activeTrace?.layerCounts?.[src.id] ?? 0;
             const isHi = hoveredSource === idx || hoveredHub || isTraceHit;
 
+            const cardClassName = `group relative block w-full text-left rounded-xl border bg-[var(--surface-elevated)]/92 backdrop-blur-md px-4 py-3.5 transition-all duration-300 ${
+              isTraceHit
+                ? 'border-emerald-500/45 shadow-[0_6px_22px_rgba(16,185,129,0.09)]'
+                : isHi
+                ? 'border-gray-900/25 dark:border-white/25 -translate-y-0.5 shadow-[0_8px_24px_rgba(15,23,42,0.06)]'
+                : 'border-[var(--border-hairline)] shadow-[0_1px_2px_rgba(15,23,42,0.02)]'
+            }`;
+            const cardInner = (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[12px] font-medium text-gray-500 group-hover:text-gray-900 transition-colors">
+                    <Icon className="h-3.5 w-3.5 text-gray-400 group-hover:text-gray-700 transition-colors" />
+                    {src.label}
+                  </span>
+                  {isTraceHit ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-400">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      命中{hitCount > 0 ? ` ${hitCount}` : ''}
+                    </span>
+                  ) : (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full transition-colors ${
+                        src.active
+                          ? 'bg-indigo-500/70 group-hover:bg-indigo-500'
+                          : 'bg-gray-300 dark:bg-gray-700'
+                      }`}
+                    />
+                  )}
+                </div>
+
+                <div className="mt-2.5 flex items-baseline gap-1.5">
+                  <span className="text-[24px] font-semibold tracking-[-0.03em] text-gray-900 tabular-nums leading-none">
+                    {src.count}
+                  </span>
+                  <span className="text-[11px] text-gray-400">{src.unit}</span>
+                </div>
+
+                <div className="mt-1.5 text-[10.5px] text-gray-400 truncate">
+                  {src.sublabel}
+                </div>
+
+                {/* 底部连接锚点 */}
+                <span
+                  className={`pointer-events-none absolute -bottom-[4.5px] left-1/2 -translate-x-1/2 h-[8px] w-[8px] rounded-full border transition-all ${
+                    isTraceHit
+                      ? 'border-emerald-500 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)]'
+                      : isHi
+                      ? 'border-indigo-500 bg-indigo-500 scale-110'
+                      : src.active
+                      ? 'border-gray-300 dark:border-gray-600 bg-[var(--surface-elevated)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--surface-canvas)]'
+                  }`}
+                />
+              </>
+            );
+
             return (
               <div key={src.id} className="px-2">
-                <Link
-                  href={src.href}
-                  onMouseEnter={() => setHoveredSource(idx)}
-                  onMouseLeave={() => setHoveredSource(null)}
-                  className={`group relative block rounded-xl border bg-[var(--surface-elevated)]/92 backdrop-blur-md px-4 py-3.5 transition-all duration-300 ${
-                    isTraceHit
-                      ? 'border-emerald-500/45 shadow-[0_6px_22px_rgba(16,185,129,0.09)]'
-                      : isHi
-                      ? 'border-gray-900/25 dark:border-white/25 -translate-y-0.5 shadow-[0_8px_24px_rgba(15,23,42,0.06)]'
-                      : 'border-[var(--border-hairline)] shadow-[0_1px_2px_rgba(15,23,42,0.02)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 text-[12px] font-medium text-gray-500 group-hover:text-gray-900 transition-colors">
-                      <Icon className="h-3.5 w-3.5 text-gray-400 group-hover:text-gray-700 transition-colors" />
-                      {src.label}
-                    </span>
-                    {isTraceHit ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-400">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                        命中{hitCount > 0 ? ` ${hitCount}` : ''}
-                      </span>
-                    ) : (
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full transition-colors ${
-                          src.active
-                            ? 'bg-indigo-500/70 group-hover:bg-indigo-500'
-                            : 'bg-gray-300 dark:bg-gray-700'
-                        }`}
-                      />
-                    )}
-                  </div>
-
-                  <div className="mt-2.5 flex items-baseline gap-1.5">
-                    <span className="text-[24px] font-semibold tracking-[-0.03em] text-gray-900 tabular-nums leading-none">
-                      {src.count}
-                    </span>
-                    <span className="text-[11px] text-gray-400">{src.unit}</span>
-                  </div>
-
-                  <div className="mt-1.5 text-[10.5px] text-gray-400 truncate">
-                    {src.sublabel}
-                  </div>
-
-                  {/* 底部连接锚点 */}
-                  <span
-                    className={`pointer-events-none absolute -bottom-[4.5px] left-1/2 -translate-x-1/2 h-[8px] w-[8px] rounded-full border transition-all ${
-                      isTraceHit
-                        ? 'border-emerald-500 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)]'
-                        : isHi
-                        ? 'border-indigo-500 bg-indigo-500 scale-110'
-                        : src.active
-                        ? 'border-gray-300 dark:border-gray-600 bg-[var(--surface-elevated)]'
-                        : 'border-[var(--border-hairline)] bg-[var(--surface-canvas)]'
-                    }`}
-                  />
-                </Link>
+                {src.onClick ? (
+                  <button
+                    type="button"
+                    onClick={src.onClick}
+                    onMouseEnter={() => setHoveredSource(idx)}
+                    onMouseLeave={() => setHoveredSource(null)}
+                    className={`${cardClassName} cursor-pointer`}
+                  >
+                    {cardInner}
+                  </button>
+                ) : (
+                  <Link
+                    href={src.href || '/'}
+                    onMouseEnter={() => setHoveredSource(idx)}
+                    onMouseLeave={() => setHoveredSource(null)}
+                    className={cardClassName}
+                  >
+                    {cardInner}
+                  </Link>
+                )}
               </div>
             );
           })}
@@ -303,7 +325,7 @@ export default function ContextFlowCanvas({
             <div
               aria-hidden
               className={`pointer-events-none absolute -inset-[7px] rounded-[24px] border animate-context-ring ${
-                lake.hasLiveTraffic || traceHitBrain
+                lake.hasLiveTraffic || hasTraceHits
                   ? 'border-emerald-500/35'
                   : 'border-indigo-500/20'
               }`}
@@ -328,19 +350,19 @@ export default function ContextFlowCanvas({
               </div>
 
               <div className="flex items-center justify-between gap-3">
-                <Link href="/context/memory" className="flex items-center gap-2.5 group min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <span className="flex h-8.5 w-8.5 items-center justify-center rounded-xl bg-gray-900 text-white dark:bg-white dark:text-gray-900 shadow-xs">
                     <Sparkles className="h-4 w-4" />
                   </span>
                   <div className="min-w-0">
-                    <div className="text-[14.5px] font-semibold tracking-[-0.02em] text-gray-900 group-hover:opacity-80 transition-opacity">
-                      NewMind 个人上下文中心
+                    <div className="text-[14.5px] font-semibold tracking-[-0.02em] text-gray-900">
+                      NewMind 上下文网关
                     </div>
                     <div className="text-[11px] text-gray-400">
-                      本地汇总 · 统一提供给外部 AI
+                      SQLite FTS5 全文直连 · 可选语义混合检索
                     </div>
                   </div>
-                </Link>
+                </div>
 
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-mono font-medium shrink-0 ${
@@ -360,42 +382,37 @@ export default function ContextFlowCanvas({
 
               {/* 湖心三项核心数字 */}
               <div className="mt-4 grid grid-cols-3 divide-x divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/80 py-3">
-                <Link href="/context/memory" className="px-3 text-center hover:opacity-80 transition-opacity">
+                <div className="px-3 text-center">
                   <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
-                    {lake.activeMemories}
+                    {lake.totalIndexedItems}
                   </div>
                   <div className="mt-1.5 text-[10.5px] text-gray-400">
-                    生效记忆{traceHitBrain ? ' · 命中' : ''}
+                    实时可搜条目
                   </div>
-                </Link>
-                <Link href="/context/memory" className="px-3 text-center hover:opacity-80 transition-opacity">
+                </div>
+                <div className="px-3 text-center">
                   <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
                     {lake.projectsCount}
                   </div>
-                  <div className="mt-1.5 text-[10.5px] text-gray-400">关联项目</div>
-                </Link>
-                <Link
-                  href="/context/memory?tab=inbox"
-                  className="px-3 text-center hover:opacity-80 transition-opacity"
+                  <div className="mt-1.5 text-[10.5px] text-gray-400">识别项目</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenObserve?.()}
+                  className="px-3 text-center hover:opacity-80 transition-opacity cursor-pointer"
                 >
-                  <div
-                    className={`text-[19px] font-semibold tabular-nums leading-none ${
-                      lake.candidateMemories > 0
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-gray-900'
-                    }`}
-                  >
-                    {lake.candidateMemories}
+                  <div className="text-[19px] font-semibold text-gray-900 tabular-nums leading-none">
+                    {lake.todayMcpCalls}
                   </div>
-                  <div className="mt-1.5 text-[10.5px] text-gray-400">待确认</div>
-                </Link>
+                  <div className="mt-1.5 text-[10.5px] text-gray-400">今日 MCP 调用</div>
+                </button>
               </div>
 
               <div className="mt-3 flex items-center justify-between text-[11px] text-gray-400">
                 <span>
                   {agentCount > 0 ? `${agentCount} 个活跃外部 AI` : '本机上下文池已就绪'}
                 </span>
-                <span>点击上方数字管理记忆</span>
+                <span>点击上方卡片浏览各数据源</span>
               </div>
 
               {/* 底部动态分发锚点（与当前在用 Agent 数量严格一致） */}
@@ -511,9 +528,10 @@ export default function ContextFlowCanvas({
         {/* ==================== 第三层：动态在用外部 Agent（用谁才显示谁） ==================== */}
         {agentCount === 0 ? (
           <div className="flex justify-center">
-            <Link
-              href="/context/connect"
-              className="group relative flex items-center gap-3 rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--surface-elevated)]/80 backdrop-blur-md px-5 py-3.5 hover:border-gray-900/30 dark:hover:border-white/30 transition-all"
+            <button
+              type="button"
+              onClick={openContextConnectModal}
+              className="group relative flex items-center gap-3 rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--surface-elevated)]/80 backdrop-blur-md px-5 py-3.5 text-left cursor-pointer hover:border-gray-900/30 dark:hover:border-white/30 transition-all"
             >
               <span className="pointer-events-none absolute -top-[4.5px] left-1/2 -translate-x-1/2 h-[8px] w-[8px] rounded-full border border-[var(--border-hairline)] bg-[var(--surface-canvas)]" />
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-gray-500 group-hover:text-gray-900 transition-colors">
@@ -528,7 +546,7 @@ export default function ContextFlowCanvas({
                   接入并产生调用后，外部 AI 客户端将在此实时浮现
                 </div>
               </div>
-            </Link>
+            </button>
           </div>
         ) : (
           <div className={`grid ${agentGridClass} justify-items-center -mx-2`}>
@@ -558,11 +576,12 @@ export default function ContextFlowCanvas({
                       : ''
                   }`}
                 >
-                  <Link
-                    href={`/context/observe?client=${encodeURIComponent(ag.name)}`}
+                  <button
+                    type="button"
+                    onClick={() => onOpenObserve?.(ag.name)}
                     onMouseEnter={() => setHoveredAgent(idx)}
                     onMouseLeave={() => setHoveredAgent(null)}
-                    className={`group relative block rounded-xl border bg-[var(--surface-elevated)]/94 backdrop-blur-md px-4 py-3.5 transition-all duration-300 ${
+                    className={`group relative block w-full text-left cursor-pointer rounded-xl border bg-[var(--surface-elevated)]/94 backdrop-blur-md px-4 py-3.5 transition-all duration-300 ${
                       isLive || isTraceTarget
                         ? 'border-emerald-500/45 shadow-[0_8px_28px_rgba(16,185,129,0.11)]'
                         : isHi
@@ -649,7 +668,7 @@ export default function ContextFlowCanvas({
                         </span>
                       )}
                     </div>
-                  </Link>
+                  </button>
                 </div>
               );
             })}

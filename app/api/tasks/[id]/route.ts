@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion } from '@/lib/cache';
 import { deleteFtsTask, upsertFtsTask } from '@/lib/brain/fts';
 import { getTask } from '@/lib/services/tasks';
 import { parseSubtasks, serializeSubtasks } from '@/lib/taskTypes';
@@ -105,8 +106,11 @@ export async function PUT(
     if (sets.length > 0) {
       values.push(id);
       await db.run(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`, values);
+      bumpDomainVersion('tasks');
       const updated = await getTask(id).catch(() => null);
-      if (updated) await upsertFtsTask(updated).catch(() => {});
+      if (updated) {
+        await upsertFtsTask(updated).catch(() => {});
+      }
     }
 
     return NextResponse.json(responsePatch, { status: 200 });
@@ -125,6 +129,7 @@ export async function DELETE(
     const db = await getDb();
     await db.run('DELETE FROM tasks WHERE id = ?', [id]);
     await deleteFtsTask(id).catch(() => {});
+    bumpDomainVersion('tasks');
     return new NextResponse(null, { status: 204 });
   } catch (error) {
     console.error('Failed to delete task:', error);

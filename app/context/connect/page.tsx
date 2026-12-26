@@ -1,10 +1,5 @@
-import ContextGate from '@/components/context/ContextGate';
-import ContextConnectView from '@/components/context/ContextConnectView';
+import { redirect } from 'next/navigation';
 
 export default function ContextConnectPage() {
-  return (
-    <ContextGate>
-      <ContextConnectView />
-    </ContextGate>
-  );
+  redirect('/context?connect=1');
 }

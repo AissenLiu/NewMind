@@ -7,12 +7,14 @@ import {
   getLakeSyncStatus,
   processLakeSyncBatch,
 } from '@/lib/brain/lake-sync';
-import { ingestAllFourSources } from '@/lib/brain/ingest';
-import { runBrainDream } from '@/lib/brain/dreamer';
-import { syncPersonalWikiSnapshots } from '@/lib/brain/wiki-bridge';
+import {
+  ensureSessionsFullTextIndexed,
+  scanLocalAgentSessions,
+} from '@/lib/brain/sessions/scanner';
 
 export type DaemonJobKey =
   | 'sync_worker'
+  | 'local_session_scan'
   | 'four_source_ingest'
   | 'dream_and_wiki';
 
@@ -162,25 +164,24 @@ export async function runDaemonJob(
       return { ok: res.failed === 0, summary };
     }
 
-    if (jobKey === 'four_source_ingest') {
+    if (jobKey === 'local_session_scan' || jobKey === 'four_source_ingest') {
       const settings = await getBrainSettings();
-      if (!options?.force && !settings.auto_distill_enabled) {
-        await updateJobState(jobKey, {
-          status: 'skipped',
-          summary: '用户未开启后台自动入库',
-          error: null,
-        });
-        return { ok: true, summary: '未开启后台自动入库' };
-      }
-
-      const results = await ingestAllFourSources();
+      const backfilled = await ensureSessionsFullTextIndexed().catch(() => 0);
+      const scanRes = await scanLocalAgentSessions({
+        enabledAgents: settings.enabled_agents,
+        lookbackDays: -1,
+      });
       const queued = await enqueueMissingLakeSyncs(40).catch(() => 0);
-      const totalMem = results.reduce((s, r) => s + (r.memoriesCreated || 0), 0);
-      const totalCand = results.reduce((s, r) => s + (r.candidatesCreated || 0), 0);
-      const summary = `同步完成：生效 +${totalMem}、待审 +${totalCand}${queued > 0 ? `、补录索引 ${queued}` : ''}`;
-
-      const nextMs = Date.now() + Math.max(15, settings.distill_interval_minutes || 30) * 60 * 1000;
-      await updateJobState(jobKey, {
+      const parts = [
+        `扫描 ${scanRes.discovered} 段本地会话`,
+        scanRes.created > 0 ? `新增 ${scanRes.created}` : '',
+        scanRes.updated > 0 ? `更新 ${scanRes.updated}` : '',
+        backfilled > 0 ? `全文回填 ${backfilled}` : '',
+        queued > 0 ? `补录索引 ${queued}` : '',
+      ].filter(Boolean);
+      const summary = parts.join('，');
+      const nextMs = Date.now() + 5 * 60 * 1000;
+      await updateJobState('local_session_scan', {
         status: 'ok',
         summary,
         error: null,
@@ -191,31 +192,11 @@ export async function runDaemonJob(
     }
 
     if (jobKey === 'dream_and_wiki') {
-      const settings = await getBrainSettings();
-      const parts: string[] = [];
-
-      if (options?.force || settings.dream_enabled) {
-        const dreamRes = await runBrainDream();
-        parts.push(dreamRes.summary);
-      }
-
-      if (options?.force || settings.wiki_synthesis_mode === 'nightly_digest') {
-        try {
-          const wikiRes = await syncPersonalWikiSnapshots();
-          parts.push(`百科更新 ${wikiRes.updatedSnapshots}/${wikiRes.totalSnapshots} 篇`);
-        } catch (err) {
-          parts.push(`百科跳过（${err instanceof Error ? err.message : '引擎未就绪'}）`);
-        }
-      }
-
-      const summary = parts.length > 0 ? parts.join('；') : '自动整理与夜间百科均未开启';
-      const nextMs = Date.now() + 24 * 60 * 60 * 1000;
+      const summary = '当前采用纯 SQLite+FTS5 直连检索模式，无需 LLM 后台整理';
       await updateJobState(jobKey, {
-        status: 'ok',
+        status: 'skipped',
         summary,
         error: null,
-        nextRunAt: new Date(nextMs).toISOString(),
-        markRunNow: true,
       });
       return { ok: true, summary };
     }
@@ -237,22 +218,11 @@ export async function runDaemonJob(
 
 async function runSlowSchedulerTick(): Promise<void> {
   if (!(await isDaemonAuthorized())) return;
-  const settings = await getBrainSettings();
   const now = Date.now();
-
-  if (settings.auto_distill_enabled) {
-    const intervalMs = Math.max(15, settings.distill_interval_minutes || 30) * 60 * 1000;
-    const lastMs = await getJobLastRunMs('four_source_ingest');
-    if (now - lastMs >= intervalMs) {
-      await runDaemonJob('four_source_ingest');
-    }
-  }
-
-  if (settings.dream_enabled || settings.wiki_synthesis_mode === 'nightly_digest') {
-    const lastDreamMs = await getJobLastRunMs('dream_and_wiki');
-    if (now - lastDreamMs >= 24 * 60 * 60 * 1000) {
-      await runDaemonJob('dream_and_wiki');
-    }
+  const lastScanMs = await getJobLastRunMs('local_session_scan');
+  // 每 5 分钟零成本扫描一次本地 14 端 AI 会话并刷新 FTS5 全文倒排索引（0 LLM Token）
+  if (now - lastScanMs >= 5 * 60 * 1000) {
+    await runDaemonJob('local_session_scan');
   }
 }
 
