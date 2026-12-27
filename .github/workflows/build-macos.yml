@@ -111,11 +111,17 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ""
 
-      - name: 嵌入内置服务端并打包 DMG 与自动更新包
+      - name: 嵌入内置服务端、签名公证并打包 DMG 与自动更新包
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
 
@@ -137,10 +143,18 @@ jobs:
             cp -R .weknora-runtime "$RESOURCES_DIR/weknora"
           fi
 
-          # 冒烟验证：使用内嵌便携 Node.js 直接拉起 standalone/server.js 并验证 SQLite 原生模块与 /api/license
-          SMOKE_DB="/tmp/newmind-ci-smoke.sqlite"
-          rm -f "$SMOKE_DB" "${SMOKE_DB}-wal" "${SMOKE_DB}-shm"
-          PORT=38799 HOSTNAME=127.0.0.1 DATABASE_PATH="$SMOKE_DB" NEWMIND_DISABLE_DAEMON=1 \
+          # 冒烟验证：使用内嵌便携 Node.js 直接拉起 standalone/server.js，验证 SQLite ABI、/api/license 与内置语义引擎启动
+          if [ ! -f "$RESOURCES_DIR/weknora/dict/jieba.dict.utf8" ]; then
+            echo "缺少内置 WeKnora 分词词典：$RESOURCES_DIR/weknora/dict/jieba.dict.utf8"
+            exit 1
+          fi
+          SMOKE_DIR="/tmp/newmind-ci-smoke"
+          SMOKE_DB="$SMOKE_DIR/database.sqlite"
+          rm -rf "$SMOKE_DIR"
+          mkdir -p "$SMOKE_DIR"
+          PORT=38799 HOSTNAME=127.0.0.1 DATABASE_PATH="$SMOKE_DB" \
+            WEKNORA_RUNTIME_DIR="$RESOURCES_DIR/weknora" WEKNORA_PORT=38798 \
+            NEWMIND_DISABLE_DAEMON=1 \
             "$RESOURCES_DIR/runtime/node" "$RESOURCES_DIR/server/server.js" >/tmp/ci-smoke.log 2>&1 &
           SMOKE_PID=$!
           SMOKE_OK=0
@@ -151,18 +165,159 @@ jobs:
             fi
             sleep 0.5
           done
-          kill "$SMOKE_PID" 2>/dev/null || true
-          rm -f "$SMOKE_DB" "${SMOKE_DB}-wal" "${SMOKE_DB}-shm"
-          if [ "$SMOKE_OK" -ne 1 ]; then
-            echo "内嵌 Node.js 冒烟验证失败："
+          KB_SMOKE_OK=0
+          if [ "$SMOKE_OK" -eq 1 ]; then
+            if curl -fsS -X POST http://127.0.0.1:38799/api/kb/status \
+              -H 'Content-Type: application/json' \
+              -d '{"action":"start"}' | grep -q '"healthy":true'; then
+              KB_SMOKE_OK=1
+            fi
+            curl -sS -X POST http://127.0.0.1:38799/api/kb/status \
+              -H 'Content-Type: application/json' \
+              -d '{"action":"stop"}' >/dev/null 2>&1 || true
+          fi
+          kill -TERM "$SMOKE_PID" 2>/dev/null || true
+          wait "$SMOKE_PID" 2>/dev/null || true
+          rm -rf "$SMOKE_DIR"
+          if [ "$SMOKE_OK" -ne 1 ] || [ "$KB_SMOKE_OK" -ne 1 ]; then
+            echo "内嵌 Node.js / 语义引擎冒烟验证失败（SMOKE_OK=$SMOKE_OK, KB_SMOKE_OK=$KB_SMOKE_OK）："
             cat /tmp/ci-smoke.log || true
             exit 1
           fi
-          echo "✅ 内嵌便携 Node.js + SQLite ABI 冒烟验活通过"
+          echo "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎冒烟验活通过"
 
-          # 修改 .app 内容后重新执行 ad-hoc 签名，避免 Apple Silicon 校验失败
-          codesign --force --deep --sign - "$APP_PATH"
-          codesign --verify --deep --strict "$APP_PATH"
+          # 清理可能干扰 codesign 的扩展属性
+          xattr -cr "$APP_PATH"
+
+          ENTITLEMENTS_PATH="src-tauri/entitlements.plist"
+          KEYCHAIN_PATH=""
+          CERTIFICATE_PATH=""
+          SIGN_IDENTITY=""
+          APPLE_NOTARIZED=0
+
+          cleanup_signing() {
+            if [ -n "$CERTIFICATE_PATH" ]; then
+              rm -f "$CERTIFICATE_PATH"
+            fi
+            if [ -n "$KEYCHAIN_PATH" ]; then
+              security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_signing EXIT
+
+          notarize_file() {
+            local target="$1"
+            local result_json="$RUNNER_TEMP/notary-result.json"
+            rm -f "$result_json"
+            echo "⏳ 提交 Apple 公证：$target"
+            local submit_exit=0
+            xcrun notarytool submit "$target" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait \
+              --output-format json > "$result_json" 2>&1 || submit_exit=$?
+            cat "$result_json"
+            local status
+            local sub_id
+            status="$(node -e "try{const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(d.status||'');}catch{}" "$result_json")"
+            sub_id="$(node -e "try{const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(d.id||'');}catch{}" "$result_json")"
+            if [ "$submit_exit" -ne 0 ] || [ "$status" != "Accepted" ]; then
+              echo "❌ Apple 公证失败（exit=$submit_exit, status=${status:-unknown}, id=${sub_id:-none}），拉取详细日志："
+              if [ -n "$sub_id" ]; then
+                xcrun notarytool log "$sub_id" \
+                  --apple-id "$APPLE_ID" \
+                  --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                  --team-id "$APPLE_TEAM_ID" || true
+              fi
+              exit 1
+            fi
+            echo "✅ Apple 公证通过：$target (id=$sub_id)"
+          }
+
+          if [ -n "${APPLE_CERTIFICATE:-}" ]; then
+            echo "🔐 检测到 APPLE_CERTIFICATE，开始导入 Developer ID 证书并执行正式签名"
+            if [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+              echo "❌ 缺少 APPLE_CERTIFICATE_PASSWORD Secret"
+              exit 1
+            fi
+
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+            CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
+
+            printf '%s' "$APPLE_CERTIFICATE" | tr -d '\r\n ' | base64 --decode > "$CERTIFICATE_PATH"
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security import "$CERTIFICATE_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+            SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
+            if [ -z "$SIGN_IDENTITY" ]; then
+              SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application:/ {print $2; exit}')"
+            fi
+            if [ -z "$SIGN_IDENTITY" ]; then
+              echo "ℹ️ 未检测到完整证书链，补充导入 Apple Developer ID G2 中间证书..."
+              curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+              security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN_PATH" -A || true
+              rm -f "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+              SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application:/ {print $2; exit}')"
+            fi
+            if [ -z "$SIGN_IDENTITY" ]; then
+              echo "❌ 未在导入的证书中找到有效的 Developer ID Application 身份："
+              security find-identity -v -p codesigning "$KEYCHAIN_PATH" || true
+              exit 1
+            fi
+            echo "✅ 使用签名身份：$SIGN_IDENTITY"
+
+            # 由内而外对所有内嵌 Mach-O 文件（便携 Node.js、.node 原生模块、.dylib、weknora-lite 等）逐个签名
+            while IFS= read -r -d '' bin_file; do
+              file_desc="$(file -b "$bin_file" || true)"
+              case "$file_desc" in
+                Mach-O*)
+                  chmod u+w "$bin_file" || true
+                  if [[ "$file_desc" == *"executable"* ]]; then
+                    codesign --force --timestamp --options runtime \
+                      --entitlements "$ENTITLEMENTS_PATH" \
+                      --sign "$SIGN_IDENTITY" "$bin_file"
+                  else
+                    codesign --force --timestamp --options runtime \
+                      --sign "$SIGN_IDENTITY" "$bin_file"
+                  fi
+                  ;;
+              esac
+            done < <(find "$APP_PATH/Contents" -type f -not -path "$APP_PATH/Contents/MacOS/*" -print0)
+
+            # 对 .app 本体签名
+            codesign --force --timestamp --options runtime \
+              --entitlements "$ENTITLEMENTS_PATH" \
+              --sign "$SIGN_IDENTITY" "$APP_PATH"
+            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+            echo "✅ .app 正式签名及严格校验通过"
+
+            # 若配置了 Apple 公证凭据，则对 .app 提交公证并装订票据（让自动更新包也具备公证票据）
+            if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+              APP_NOTARY_ZIP="$RUNNER_TEMP/NewMind-macos-${{ matrix.arch }}-notarize.zip"
+              rm -f "$APP_NOTARY_ZIP"
+              ditto -c -k --keepParent "$APP_PATH" "$APP_NOTARY_ZIP"
+              notarize_file "$APP_NOTARY_ZIP"
+              rm -f "$APP_NOTARY_ZIP"
+
+              xcrun stapler staple "$APP_PATH"
+              xcrun stapler validate "$APP_PATH"
+              spctl -a -vvv -t exec "$APP_PATH"
+              APPLE_NOTARIZED=1
+              echo "✅ .app 公证票据已装订并通过 Gatekeeper 校验"
+            else
+              echo "⚠️ 已完成 Developer ID 签名，但未配置完整公证凭据（APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID），跳过公证"
+            fi
+          else
+            echo "⚠️ 未配置 APPLE_CERTIFICATE，回退为本地 ad-hoc 签名（用户首次打开需执行 xattr -cr）"
+            codesign --force --deep --sign - "$APP_PATH"
+            codesign --verify --deep --strict "$APP_PATH"
+          fi
 
           # 生成 Tauri Updater 自动更新包（.app.tar.gz）并在配置私钥时生成 .sig 签名
           UPDATER_TAR="NewMind-macos-${{ matrix.arch }}.app.tar.gz"
@@ -188,6 +343,20 @@ jobs:
             -ov \
             -format UDZO \
             "${{ matrix.dmg_name }}"
+
+          if [ -n "$SIGN_IDENTITY" ]; then
+            codesign --force --timestamp --sign "$SIGN_IDENTITY" "${{ matrix.dmg_name }}"
+            codesign --verify --verbose=2 "${{ matrix.dmg_name }}"
+            echo "✅ DMG 正式签名完成"
+          fi
+
+          if [ "$APPLE_NOTARIZED" -eq 1 ]; then
+            notarize_file "${{ matrix.dmg_name }}"
+            xcrun stapler staple "${{ matrix.dmg_name }}"
+            xcrun stapler validate "${{ matrix.dmg_name }}"
+            spctl -a -vvv -t open --context context:primary-signature "${{ matrix.dmg_name }}"
+            echo "✅ DMG 公证票据已装订并通过 Gatekeeper 校验"
+          fi
 
           ls -lh "${{ matrix.dmg_name }}" "$UPDATER_TAR"
 
@@ -263,11 +432,7 @@ jobs:
 
             ### 首次安装步骤（内置便携 Node.js，开箱即用无需预装环境）
             1. 双击 `.dmg` 并将 `NewMind.app` 拖入 `Applications` 文件夹
-            2. 首次打开若提示「已损坏」或「无法验证开发者」（未经过 Apple 公证），可在终端执行一次：
-               ```bash
-               xattr -cr /Applications/NewMind.app
-               ```
-               然后重新打开即可
+            2. 直接打开即可使用（已通过 Apple Developer ID 签名与公证）
 
       - name: 同步上传至 Cloudflare R2
         shell: bash

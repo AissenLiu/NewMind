@@ -94,13 +94,22 @@ jobs:
             Copy-Item -Recurse -Force .weknora-runtime "$StageDir/weknora"
           }
 
-          # 冒烟验证：用内嵌 node.exe 启动 server.js 并验证 SQLite ABI 与 /api/license
+          # 冒烟验证：用内嵌 node.exe 启动 server.js，验证 SQLite ABI、/api/license 与内置语义引擎启动
+          if (-not (Test-Path "$StageDir/weknora/dict/jieba.dict.utf8")) {
+            throw "缺少内置 WeKnora 分词词典：$StageDir/weknora/dict/jieba.dict.utf8"
+          }
+          $SmokeDir = Join-Path $env:TEMP "newmind-ci-smoke"
+          if (Test-Path $SmokeDir) { Remove-Item -Recurse -Force $SmokeDir }
+          New-Item -ItemType Directory -Force $SmokeDir | Out-Null
           $env:PORT = "38799"
           $env:HOSTNAME = "127.0.0.1"
-          $env:DATABASE_PATH = "$env:TEMP\newmind-ci-smoke.sqlite"
+          $env:DATABASE_PATH = Join-Path $SmokeDir "database.sqlite"
+          $env:WEKNORA_RUNTIME_DIR = (Resolve-Path "$StageDir\weknora").Path
+          $env:WEKNORA_PORT = "38798"
           $env:NEWMIND_DISABLE_DAEMON = "1"
           $proc = Start-Process -FilePath "$StageDir\runtime\node.exe" -ArgumentList "$StageDir\server\server.js" -PassThru -NoNewWindow
           $ok = $false
+          $kbOk = $false
           for ($i = 0; $i -lt 30; $i++) {
             try {
               $resp = Invoke-RestMethod -Uri "http://127.0.0.1:38799/api/license" -TimeoutSec 2
@@ -108,10 +117,21 @@ jobs:
             } catch {}
             Start-Sleep -Milliseconds 500
           }
+          if ($ok) {
+            try {
+              $kbResp = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:38799/api/kb/status" -ContentType "application/json" -Body '{"action":"start"}' -TimeoutSec 30
+              if ($kbResp.status.healthy) { $kbOk = $true }
+            } catch {
+              Write-Host "WeKnora 语义引擎启动失败: $_"
+            }
+            try {
+              Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:38799/api/kb/status" -ContentType "application/json" -Body '{"action":"stop"}' -TimeoutSec 5 | Out-Null
+            } catch {}
+          }
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-          Remove-Item "$env:TEMP\newmind-ci-smoke.sqlite*" -Force -ErrorAction SilentlyContinue
-          if (-not $ok) { throw "内嵌便携 Node.js 冒烟验证失败" }
-          Write-Host "✅ 内嵌便携 Node.js + SQLite ABI 冒烟验活通过"
+          Remove-Item $SmokeDir -Recurse -Force -ErrorAction SilentlyContinue
+          if (-not $ok -or -not $kbOk) { throw "内嵌便携 Node.js / 语义引擎冒烟验证失败 (ok=$ok, kbOk=$kbOk)" }
+          Write-Host "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎冒烟验活通过"
 
           # 生成 Windows NSIS 临时配置，将 server / runtime / weknora 一并打进安装目录
           $ResourcesMap = @{

@@ -5,6 +5,7 @@
  * 产出目录默认位于项目根目录 `.weknora-runtime/`：
  *   - weknora-lite(.exe)
  *   - config/
+ *   - dict/
  *   - migrations/sqlite/
  *   - manifest.json
  *
@@ -51,6 +52,13 @@ const FORCE_REBUILD = process.env.WEKNORA_FORCE === '1';
 
 const IS_WIN = process.platform === 'win32';
 const BINARY_NAME = IS_WIN ? 'weknora-lite.exe' : 'weknora-lite';
+const JIEBA_DICT_FILES = [
+  'jieba.dict.utf8',
+  'hmm_model.utf8',
+  'user.dict.utf8',
+  'idf.utf8',
+  'stop_words.utf8',
+];
 
 function log(msg) {
   console.log(`[kb:build-engine] ${msg}`);
@@ -249,6 +257,34 @@ function ensureSqlite3HeaderDir(goBin, srcDir, baseEnv) {
   return includeDir;
 }
 
+function copyJiebaDictFiles(goBin, srcDir, baseEnv, destDir) {
+  const raw = execFileSync(goBin, ['mod', 'download', '-json', 'github.com/yanyiwu/gojieba'], {
+    cwd: srcDir,
+    env: baseEnv,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const modInfo = JSON.parse(raw);
+  const srcDictDir = modInfo?.Dir ? path.join(modInfo.Dir, 'deps', 'cppjieba', 'dict') : '';
+  if (!srcDictDir || !existsSync(srcDictDir)) {
+    throw new Error(`未在 github.com/yanyiwu/gojieba 模块中找到 dict 目录: ${modInfo?.Dir || 'unknown'}`);
+  }
+
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(destDir, { recursive: true });
+
+  for (const filename of JIEBA_DICT_FILES) {
+    const srcFile = path.join(srcDictDir, filename);
+    if (!existsSync(srcFile)) {
+      throw new Error(`缺少 gojieba 必需词典文件: ${srcFile}`);
+    }
+    // 使用 readFileSync + writeFileSync 写入可写副本，避免 Go 模块只读缓存权限在跨平台打包/重编时触发 EPERM
+    writeFileSync(path.join(destDir, filename), readFileSync(srcFile));
+  }
+
+  log(`已从 github.com/yanyiwu/gojieba (${modInfo.Version || 'unknown'}) 复制分词词典到: ${destDir}`);
+}
+
 function getBuildLdflags(srcDir) {
   const versionPkg = 'github.com/Tencent/WeKnora/internal/handler';
   const buildTime = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
@@ -284,7 +320,8 @@ function isAlreadyBuilt() {
       manifest.version === WEKNORA_VERSION &&
       manifest.platform === process.platform &&
       manifest.arch === process.arch &&
-      existsSync(path.join(OUT_DIR, 'config', 'config.yaml'))
+      existsSync(path.join(OUT_DIR, 'config', 'config.yaml')) &&
+      JIEBA_DICT_FILES.every((file) => existsSync(path.join(OUT_DIR, 'dict', file)))
     );
   } catch {
     return false;
@@ -395,11 +432,15 @@ async function main() {
     cpSync(srcMigrations, destMigrations, { recursive: true });
   }
 
+  // 复制 gojieba 分词词典，避免跨机器运行时回退读取构建机 GOPATH 缓存路径导致 panic
+  copyJiebaDictFiles(goBin, srcDir, buildEnv, path.join(OUT_DIR, 'dict'));
+
   const manifest = {
     version: WEKNORA_VERSION,
     edition: 'lite',
     headless: true,
     anydoc: withAnydoc,
+    jiebaDict: true,
     platform: process.platform,
     arch: process.arch,
     binary: BINARY_NAME,

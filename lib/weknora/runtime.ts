@@ -460,8 +460,15 @@ export async function ensureEngineRunning(): Promise<{
       mkdirSync(filesDir, { recursive: true });
 
       const binPath = path.join(runtimeDir, BINARY_FILENAME);
+      const bundledDictDir = path.join(runtimeDir, 'dict');
+      const hasBundledDict = existsSync(path.join(bundledDictDir, 'jieba.dict.utf8'));
       const env: NodeJS.ProcessEnv = {
         ...process.env,
+        // 避免 CI 构建的 gojieba 回退读取构建机 GOPATH 路径而启动崩溃；
+        // Windows 下使用相对路径 'dict'（cwd=runtimeDir），规避 MinGW C++ ifstream 对非 ASCII 路径的编码问题。
+        ...(hasBundledDict && !process.env.JIEBA_DICT_DIR
+          ? { JIEBA_DICT_DIR: IS_WIN ? 'dict' : bundledDictDir }
+          : {}),
         GIN_MODE: 'release',
         LOG_LEVEL: process.env.WEKNORA_LOG_LEVEL || 'warn',
         SERVER_HOST: '127.0.0.1',
