@@ -67,10 +67,10 @@ jobs:
           ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
 
-      - name: 安装 Node.js 20.19.0（严格锁定 ABI）
+      - name: 安装 Node.js 22.24.0（严格锁定 LTS 版本）
         uses: actions/setup-node@v4
         with:
-          node-version: '20.19.0'
+          node-version: '22.24.0'
           cache: 'npm'
 
       - name: 安装 Rust 稳定版

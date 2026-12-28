@@ -35,11 +35,11 @@ jobs:
             exit 1
           fi
 
-      # ── 2. 安装 Node.js（严格锁定 ABI）──────────────────────────────────
-      - name: 安装 Node.js 20.19.0
+      # ── 2. 安装 Node.js（严格锁定 LTS 版本）────────────────────────────
+      - name: 安装 Node.js 22.24.0
         uses: actions/setup-node@v4
         with:
-          node-version: '20.19.0'
+          node-version: '22.24.0'
           cache: 'npm'
 
       # ── 3. 安装 Rust 与 Go 工具链 ──────────────────────────────────────

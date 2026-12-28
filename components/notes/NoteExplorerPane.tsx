@@ -592,7 +592,6 @@ export default function NoteExplorerPane({
         ref={importFolderInputRef}
         type="file"
         multiple
-        // @ts-expect-error webkitdirectory is supported in Chromium/Safari/WebKit
         webkitdirectory=""
         className="hidden"
         onChange={(e) => {
