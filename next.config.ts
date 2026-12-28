@@ -6,15 +6,7 @@ const nextConfig: NextConfig = {
   compress: true,
   poweredByHeader: false,
   experimental: {
-    optimizePackageImports: [
-      'lucide-react',
-      'recharts',
-      '@codemirror/view',
-      '@codemirror/state',
-      '@codemirror/commands',
-      '@codemirror/language',
-      '@codemirror/autocomplete',
-    ],
+    optimizePackageImports: ['lucide-react'],
   },
   eslint: {
     ignoreDuringBuilds: true,
@@ -40,7 +32,6 @@ const nextConfig: NextConfig = {
     '@modelcontextprotocol/server',
     '@modelcontextprotocol/core',
   ],
-  transpilePackages: ['motion'],
   webpack: (config, {dev}) => {
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modifyâfile watching is disabled to prevent flickering during agent edits.

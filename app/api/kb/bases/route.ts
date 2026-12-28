@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import {
   createKnowledgeBaseWithMeta,
   listEnrichedKnowledgeBases,
@@ -19,6 +20,10 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const body = (await req.json()) as {
       name?: string;
       description?: string;

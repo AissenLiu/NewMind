@@ -61,18 +61,28 @@ export function buildBilingualSearchTokens(text: string, maxChars = 16000): stri
 
 /**
  * 安全构建 FTS5 MATCH 查询串，彻底防 FTS5 语法注入与特殊字符异常。
+ * 将连字符/斜杠/点号等 unicode61 分隔符替换为空格（而非直接删除），
+ * 使 `claude-code`、`gpt-4o` 等查询生成 FTS5 短语 `"claude code"` / `"gpt 4o"` 精准命中。
  */
-function buildFtsMatchQuery(query: string): string | null {
-  const tokens = Array.from(tokenizeBilingual(query))
-    .map((t) => t.replace(/["*^():\-\\]/g, '').trim())
-    .filter((t) => t.length > 0)
-    .slice(0, 18);
+export function buildFtsMatchQuery(query: string): string | null {
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const raw of tokenizeBilingual(query)) {
+    const cleaned = raw
+      .replace(/["*^():\-\\/.]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    terms.push(cleaned);
+    if (terms.length >= 18) break;
+  }
 
-  if (tokens.length === 0) return null;
-  if (tokens.length === 1) return `"${tokens[0]}"`;
+  if (terms.length === 0) return null;
+  if (terms.length === 1) return `"${terms[0]}"`;
 
   // 同时兼顾强命中与宽松召回：使用 OR 联合，让 bm25 自动把多词同时命中的条目排到最前
-  return tokens.map((t) => `"${t}"`).join(' OR ');
+  return terms.map((t) => `"${t}"`).join(' OR ');
 }
 
 function normalizeBm25Score(bm25: number): number {
@@ -80,6 +90,43 @@ function normalizeBm25Score(bm25: number): number {
   const raw = Number.isFinite(bm25) ? bm25 : 0;
   const sig = 1 / (1 + Math.exp((raw + 2.8) / 1.6));
   return Math.max(0.05, Math.min(0.98, sig));
+}
+
+function tableForLayer(layer: FtsLayer): 'fts_notes' | 'fts_tasks' | 'fts_sessions' {
+  if (layer === 'notes') return 'fts_notes';
+  if (layer === 'tasks') return 'fts_tasks';
+  return 'fts_sessions';
+}
+
+async function deleteFtsByEntity(layer: FtsLayer, entityId: string): Promise<void> {
+  const db = await getDb();
+  const table = tableForLayer(layer);
+  const mapped = (await db.get<{ fts_rowid: number }>(
+    `SELECT fts_rowid FROM fts_rowids WHERE layer = ? AND entity_id = ?`,
+    [layer, entityId]
+  )) as { fts_rowid: number } | undefined;
+
+  if (mapped && Number.isFinite(Number(mapped.fts_rowid))) {
+    await db.run(`DELETE FROM ${table} WHERE rowid = ?`, [Number(mapped.fts_rowid)]);
+    await db.run(`DELETE FROM fts_rowids WHERE layer = ? AND entity_id = ?`, [layer, entityId]);
+  } else {
+    // 兼容历史库中尚未建立 rowid 映射的记录
+    await db.run(`DELETE FROM ${table} WHERE entity_id = ?`, [entityId]);
+  }
+}
+
+async function recordFtsRowid(
+  layer: FtsLayer,
+  entityId: string,
+  lastID: number | bigint | undefined
+): Promise<void> {
+  const rowid = typeof lastID === 'bigint' ? Number(lastID) : Number(lastID ?? 0);
+  if (!Number.isFinite(rowid) || rowid <= 0) return;
+  const db = await getDb();
+  await db.run(
+    `INSERT OR REPLACE INTO fts_rowids (layer, entity_id, fts_rowid) VALUES (?, ?, ?)`,
+    [layer, entityId, rowid]
+  );
 }
 
 export async function upsertFtsNote(note: {
@@ -90,22 +137,22 @@ export async function upsertFtsNote(note: {
   tags?: string[];
 }): Promise<void> {
   const db = await getDb();
-  await db.run(`DELETE FROM fts_notes WHERE entity_id = ?`, [note.id]);
+  await deleteFtsByEntity('notes', note.id);
 
   const tagsText = (note.tags || []).join(' ');
   const bodyText = (note.content || '').slice(0, 24000);
   const searchTokens = buildBilingualSearchTokens(`${note.title} ${tagsText} ${bodyText}`);
 
-  await db.run(
+  const res = await db.run(
     `INSERT INTO fts_notes (entity_id, folder_id, title_text, body_text, tags_text, search_tokens)
      VALUES (?, ?, ?, ?, ?, ?)`,
     [note.id, note.folder_id || '', note.title || '', bodyText, tagsText, searchTokens]
   );
+  await recordFtsRowid('notes', note.id, res.lastID);
 }
 
 export async function deleteFtsNote(id: string): Promise<void> {
-  const db = await getDb();
-  await db.run(`DELETE FROM fts_notes WHERE entity_id = ?`, [id]);
+  await deleteFtsByEntity('notes', id);
 }
 
 export async function upsertFtsTask(task: {
@@ -118,7 +165,7 @@ export async function upsertFtsTask(task: {
   subtasks?: Array<{ text: string }>;
 }): Promise<void> {
   const db = await getDb();
-  await db.run(`DELETE FROM fts_tasks WHERE entity_id = ?`, [task.id]);
+  await deleteFtsByEntity('tasks', task.id);
 
   const subtasksText = (task.subtasks || []).map((s) => s.text).join(' ');
   const bodyText = [task.text, task.tag_text || '', task.notes || '', subtasksText]
@@ -126,16 +173,16 @@ export async function upsertFtsTask(task: {
     .join('\n');
   const searchTokens = buildBilingualSearchTokens(bodyText);
 
-  await db.run(
+  const res = await db.run(
     `INSERT INTO fts_tasks (entity_id, completed, date_str, body_text, search_tokens)
      VALUES (?, ?, ?, ?, ?)`,
     [task.id, task.completed ? '1' : '0', task.date || '', bodyText, searchTokens]
   );
+  await recordFtsRowid('tasks', task.id, res.lastID);
 }
 
 export async function deleteFtsTask(id: string): Promise<void> {
-  const db = await getDb();
-  await db.run(`DELETE FROM fts_tasks WHERE entity_id = ?`, [id]);
+  await deleteFtsByEntity('tasks', id);
 }
 
 export async function upsertFtsSession(sess: {
@@ -149,7 +196,7 @@ export async function upsertFtsSession(sess: {
   project_name?: string;
 }): Promise<void> {
   const db = await getDb();
-  await db.run(`DELETE FROM fts_sessions WHERE entity_id = ?`, [sess.id]);
+  await deleteFtsByEntity('sessions', sess.id);
 
   const titleText = sess.title || '';
   const bodyParts = [
@@ -165,16 +212,16 @@ export async function upsertFtsSession(sess: {
     20000
   );
 
-  await db.run(
+  const res = await db.run(
     `INSERT INTO fts_sessions (entity_id, project_key, agent_type, title_text, summary_text, search_tokens)
      VALUES (?, ?, ?, ?, ?, ?)`,
     [sess.id, sess.project_key || '', sess.agent_type, titleText, fullBodyText, searchTokens]
   );
+  await recordFtsRowid('sessions', sess.id, res.lastID);
 }
 
 export async function deleteFtsSession(id: string): Promise<void> {
-  const db = await getDb();
-  await db.run(`DELETE FROM fts_sessions WHERE entity_id = ?`, [id]);
+  await deleteFtsByEntity('sessions', id);
 }
 
 const globalForFts = globalThis as unknown as {
@@ -202,6 +249,7 @@ export async function ensureFtsBackfilled(): Promise<void> {
 
     await db.transaction(async () => {
       if ((noteMain?.c ?? 0) > 0 && (noteFts?.c ?? 0) === 0) {
+        await db.run(`DELETE FROM fts_rowids WHERE layer = 'notes'`);
         const [rows, allTags] = await Promise.all([
           db.all(`SELECT id, folder_id, title, content FROM notes`) as Promise<
             Array<Record<string, unknown>>
@@ -218,17 +266,21 @@ export async function ensureFtsBackfilled(): Promise<void> {
         }
         for (const r of rows) {
           const nid = String(r.id);
-          await upsertFtsNote({
-            id: nid,
-            folder_id: r.folder_id ? String(r.folder_id) : null,
-            title: String(r.title || ''),
-            content: String(r.content || ''),
-            tags: tagsByNote.get(nid) ?? [],
-          });
+          const tagsText = (tagsByNote.get(nid) ?? []).join(' ');
+          const title = String(r.title || '');
+          const bodyText = String(r.content || '').slice(0, 24000);
+          const searchTokens = buildBilingualSearchTokens(`${title} ${tagsText} ${bodyText}`);
+          const res = await db.run(
+            `INSERT INTO fts_notes (entity_id, folder_id, title_text, body_text, tags_text, search_tokens)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [nid, r.folder_id ? String(r.folder_id) : '', title, bodyText, tagsText, searchTokens]
+          );
+          await recordFtsRowid('notes', nid, res.lastID);
         }
       }
 
       if ((taskMain?.c ?? 0) > 0 && (taskFts?.c ?? 0) === 0) {
+        await db.run(`DELETE FROM fts_rowids WHERE layer = 'tasks'`);
         const rows = (await db.all(
           `SELECT id, completed, date, text, tag_text, notes, subtasks FROM tasks`
         )) as Array<Record<string, unknown>>;
@@ -237,32 +289,53 @@ export async function ensureFtsBackfilled(): Promise<void> {
           try {
             subtasks = JSON.parse(String(r.subtasks || '[]'));
           } catch {}
-          await upsertFtsTask({
-            id: String(r.id),
-            completed: Boolean(r.completed),
-            date: String(r.date || ''),
-            text: String(r.text || ''),
-            tag_text: r.tag_text ? String(r.tag_text) : null,
-            notes: String(r.notes || ''),
-            subtasks,
-          });
+          const tid = String(r.id);
+          const subtasksText = subtasks.map((s) => s.text).join(' ');
+          const bodyText = [
+            String(r.text || ''),
+            r.tag_text ? String(r.tag_text) : '',
+            String(r.notes || ''),
+            subtasksText,
+          ]
+            .filter(Boolean)
+            .join('\n');
+          const searchTokens = buildBilingualSearchTokens(bodyText);
+          const res = await db.run(
+            `INSERT INTO fts_tasks (entity_id, completed, date_str, body_text, search_tokens)
+             VALUES (?, ?, ?, ?, ?)`,
+            [tid, Boolean(r.completed) ? '1' : '0', String(r.date || ''), bodyText, searchTokens]
+          );
+          await recordFtsRowid('tasks', tid, res.lastID);
         }
       }
 
       if ((sessMain?.c ?? 0) > 0 && (sessFts?.c ?? 0) === 0) {
+        await db.run(`DELETE FROM fts_rowids WHERE layer = 'sessions'`);
         const rows = (await db.all(
-          `SELECT id, project_key, project_name, agent_type, title, summary_text, project_cwd FROM agent_sessions`
+          `SELECT id, project_key, project_name, agent_type, title, summary_text, raw_transcript, project_cwd FROM agent_sessions`
         )) as Array<Record<string, unknown>>;
         for (const r of rows) {
-          await upsertFtsSession({
-            id: String(r.id),
-            project_key: String(r.project_key || ''),
-            project_name: String(r.project_name || ''),
-            agent_type: String(r.agent_type || ''),
-            title: String(r.title || ''),
-            summary_text: String(r.summary_text || ''),
-            project_cwd: String(r.project_cwd || ''),
-          });
+          const sid = String(r.id);
+          const titleText = String(r.title || '');
+          const agentType = String(r.agent_type || '');
+          const projectName = String(r.project_name || '');
+          const bodyParts = [
+            String(r.raw_transcript || ''),
+            String(r.summary_text || ''),
+            projectName,
+            String(r.project_cwd || ''),
+          ].filter(Boolean);
+          const fullBodyText = bodyParts.join('\n').slice(0, 18000);
+          const searchTokens = buildBilingualSearchTokens(
+            `${titleText} ${projectName} ${agentType} ${fullBodyText}`,
+            20000
+          );
+          const res = await db.run(
+            `INSERT INTO fts_sessions (entity_id, project_key, agent_type, title_text, summary_text, search_tokens)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [sid, String(r.project_key || ''), agentType, titleText, fullBodyText, searchTokens]
+          );
+          await recordFtsRowid('sessions', sid, res.lastID);
         }
       }
     });
@@ -299,14 +372,25 @@ export async function searchFtsLayer(
 
   try {
     const extraCols = layer === 'sessions' ? ', summary_text' : '';
-    let sql = checkExact
-      ? `SELECT entity_id, bm25(${table}) AS rank, (instr(search_tokens, ?) > 0) AS has_exact${extraCols}
-         FROM ${table}
-         WHERE ${table} MATCH ?`
-      : `SELECT entity_id, bm25(${table}) AS rank, 0 AS has_exact${extraCols}
-         FROM ${table}
-         WHERE ${table} MATCH ?`;
-    const params: unknown[] = checkExact ? [qLower, matchExpr] : [matchExpr];
+    let exactExpr = '0';
+    const params: unknown[] = [];
+    if (checkExact) {
+      if (layer === 'notes') {
+        exactExpr = `(instr(lower(title_text), ?) > 0 OR instr(lower(body_text), ?) > 0 OR instr(lower(tags_text), ?) > 0)`;
+        params.push(qLower, qLower, qLower);
+      } else if (layer === 'tasks') {
+        exactExpr = `(instr(lower(body_text), ?) > 0)`;
+        params.push(qLower);
+      } else {
+        exactExpr = `(instr(lower(title_text), ?) > 0 OR instr(lower(summary_text), ?) > 0)`;
+        params.push(qLower, qLower);
+      }
+    }
+    params.push(matchExpr);
+
+    let sql = `SELECT entity_id, bm25(${table}) AS rank, ${exactExpr} AS has_exact${extraCols}
+               FROM ${table}
+               WHERE ${table} MATCH ?`;
 
     if (options?.projectKey && layer === 'sessions') {
       sql += ` AND (project_key = '' OR project_key = ?)`;

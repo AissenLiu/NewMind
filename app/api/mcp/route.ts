@@ -66,10 +66,29 @@ async function handle(request: Request): Promise<Response> {
   if (rejected) return rejected;
 
   const clientName = detectMcpClientFromRequest(request);
-  const settings = await getBrainSettings().catch(() => null);
-  const policy = settings?.access_policy;
+  let settings: Awaited<ReturnType<typeof getBrainSettings>>;
+  try {
+    settings = await getBrainSettings();
+  } catch (err) {
+    console.error('[mcp] 读取权限策略失败，已按 Fail-Closed 拒绝请求:', err);
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        error: {
+          code: -32000,
+          message: 'NewMind 权限策略读取失败，已出于安全原因拒绝访问。',
+        },
+        id: null,
+      }),
+      {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
+  }
+  const policy = settings.access_policy;
 
-  if (policy && !policy.mcp_enabled) {
+  if (!policy.mcp_enabled) {
     void recordToolCall({
       tool_name: 'mcp_gate',
       args: { method: request.method },
@@ -101,7 +120,7 @@ async function handle(request: Request): Promise<Response> {
   }
 
   let profile = resolveProfile(request);
-  if (policy?.write_mode === 'disabled') {
+  if (policy.write_mode === 'disabled') {
     profile = 'readonly';
   }
   let requestOrigin: string | undefined;

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import {
   createNote,
   listNoteFolders,
@@ -18,7 +19,7 @@ export async function GET(req: NextRequest) {
 
     if (includeMeta) {
       const [notes, folders, tags] = await Promise.all([
-        listNotes({ keyword: q, folderId, tag, pinnedOnly, limit }),
+        listNotes({ keyword: q, folderId, tag, pinnedOnly, limit, includeContent: false }),
         listNoteFolders(),
         listNoteTags(),
       ]);
@@ -35,6 +36,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const body = (await req.json()) as Record<string, unknown>;
     const note = await createNote({
       id: typeof body.id === 'string' ? body.id : undefined,

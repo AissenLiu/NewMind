@@ -25,7 +25,14 @@ export function useResizablePane({
   const latestWidthRef = useRef(defaultWidth);
 
   const clamp = useCallback(
-    (value: number) => Math.round(Math.min(maxWidth, Math.max(minWidth, value))),
+    (value: number) => {
+      const viewportCap =
+        typeof window !== 'undefined' && window.innerWidth > 0
+          ? Math.max(minWidth, Math.floor(window.innerWidth * 0.42))
+          : maxWidth;
+      const effectiveMax = Math.min(maxWidth, viewportCap);
+      return Math.round(Math.min(effectiveMax, Math.max(minWidth, value)));
+    },
     [maxWidth, minWidth]
   );
 
@@ -45,7 +52,18 @@ export function useResizablePane({
         // ignore storage errors
       }
     });
-    return () => window.cancelAnimationFrame(raf);
+    const onResize = () => {
+      setWidth((prev) => {
+        const clamped = clamp(prev);
+        latestWidthRef.current = clamped;
+        return clamped === prev ? prev : clamped;
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onResize);
+    };
   }, [storageKey, clamp]);
 
   useEffect(() => {
@@ -56,6 +74,8 @@ export function useResizablePane({
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
+    let rafId: number | null = null;
+
     const onPointerMove = (e: PointerEvent) => {
       const delta =
         direction === 'right'
@@ -63,10 +83,20 @@ export function useResizablePane({
           : startXRef.current - e.clientX;
       const next = clamp(startWidthRef.current + delta);
       latestWidthRef.current = next;
-      setWidth(next);
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          setWidth(latestWidthRef.current);
+        });
+      }
     };
 
     const onPointerUp = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      setWidth(latestWidthRef.current);
       setIsResizing(false);
       try {
         localStorage.setItem(storageKey, String(latestWidthRef.current));
@@ -80,6 +110,9 @@ export function useResizablePane({
     window.addEventListener('pointercancel', onPointerUp);
 
     return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
       window.removeEventListener('pointermove', onPointerMove);

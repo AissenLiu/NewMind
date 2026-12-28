@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { memo, useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -18,7 +18,11 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 import AppIconMark from '@/components/AppIconMark';
-import { usePomodoro } from '@/components/PomodoroProvider';
+import {
+  usePomodoroActions,
+  usePomodoroStatus,
+  usePomodoroTick,
+} from '@/components/PomodoroProvider';
 import { openCommandPalette } from '@/components/CommandPalette';
 import { openSettingsModal } from '@/components/settings/SettingsModal';
 import { useResizablePane } from '@/hooks/useResizablePane';
@@ -45,6 +49,74 @@ const CORE_LINKS: NavLink[] = [
   { href: '/context', label: 'AI 连接', icon: Radar },
 ];
 
+const SidebarPomodoroPill = memo(function SidebarPomodoroPill({
+  isCollapsed,
+}: {
+  isCollapsed: boolean;
+}) {
+  const { focusedTask, timerStatus } = usePomodoroStatus();
+  const { startOrResume, pause, openFocusOverlay } = usePomodoroActions();
+  const remainingSeconds = usePomodoroTick();
+
+  if (timerStatus === 'idle') return null;
+
+  return (
+    <div
+      className={`mb-2 rounded-[var(--radius-lg)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card)] ${
+        isCollapsed ? 'p-1.5 flex flex-col items-center gap-1' : 'p-3'
+      }`}
+    >
+      {isCollapsed ? (
+        <button
+          type="button"
+          onClick={openFocusOverlay}
+          className="text-[11px] font-semibold tabular-nums text-gray-900 cursor-pointer"
+          title={`返回专注界面 · ${formatTimerSeconds(remainingSeconds)}`}
+        >
+          {formatTimerSeconds(remainingSeconds)}
+        </button>
+      ) : (
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={openFocusOverlay}
+            className="min-w-0 flex-1 text-left cursor-pointer group"
+            title="返回专注界面"
+          >
+            <div className="flex items-center gap-1.5 text-[12px] text-gray-400">
+              <span
+                className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                  timerStatus === 'running'
+                    ? 'bg-[var(--apple-green)] animate-pulse'
+                    : 'bg-[var(--apple-orange)]'
+                }`}
+              />
+              <span className="truncate group-hover:text-gray-700 transition-colors">
+                {focusedTask?.text || '专注中'}
+              </span>
+            </div>
+            <div className="text-[15px] font-semibold tabular-nums text-gray-900 mt-1 leading-none">
+              {formatTimerSeconds(remainingSeconds)}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={timerStatus === 'running' ? pause : startOrResume}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-[var(--surface-subtle)] text-gray-700 hover:bg-gray-200 hover:text-gray-900 transition-colors cursor-pointer"
+            title={timerStatus === 'running' ? '暂停专注' : '继续专注'}
+          >
+            {timerStatus === 'running' ? (
+              <Pause className="h-3.5 w-3.5" />
+            ) : (
+              <Play className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
 export default function Sidebar() {
   const pathname = usePathname();
 
@@ -61,15 +133,6 @@ export default function Sidebar() {
     window.addEventListener(UPDATE_STATUS_EVENT, onUpdateStatus);
     return () => window.removeEventListener(UPDATE_STATUS_EVENT, onUpdateStatus);
   }, []);
-
-  const {
-    focusedTask,
-    timerStatus,
-    remainingSeconds,
-    startOrResume,
-    pause,
-    openFocusOverlay,
-  } = usePomodoro();
 
   const { width, isResizing, handlePointerDown, resetWidth } = useResizablePane({
     storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
@@ -116,9 +179,11 @@ export default function Sidebar() {
     };
   }, [pathname]);
 
+  const collapsedWidth = isMac ? 80 : COLLAPSED_SIDEBAR_WIDTH;
+
   return (
     <aside
-      style={{ width: isCollapsed ? COLLAPSED_SIDEBAR_WIDTH : width }}
+      style={{ width: isCollapsed ? collapsedWidth : width }}
       className={`${
         isResizing ? 'transition-none' : 'transition-[width] duration-200'
       } relative flex flex-col h-screen shrink-0 bg-[var(--surface-shell)] select-none`}
@@ -243,61 +308,7 @@ export default function Sidebar() {
 
       {/* 底部：专注中胶囊 + 主题 + 设置弹窗 */}
       <div className="px-3 pb-3 pt-2 shrink-0 space-y-1">
-        {timerStatus !== 'idle' && (
-          <div
-            className={`mb-2 rounded-[var(--radius-lg)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card)] ${
-              isCollapsed ? 'p-1.5 flex flex-col items-center gap-1' : 'p-3'
-            }`}
-          >
-            {isCollapsed ? (
-              <button
-                type="button"
-                onClick={openFocusOverlay}
-                className="text-[11px] font-semibold tabular-nums text-gray-900 cursor-pointer"
-                title={`返回专注界面 · ${formatTimerSeconds(remainingSeconds)}`}
-              >
-                {formatTimerSeconds(remainingSeconds)}
-              </button>
-            ) : (
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={openFocusOverlay}
-                  className="min-w-0 flex-1 text-left cursor-pointer group"
-                  title="返回专注界面"
-                >
-                  <div className="flex items-center gap-1.5 text-[12px] text-gray-400">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                        timerStatus === 'running'
-                          ? 'bg-[var(--apple-green)] animate-pulse'
-                          : 'bg-[var(--apple-orange)]'
-                      }`}
-                    />
-                    <span className="truncate group-hover:text-gray-700 transition-colors">
-                      {focusedTask?.text || '专注中'}
-                    </span>
-                  </div>
-                  <div className="text-[15px] font-semibold tabular-nums text-gray-900 mt-1 leading-none">
-                    {formatTimerSeconds(remainingSeconds)}
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={timerStatus === 'running' ? pause : startOrResume}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-[var(--surface-subtle)] text-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
-                  title={timerStatus === 'running' ? '暂停专注' : '继续专注'}
-                >
-                  {timerStatus === 'running' ? (
-                    <Pause className="h-3.5 w-3.5" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+        <SidebarPomodoroPill isCollapsed={isCollapsed} />
 
         <ThemeToggle collapsed={isCollapsed} />
 

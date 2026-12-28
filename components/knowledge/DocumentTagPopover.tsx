@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Check, Loader2, Plus, Tag, X } from 'lucide-react';
+import { Check, Loader2, Plus, Tag, Trash2, X } from 'lucide-react';
 import type { WeKnoraTag } from '@/lib/weknora/types';
 
 type DocumentTagPopoverProps = {
@@ -10,6 +10,7 @@ type DocumentTagPopoverProps = {
   compact?: boolean;
   onAssignTag: (tagId: string) => void;
   onCreateTag: (name: string) => Promise<void>;
+  onDeleteTag?: (tagId: string) => Promise<void>;
 };
 
 export default function DocumentTagPopover({
@@ -18,10 +19,12 @@ export default function DocumentTagPopover({
   compact = false,
   onAssignTag,
   onCreateTag,
+  onDeleteTag,
 }: DocumentTagPopoverProps) {
   const [open, setOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [creating, setCreating] = useState(false);
+  const [deletingTagId, setDeletingTagId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -31,8 +34,18 @@ export default function DocumentTagPopover({
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
     document.addEventListener('mousedown', onPointerDown);
-    return () => document.removeEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [open]);
 
   const currentTag = tags.find((t) => t.id === currentTagId) ?? null;
@@ -107,25 +120,53 @@ export default function DocumentTagPopover({
               tags.map((tag) => {
                 const active = tag.id === currentTagId;
                 return (
-                  <button
+                  <div
                     key={tag.id}
-                    type="button"
-                    onClick={() => {
-                      onAssignTag(active ? '' : tag.id);
-                      setOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
+                    className={`group/tagrow flex w-full items-center gap-1 rounded-lg px-1.5 py-1 transition-colors ${
                       active
                         ? 'bg-[var(--surface-sidebar-active)] font-medium text-gray-900'
                         : 'text-gray-600 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
                     }`}
                   >
-                    <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <Tag className="h-3 w-3 shrink-0 text-gray-400" />
-                      <span className="truncate">{tag.name}</span>
-                    </span>
-                    {active && <Check className="h-3.5 w-3.5 shrink-0" />}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onAssignTag(active ? '' : tag.id);
+                        setOpen(false);
+                      }}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-1.5 px-0.5 py-0.5 text-left"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <Tag className="h-3 w-3 shrink-0 text-gray-400" />
+                        <span className="truncate">{tag.name}</span>
+                      </span>
+                      {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                    </button>
+                    {onDeleteTag && (
+                      <button
+                        type="button"
+                        disabled={deletingTagId === tag.id}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          setDeletingTagId(tag.id);
+                          try {
+                            await onDeleteTag(tag.id);
+                          } finally {
+                            setDeletingTagId(null);
+                          }
+                        }}
+                        title={`删除标签「${tag.name}」`}
+                        aria-label={`删除标签 ${tag.name}`}
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-400 opacity-0 transition-opacity hover:bg-red-50 hover:text-red-600 group-hover/tagrow:opacity-100 focus-visible:opacity-100"
+                      >
+                        {deletingTagId === tag.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                      </button>
+                    )}
+                  </div>
                 );
               })
             )}

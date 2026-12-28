@@ -131,7 +131,7 @@ export default function ContextObserveView({
       {/* 极简顶栏 */}
       <header className="h-14 px-6 border-b border-[var(--border-hairline)] bg-[var(--surface-elevated)] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white dark:bg-white dark:text-gray-900 shrink-0">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white shrink-0">
             <Activity className="h-3.5 w-3.5" />
           </span>
           <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-gray-900 shrink-0">
@@ -205,7 +205,7 @@ export default function ContextObserveView({
               onClick={() => setClientFilter('')}
               className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                 !clientFilter
-                  ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                  ? 'bg-gray-900 text-white'
                   : 'bg-[var(--surface-subtle)] text-gray-500 hover:text-gray-900'
               }`}
             >
@@ -218,7 +218,7 @@ export default function ContextObserveView({
                 onClick={() => setClientFilter(clientFilter === c.client ? '' : c.client)}
                 className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                   clientFilter === c.client
-                    ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                    ? 'bg-gray-900 text-white'
                     : 'bg-[var(--surface-subtle)] text-gray-500 hover:text-gray-900'
                 }`}
               >

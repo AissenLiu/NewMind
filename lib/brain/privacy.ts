@@ -39,7 +39,7 @@ function shannonEntropy(str: string): number {
 const HARD_SECRET_PATTERNS: Array<{ type: string; regex: RegExp; placeholder: string }> = [
   {
     type: 'private_key_block',
-    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gi,
     placeholder: '[已隐藏:私钥]',
   },
   {
@@ -56,6 +56,26 @@ const HARD_SECRET_PATTERNS: Array<{ type: string; regex: RegExp; placeholder: st
     type: 'openai_key',
     regex: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b/g,
     placeholder: '[已隐藏:API密钥]',
+  },
+  {
+    type: 'stripe_key',
+    regex: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b|\bwhsec_[A-Za-z0-9]{20,}\b/g,
+    placeholder: '[已隐藏:Stripe密钥]',
+  },
+  {
+    type: 'huggingface_token',
+    regex: /\bhf_[A-Za-z0-9]{24,}\b/g,
+    placeholder: '[已隐藏:HuggingFace令牌]',
+  },
+  {
+    type: 'npm_token',
+    regex: /\bnpm_[A-Za-z0-9]{24,}\b/g,
+    placeholder: '[已隐藏:npm令牌]',
+  },
+  {
+    type: 'gitlab_token',
+    regex: /\bglpat-[A-Za-z0-9_-]{20,}\b/g,
+    placeholder: '[已隐藏:GitLab令牌]',
   },
   {
     type: 'github_token',
@@ -83,6 +103,11 @@ const HARD_SECRET_PATTERNS: Array<{ type: string; regex: RegExp; placeholder: st
     placeholder: '[已隐藏:数据库地址]',
   },
   {
+    type: 'http_basic_auth_url',
+    regex: /\bhttps?:\/\/[^:\s/@]+:[^@\s/]+@[^\s"'`]+/gi,
+    placeholder: '[已隐藏:带凭据URL]',
+  },
+  {
     type: 'jwt_token',
     regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
     placeholder: '[已隐藏:JWT令牌]',
@@ -92,10 +117,16 @@ const HARD_SECRET_PATTERNS: Array<{ type: string; regex: RegExp; placeholder: st
     regex: /(Authorization\s*:\s*Bearer\s+)([A-Za-z0-9._~+/=-]{16,})/gi,
     placeholder: '$1[已隐藏:认证令牌]',
   },
+  {
+    type: 'standalone_bearer_token',
+    regex: /(\bBearer\s+)([A-Za-z0-9._~+/=-]{20,})(?=$|[\s"'`,;)\]}])/gi,
+    placeholder: '$1[已隐藏:认证令牌]',
+  },
 ];
 
+// 注意：键名后允许可选引号（["']?），确保 {"api_key": "..."} 等 JSON 键值对被正确匹配
 const HIGH_ENTROPY_ASSIGNMENT_RE =
-  /(\b(?:api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret|auth[_-]?token|password|passwd|db[_-]?pass(?:word)?|signing[_-]?key|webhook[_-]?secret)\b\s*[:=]\s*["']?)([^\s"'`,;]{16,})(["']?)/gi;
+  /(\b(?:api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret|auth[_-]?token|password|passwd|db[_-]?pass(?:word)?|signing[_-]?key|webhook[_-]?secret)\b["']?\s*[:=]\s*["']?)([^\s"'`,;]{12,})(["']?)/gi;
 
 const ENV_LINE_RE = /^[A-Z][A-Z0-9_]{2,}=[^\r\n]+$/;
 const SENSITIVE_ENV_KEY_RE =
@@ -108,7 +139,8 @@ function redactEnvBlocks(text: string): { text: string; count: number } {
   let i = 0;
 
   while (i < lines.length) {
-    if (ENV_LINE_RE.test(lines[i].trim())) {
+    const trimmedLine = lines[i].trim();
+    if (ENV_LINE_RE.test(trimmedLine)) {
       let j = i;
       let sensitiveLines = 0;
       while (j < lines.length && (ENV_LINE_RE.test(lines[j].trim()) || lines[j].trim() === '')) {
@@ -122,6 +154,22 @@ function redactEnvBlocks(text: string): { text: string; count: number } {
         out.push('[已隐藏:环境变量]');
         count += sensitiveLines;
         i = j;
+        continue;
+      }
+
+      // 单行或两行敏感 .env 赋值同样脱敏，防止单行密钥漏网
+      const eqIdx = lines[i].indexOf('=');
+      const keyPart = eqIdx > 0 ? lines[i].slice(0, eqIdx).trim() : '';
+      const valPart = eqIdx > 0 ? lines[i].slice(eqIdx + 1).trim() : '';
+      if (
+        SENSITIVE_ENV_KEY_RE.test(keyPart) &&
+        valPart &&
+        !valPart.startsWith('[已隐藏:') &&
+        !valPart.startsWith('[REDACTED:')
+      ) {
+        out.push(`${lines[i].slice(0, eqIdx + 1)}[已隐藏:环境变量]`);
+        count += 1;
+        i += 1;
         continue;
       }
     }
@@ -165,7 +213,7 @@ export function redactHardSecrets(input: string): RedactionResult {
     (full, prefix: string, value: string, suffix: string) => {
       if (value.startsWith('[已隐藏:') || value.startsWith('[REDACTED:')) return full;
       if (value.startsWith('http://') || value.startsWith('https://')) return full;
-      if (shannonEntropy(value) >= 3.6 || value.length >= 28) {
+      if (shannonEntropy(value) >= 3.4 || value.length >= 24) {
         redactedCount++;
         matched.add('high_entropy_secret');
         return `${prefix}[已隐藏:密钥]${suffix}`;
@@ -212,6 +260,13 @@ export function redactForExternalLlm(
 
   // 纯本机 Ollama 模型可放宽 L1 PII 脱敏以保留个人上下文语义，但 L0 硬密钥仍强制生效
   if (!options?.isLocalModel && rules.redactPii) {
+    // 邮箱地址
+    text = text.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, () => {
+      redactedCount++;
+      matched.add('email');
+      return '[已隐藏:邮箱]';
+    });
+
     // 大陆手机号（前后非数字/字母/下划线）
     text = text.replace(/(?<![A-Za-z0-9_])1[3-9]\d{9}(?![A-Za-z0-9_])/g, () => {
       redactedCount++;
@@ -281,6 +336,10 @@ export function normalizePrivacyRules(raw: unknown): PrivacyRulesConfig {
   };
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * L2 笔记隐私标签拦截：命中 #private / #机密 / #no-ai 或自定义标签的笔记永不上云。
  */
@@ -288,22 +347,28 @@ export function isNotePrivate(
   note: { tags?: string[]; content?: string },
   rules: PrivacyRulesConfig = DEFAULT_PRIVACY_RULES
 ): boolean {
+  const sourceTags = Array.isArray(rules.blockedTags)
+    ? rules.blockedTags
+    : DEFAULT_PRIVACY_RULES.blockedTags;
   const blocked = new Set(
-    (rules.blockedTags.length > 0 ? rules.blockedTags : DEFAULT_PRIVACY_RULES.blockedTags).map(
-      (t) => t.replace(/^#/, '').trim().toLowerCase()
-    )
+    sourceTags.map((t) => t.replace(/^#/, '').trim().toLowerCase()).filter(Boolean)
   );
   if (blocked.size === 0) return false;
 
   for (const tag of note.tags ?? []) {
     const clean = tag.replace(/^#/, '').trim().toLowerCase();
     if (blocked.has(clean)) return true;
+    for (const b of blocked) {
+      if (clean.startsWith(`${b}/`)) return true;
+    }
   }
 
   if (note.content) {
-    const head = note.content.slice(0, 800).toLowerCase();
+    const lowerContent = note.content.toLowerCase();
     for (const b of blocked) {
-      if (head.includes(`#${b}`)) return true;
+      // 全文按标签边界匹配（避免 #private 误杀 #private-notes，也避免 800 字后漏检）
+      const tagRe = new RegExp(`(?:^|[\\s(\\[{\"'` + '`' + `，。；、])#${escapeRegExp(b)}(?=$|[\\s)\\]}\"'` + '`' + `.,;:!?，。；、！？/])`);
+      if (tagRe.test(lowerContent)) return true;
     }
   }
 
@@ -325,7 +390,11 @@ export function isPathBlocked(
 ): boolean {
   if (!cwd || !cwd.trim()) return false;
 
-  const normalizedCwd = path.resolve(expandHomeDir(cwd)).replace(/\\/g, '/').toLowerCase();
+  const normalizedCwd = path
+    .resolve(expandHomeDir(cwd))
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
   for (const seg of BUILTIN_BLOCKED_SEGMENTS) {
     if (normalizedCwd.endsWith(seg) || normalizedCwd.includes(`${seg}/`)) {
       return true;
@@ -338,16 +407,31 @@ export function isPathBlocked(
     const trimmed = rawPattern.trim();
     if (!trimmed) continue;
     const expanded = expandHomeDir(trimmed);
-    const normalizedPattern = path.isAbsolute(expanded)
-      ? path.resolve(expanded).replace(/\\/g, '/').toLowerCase()
-      : trimmed.replace(/\\/g, '/').toLowerCase();
-
-    if (
-      normalizedCwd === normalizedPattern ||
-      normalizedCwd.startsWith(`${normalizedPattern}/`) ||
-      normalizedCwd.includes(normalizedPattern)
-    ) {
-      return true;
+    if (path.isAbsolute(expanded)) {
+      const normalizedPattern = path
+        .resolve(expanded)
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '')
+        .toLowerCase();
+      if (
+        normalizedCwd === normalizedPattern ||
+        normalizedCwd.startsWith(`${normalizedPattern}/`)
+      ) {
+        return true;
+      }
+    } else {
+      const normalizedRel = trimmed
+        .replace(/\\/g, '/')
+        .replace(/^\/+|\/+$/g, '')
+        .toLowerCase();
+      if (!normalizedRel) continue;
+      if (
+        normalizedCwd === normalizedRel ||
+        normalizedCwd.endsWith(`/${normalizedRel}`) ||
+        normalizedCwd.includes(`/${normalizedRel}/`)
+      ) {
+        return true;
+      }
     }
   }
 

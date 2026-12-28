@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Eye, EyeOff, X } from 'lucide-react';
 import AppleCheckbox from '@/components/AppleCheckbox';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 import {
   WIDGET_META,
   type SalaryMode,
@@ -17,6 +18,13 @@ type WidgetConfigModalProps = {
   onSave: (patch: Partial<WidgetsConfig>) => Promise<void>;
 };
 
+function clampNumber(raw: string, min: number, max: number, fallback: number, integer = false): number {
+  const n = Number(raw.trim());
+  if (!raw.trim() || !Number.isFinite(n)) return fallback;
+  const val = integer ? Math.trunc(n) : n;
+  return Math.max(min, Math.min(max, val));
+}
+
 export default function WidgetConfigModal({
   widgetId,
   config,
@@ -27,17 +35,19 @@ export default function WidgetConfigModal({
   const [waterDraft, setWaterDraft] = useState(config.water);
   const [timeDraft, setTimeDraft] = useState(config.timeProgress);
   const [countdownDraft, setCountdownDraft] = useState(config.countdowns);
+  const [workdaysInput, setWorkdaysInput] = useState(String(config.salary.workdaysPerMonth));
+  const [dailyGoalInput, setDailyGoalInput] = useState(String(config.water.dailyGoal));
+  const [cupMlInput, setCupMlInput] = useState(String(config.water.cupMl));
+  const [sidebarLimitInput, setSidebarLimitInput] = useState(String(config.countdowns.sidebarLimit));
   const [showAmountText, setShowAmountText] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!widgetId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [widgetId, onClose]);
+    return registerOverlayEscape(() => {
+      if (!saving) onClose();
+    });
+  }, [widgetId, saving, onClose]);
 
   if (!widgetId) return null;
 
@@ -47,13 +57,17 @@ export default function WidgetConfigModal({
     setSaving(true);
     try {
       if (widgetId === 'salary') {
-        await onSave({ salary: salaryDraft });
+        const workdaysPerMonth = clampNumber(workdaysInput, 1, 31, 21.75);
+        await onSave({ salary: { ...salaryDraft, workdaysPerMonth } });
       } else if (widgetId === 'water') {
-        await onSave({ water: waterDraft });
+        const dailyGoal = clampNumber(dailyGoalInput, 1, 30, 8, true);
+        const cupMl = clampNumber(cupMlInput, 50, 2000, 250, true);
+        await onSave({ water: { ...waterDraft, dailyGoal, cupMl } });
       } else if (widgetId === 'time_progress') {
         await onSave({ timeProgress: timeDraft });
       } else if (widgetId === 'countdowns') {
-        await onSave({ countdowns: countdownDraft });
+        const sidebarLimit = clampNumber(sidebarLimitInput, 1, 10, 4, true);
+        await onSave({ countdowns: { ...countdownDraft, sidebarLimit } });
       }
       onClose();
     } finally {
@@ -64,10 +78,15 @@ export default function WidgetConfigModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/28 backdrop-blur-sm p-4 animate-apple-backdrop"
-      onClick={onClose}
+      onClick={() => {
+        if (!saving) onClose();
+      }}
     >
       <div
-        className="apple-sheet animate-apple-sheet w-full max-w-md p-5 flex flex-col gap-5"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`设置「${meta.title}」`}
+        className="apple-sheet animate-apple-sheet w-full max-w-md max-h-[90vh] overflow-y-auto p-5 flex flex-col gap-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -79,8 +98,11 @@ export default function WidgetConfigModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)]"
+            disabled={saving}
+            onClick={() => {
+              if (!saving) onClose();
+            }}
+            className="p-1 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] disabled:opacity-50"
             aria-label="关闭"
           >
             <X className="w-4 h-4" />
@@ -184,13 +206,19 @@ export default function WidgetConfigModal({
                   min={1}
                   max={31}
                   step="0.25"
-                  value={salaryDraft.workdaysPerMonth}
+                  value={workdaysInput}
                   onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setSalaryDraft((prev) => ({
-                      ...prev,
-                      workdaysPerMonth: Number.isFinite(val) && val > 0 ? val : 21.75,
-                    }));
+                    const raw = e.target.value;
+                    setWorkdaysInput(raw);
+                    const val = Number(raw);
+                    if (raw.trim() && Number.isFinite(val) && val > 0) {
+                      setSalaryDraft((prev) => ({ ...prev, workdaysPerMonth: val }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const clamped = clampNumber(workdaysInput, 1, 31, 21.75);
+                    setWorkdaysInput(String(clamped));
+                    setSalaryDraft((prev) => ({ ...prev, workdaysPerMonth: clamped }));
                   }}
                   className="apple-input tabular-nums"
                 />
@@ -304,13 +332,20 @@ export default function WidgetConfigModal({
                   type="number"
                   min={1}
                   max={30}
-                  value={waterDraft.dailyGoal}
-                  onChange={(e) =>
-                    setWaterDraft((prev) => ({
-                      ...prev,
-                      dailyGoal: Math.max(1, Math.min(30, Math.trunc(Number(e.target.value) || 1))),
-                    }))
-                  }
+                  value={dailyGoalInput}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDailyGoalInput(raw);
+                    const n = Math.trunc(Number(raw));
+                    if (raw.trim() && Number.isFinite(n) && n >= 1) {
+                      setWaterDraft((prev) => ({ ...prev, dailyGoal: Math.min(30, n) }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const clamped = clampNumber(dailyGoalInput, 1, 30, 8, true);
+                    setDailyGoalInput(String(clamped));
+                    setWaterDraft((prev) => ({ ...prev, dailyGoal: clamped }));
+                  }}
                   className="apple-input tabular-nums"
                 />
               </div>
@@ -323,19 +358,26 @@ export default function WidgetConfigModal({
                   min={50}
                   max={2000}
                   step={50}
-                  value={waterDraft.cupMl}
-                  onChange={(e) =>
-                    setWaterDraft((prev) => ({
-                      ...prev,
-                      cupMl: Math.max(50, Math.min(2000, Math.trunc(Number(e.target.value) || 250))),
-                    }))
-                  }
+                  value={cupMlInput}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setCupMlInput(raw);
+                    const n = Math.trunc(Number(raw));
+                    if (raw.trim() && Number.isFinite(n) && n >= 1) {
+                      setWaterDraft((prev) => ({ ...prev, cupMl: Math.min(2000, n) }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const clamped = clampNumber(cupMlInput, 50, 2000, 250, true);
+                    setCupMlInput(String(clamped));
+                    setWaterDraft((prev) => ({ ...prev, cupMl: clamped }));
+                  }}
                   className="apple-input tabular-nums"
                 />
               </div>
             </div>
             <div className="rounded-xl bg-[var(--surface-subtle)] px-3.5 py-2.5 text-[12px] text-gray-500 tabular-nums">
-              每日饮水总目标：{waterDraft.dailyGoal * waterDraft.cupMl} ml
+              每日饮水总目标：{clampNumber(dailyGoalInput, 1, 30, waterDraft.dailyGoal, true) * clampNumber(cupMlInput, 50, 2000, waterDraft.cupMl, true)} ml
             </div>
           </div>
         )}
@@ -385,13 +427,20 @@ export default function WidgetConfigModal({
                 type="number"
                 min={1}
                 max={10}
-                value={countdownDraft.sidebarLimit}
-                onChange={(e) =>
-                  setCountdownDraft((prev) => ({
-                    ...prev,
-                    sidebarLimit: Math.max(1, Math.min(10, Math.trunc(Number(e.target.value) || 4))),
-                  }))
-                }
+                value={sidebarLimitInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setSidebarLimitInput(raw);
+                  const n = Math.trunc(Number(raw));
+                  if (raw.trim() && Number.isFinite(n) && n >= 1) {
+                    setCountdownDraft((prev) => ({ ...prev, sidebarLimit: Math.min(10, n) }));
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = clampNumber(sidebarLimitInput, 1, 10, 4, true);
+                  setSidebarLimitInput(String(clamped));
+                  setCountdownDraft((prev) => ({ ...prev, sidebarLimit: clamped }));
+                }}
                 className="apple-input tabular-nums"
               />
             </div>

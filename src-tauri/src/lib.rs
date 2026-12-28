@@ -25,16 +25,67 @@ pub(crate) fn reset_quit_flag() {
     SHOULD_QUIT.store(false, Ordering::SeqCst);
 }
 
+#[cfg(not(debug_assertions))]
+pub(crate) fn start_embedded_backend(app: &AppHandle, port: u16) {
+    let already_running = SERVER_PROCESS
+        .lock()
+        .ok()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    if already_running {
+        return;
+    }
+
+    let data_dir = match app.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("无法获取 app_data_dir: {}", err);
+            return;
+        }
+    };
+    std::fs::create_dir_all(&data_dir).ok();
+    let db_path = data_dir.join("database.sqlite");
+    let db_path_str = db_path.to_string_lossy().to_string();
+
+    let server_js = resolve_server_js(app);
+    let weknora_dir = resolve_weknora_dir(app);
+
+    if let Some(child) =
+        spawn_node_server(app, &server_js, port, &db_path_str, weknora_dir.as_deref())
+    {
+        if let Ok(mut guard) = SERVER_PROCESS.lock() {
+            *guard = Some(child);
+        }
+        if !wait_for_server(port, 30) {
+            eprintln!("警告：Next.js 服务器未在预期时间内就绪，继续尝试加载...");
+        }
+    }
+}
+
+pub(crate) fn restart_backend_server_after_failed_update(app: &AppHandle) {
+    #[cfg(not(debug_assertions))]
+    {
+        start_embedded_backend(app, 38749);
+    }
+    #[cfg(debug_assertions)]
+    {
+        let _ = app;
+    }
+}
+
 fn kill_server_process() {
     if let Ok(mut guard) = SERVER_PROCESS.lock() {
         if let Some(mut child) = guard.take() {
             #[cfg(target_os = "windows")]
             {
+                use std::os::windows::process::CommandExt;
                 let pid = child.id().to_string();
                 let _ = std::process::Command::new("taskkill")
                     .args(["/PID", &pid, "/T", "/F"])
+                    .creation_flags(0x08000000) // CREATE_NO_WINDOW：退出时不闪黑框
                     .output();
                 let _ = child.kill();
+                let _ = child.wait();
             }
             #[cfg(not(target_os = "windows"))]
             {
@@ -50,6 +101,7 @@ fn kill_server_process() {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
                 let _ = child.kill();
+                let _ = child.wait();
             }
         }
     }
@@ -63,15 +115,40 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// 轮询等待服务器端口就绪（25ms 高频检测，消除 500ms 冷启动空等）
+/// 轮询等待 NewMind 后端就绪：校验子进程存活且 `/api/license` 返回 HTTP 200，避免端口被第三方占用时误加载
 #[cfg(not(debug_assertions))]
 fn wait_for_server(port: u16, max_attempts: u32) -> bool {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
     let attempts = max_attempts.saturating_mul(20);
     for _ in 0..attempts {
-        if std::net::TcpStream::connect(format!("127.0.0.1:{}", port)).is_ok() {
-            return true;
+        if let Ok(mut guard) = SERVER_PROCESS.lock() {
+            if let Some(child) = guard.as_mut() {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return false;
+                }
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        if let Ok(mut stream) = std::net::TcpStream::connect(format!("127.0.0.1:{}", port)) {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+            let req = format!(
+                "GET /api/license HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                port
+            );
+            if stream.write_all(req.as_bytes()).is_ok() {
+                let mut buf = [0u8; 256];
+                if let Ok(n) = stream.read(&mut buf) {
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    if head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200") {
+                        return true;
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
     false
 }
@@ -324,25 +401,7 @@ pub fn run() {
             // ── 生产模式：启动内嵌 Next.js 服务器 ─────────────────────────
             #[cfg(not(debug_assertions))]
             {
-                // 数据库存储路径（AppData\Roaming\com.newmind.app\ on Windows）
-                let data_dir = app.path().app_data_dir()?;
-                std::fs::create_dir_all(&data_dir).ok();
-                let db_path = data_dir.join("database.sqlite");
-                let db_path_str = db_path.to_string_lossy().to_string();
-
-                // 定位内嵌 Next.js standalone server.js 与 WeKnora Lite 运行时目录
-                let server_js = resolve_server_js(app.handle());
-                let weknora_dir = resolve_weknora_dir(app.handle());
-
-                if let Some(child) =
-                    spawn_node_server(app.handle(), &server_js, port, &db_path_str, weknora_dir.as_deref())
-                {
-                    *SERVER_PROCESS.lock().unwrap() = Some(child);
-                    // 等待服务器就绪，最多 15 秒
-                    if !wait_for_server(port, 30) {
-                        eprintln!("警告：Next.js 服务器未在预期时间内就绪，继续尝试加载...");
-                    }
-                }
+                start_embedded_backend(app.handle(), port);
             }
 
             // ── 系统托盘：常驻保活提醒与 AI 连接服务 ────────────────

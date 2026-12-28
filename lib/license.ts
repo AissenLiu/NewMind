@@ -48,8 +48,10 @@ export type LicenseStatus = {
 };
 
 function getPublicKeyPem(): string {
-  const envKey = process.env.NEWMIND_LICENSE_PUBLIC_KEY?.trim();
-  if (envKey) return envKey.replace(/\\n/g, '\n');
+  if (process.env.NODE_ENV !== 'production') {
+    const envKey = process.env.NEWMIND_LICENSE_PUBLIC_KEY?.trim();
+    if (envKey) return envKey.replace(/\\n/g, '\n');
+  }
   return LICENSE_PUBLIC_KEY_PEM;
 }
 
@@ -172,11 +174,15 @@ async function computeLicenseStatus(): Promise<LicenseStatus> {
     if (!Number.isNaN(startMs)) {
       const nowMs = Date.now();
       const lastSeenMs = trialLastSeenAt ? Date.parse(trialLastSeenAt) : startMs;
-      // 温和防回拨：取当前时间与历史最大观测时间的最大值作为有效时钟
+      // 温和防回拨：取当前时间与历史最大观测时间的最大值；同时限制异常单次时钟前跳（>30天不永久写死）
+      const MAX_SINGLE_FORWARD_JUMP_MS = 30 * 24 * 60 * 60 * 1000;
       const effectiveNowMs = Number.isNaN(lastSeenMs) ? nowMs : Math.max(nowMs, lastSeenMs);
 
       // 单调推进 trial_last_seen_at（每小时最多写一次避免频繁写盘）
-      if (Number.isNaN(lastSeenMs) || nowMs - lastSeenMs > 60 * 60 * 1000) {
+      if (
+        Number.isNaN(lastSeenMs) ||
+        (nowMs - lastSeenMs > 60 * 60 * 1000 && nowMs - lastSeenMs <= MAX_SINGLE_FORWARD_JUMP_MS)
+      ) {
         await db
           .run(`UPDATE settings SET trial_last_seen_at = ? WHERE id = 1`, [
             new Date(effectiveNowMs).toISOString(),
@@ -248,6 +254,26 @@ export async function getLicenseStatus(): Promise<LicenseStatus> {
     domains: ['license'],
     loader: computeLicenseStatus,
   });
+}
+
+/**
+ * 服务端 Pro 写操作权限校验：
+ * - 已激活或 14 天试用期内允许读写；
+ * - 未激活或试用到期时拒绝写入（只读浏览与数据导出路由不受此限制）。
+ */
+export async function checkProWriteAccess(): Promise<
+  { allowed: true } | { allowed: false; error: string }
+> {
+  const status = await getLicenseStatus();
+  if (status.active) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    error: status.readOnlyFallback
+      ? '14 天试用已到期，当前为只读保护模式（已有数据可随时浏览与导出），激活 NewMind Pro 后可继续编辑'
+      : '此功能需要开启 14 天试用或激活 NewMind Pro',
+  };
 }
 
 /**

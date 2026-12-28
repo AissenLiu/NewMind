@@ -141,10 +141,11 @@ async function ensureGoBinary() {
 
   log(`正在解压 ${filename} 到 ${toolchainDir} ...`);
   if (IS_WIN) {
+    const psQuote = (p) => `'${String(p).replace(/'/g, "''")}'`;
     run('powershell', [
       '-NoProfile',
       '-Command',
-      `Expand-Archive -Path '${archivePath}' -DestinationPath '${toolchainDir}' -Force`,
+      `Expand-Archive -LiteralPath ${psQuote(archivePath)} -DestinationPath ${psQuote(toolchainDir)} -Force`,
     ]);
   } else {
     run('tar', ['-xzf', archivePath, '-C', toolchainDir]);

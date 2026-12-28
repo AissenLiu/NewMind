@@ -46,6 +46,7 @@ export async function GET(request: Request) {
       sessCounts,
       sessByAgentRows,
       mcpCountRow,
+      mcpClientSqlRows,
       recentMcpLogs,
       tasksCountRow,
       notesCountRow,
@@ -58,14 +59,42 @@ export async function GET(request: Request) {
       db.all<Array<{ agent_type: string; count: number }>>(
         `SELECT agent_type, COUNT(*) AS count FROM agent_sessions GROUP BY agent_type`
       ),
-      db.get<{ count: number; errors: number; avg_ms: number | null }>(
+      db.get<{ count: number; errors: number; avg_ms: number | null; hits: number | null }>(
         `SELECT
            COUNT(*) AS count,
            SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS errors,
-           AVG(duration_ms) AS avg_ms
+           AVG(duration_ms) AS avg_ms,
+           SUM(CASE WHEN result_summary_json IS NOT NULL AND json_valid(result_summary_json)
+                    THEN COALESCE(CAST(json_extract(result_summary_json, '$.hit_count') AS INTEGER), 0)
+                    ELSE 0 END) AS hits
          FROM mcp_audit_logs
          WHERE created_at >= ?`,
         [todayStartUtc]
+      ),
+      db.all<
+        Array<{
+          client: string;
+          total_calls: number;
+          today_calls: number;
+          today_errors: number;
+          today_hits: number | null;
+          avg_ms: number | null;
+          last_called_at: string;
+        }>
+      >(
+        `SELECT
+           COALESCE(NULLIF(TRIM(client_origin), ''), '外部 AI') AS client,
+           COUNT(*) AS total_calls,
+           SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS today_calls,
+           SUM(CASE WHEN created_at >= ? AND ok = 0 THEN 1 ELSE 0 END) AS today_errors,
+           SUM(CASE WHEN created_at >= ? AND result_summary_json IS NOT NULL AND json_valid(result_summary_json)
+                    THEN COALESCE(CAST(json_extract(result_summary_json, '$.hit_count') AS INTEGER), 0)
+                    ELSE 0 END) AS today_hits,
+           AVG(duration_ms) AS avg_ms,
+           MAX(created_at) AS last_called_at
+         FROM mcp_audit_logs
+         GROUP BY client`,
+        [todayStartUtc, todayStartUtc, todayStartUtc]
       ),
       db.all<
         Array<{
@@ -87,8 +116,15 @@ export async function GET(request: Request) {
       ),
       db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM tasks WHERE completed = 0`),
       db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM notes`),
-      db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM kb_permissions`),
-      db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM kb_document_meta`),
+      db.get<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM kb_permissions WHERE kb_role = 'user' AND is_hidden_in_ui = 0`
+      ),
+      db.get<{ count: number }>(
+        `SELECT COUNT(*) AS count
+         FROM kb_document_meta m
+         LEFT JOIN kb_permissions p ON p.kb_id = m.kb_id
+         WHERE COALESCE(p.kb_role, 'user') = 'user' AND COALESCE(p.is_hidden_in_ui, 0) = 0`
+      ),
     ]);
 
     const sessionsByAgent: Record<string, number> = {};
@@ -98,7 +134,7 @@ export async function GET(request: Request) {
 
     // 解析每一条 MCP 调用的知识路由追踪明细，并按 Agent 聚合消费指标
     const nowMs = Date.now();
-    let todayKnowledgeHits = 0;
+    let recentTodayKnowledgeHits = 0;
 
     type ClientAcc = {
       client: string;
@@ -150,7 +186,7 @@ export async function GET(request: Request) {
       );
 
       if (isToday) {
-        todayKnowledgeHits += summary.hit_count;
+        recentTodayKnowledgeHits += summary.hit_count;
       }
 
       if (enrichedLogs.length < 30) {
@@ -210,29 +246,77 @@ export async function GET(request: Request) {
       }
     }
 
+    // 用全量 SQL 聚合结果回填计数，避免超过 100 条日志时截断失真
+    const sqlClientMap = new Map(mcpClientSqlRows.map((r) => [r.client, r]));
+    for (const sqlRow of mcpClientSqlRows) {
+      if (!mcpByClientMap.has(sqlRow.client)) {
+        const iso = sqliteUtcToIso(sqlRow.last_called_at);
+        const parsedMs = Date.parse(iso);
+        mcpByClientMap.set(sqlRow.client, {
+          client: sqlRow.client,
+          todayCalls: Number(sqlRow.today_calls || 0),
+          totalRecentCalls: Number(sqlRow.total_calls || 0),
+          todayKnowledgeHits: Number(sqlRow.today_hits || 0),
+          todayErrors: Number(sqlRow.today_errors || 0),
+          durationSum: Number(sqlRow.avg_ms || 0),
+          durationCount: 1,
+          lastTool: '',
+          lastActionLabel: '历史调用',
+          lastQuery: null,
+          lastHitCount: 0,
+          lastLayersHit: [],
+          lastDurationMs: 0,
+          lastCalledAt: iso,
+          isLive: !Number.isNaN(parsedMs) && nowMs - parsedMs < 5 * 60 * 1000,
+          toolCounts: new Map<string, number>(),
+          layersHitCounts: {},
+        });
+      }
+    }
+
+    const todayKnowledgeHits = Math.max(
+      Number(mcpCountRow?.hits || 0),
+      recentTodayKnowledgeHits
+    );
+
     const mcpClients = Array.from(mcpByClientMap.values())
-      .map((acc) => ({
-        client: acc.client,
-        todayCalls: acc.todayCalls,
-        totalRecentCalls: acc.totalRecentCalls,
-        todayKnowledgeHits: acc.todayKnowledgeHits,
-        todayErrors: acc.todayErrors,
-        avgDurationMs:
-          acc.durationCount > 0 ? Math.round(acc.durationSum / acc.durationCount) : 0,
-        lastTool: acc.lastTool,
-        lastActionLabel: acc.lastActionLabel,
-        lastQuery: acc.lastQuery,
-        lastHitCount: acc.lastHitCount,
-        lastLayersHit: acc.lastLayersHit,
-        lastDurationMs: acc.lastDurationMs,
-        lastCalledAt: acc.lastCalledAt,
-        isLive: acc.isLive,
-        topTools: Array.from(acc.toolCounts.entries())
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 3)
-          .map(([name, count]) => ({ name, count })),
-        layersHit: acc.layersHitCounts,
-      }))
+      .map((acc) => {
+        const sqlRow = sqlClientMap.get(acc.client);
+        const totalCalls = sqlRow ? Math.max(Number(sqlRow.total_calls || 0), acc.totalRecentCalls) : acc.totalRecentCalls;
+        const todayCalls = sqlRow ? Math.max(Number(sqlRow.today_calls || 0), acc.todayCalls) : acc.todayCalls;
+        const todayErrors = sqlRow ? Math.max(Number(sqlRow.today_errors || 0), acc.todayErrors) : acc.todayErrors;
+        const clientTodayHits = sqlRow
+          ? Math.max(Number(sqlRow.today_hits || 0), acc.todayKnowledgeHits)
+          : acc.todayKnowledgeHits;
+        const avgDurationMs =
+          sqlRow?.avg_ms !== null && sqlRow?.avg_ms !== undefined
+            ? Math.round(Number(sqlRow.avg_ms))
+            : acc.durationCount > 0
+            ? Math.round(acc.durationSum / acc.durationCount)
+            : 0;
+
+        return {
+          client: acc.client,
+          todayCalls,
+          totalRecentCalls: totalCalls,
+          todayKnowledgeHits: clientTodayHits,
+          todayErrors,
+          avgDurationMs,
+          lastTool: acc.lastTool,
+          lastActionLabel: acc.lastActionLabel,
+          lastQuery: acc.lastQuery,
+          lastHitCount: acc.lastHitCount,
+          lastLayersHit: acc.lastLayersHit,
+          lastDurationMs: acc.lastDurationMs,
+          lastCalledAt: acc.lastCalledAt,
+          isLive: acc.isLive,
+          topTools: Array.from(acc.toolCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([name, count]) => ({ name, count })),
+          layersHit: acc.layersHitCounts,
+        };
+      })
       .sort(
         (a, b) =>
           Number(b.isLive) - Number(a.isLive) ||

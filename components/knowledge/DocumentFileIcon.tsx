@@ -82,7 +82,7 @@ export default function DocumentFileIcon({
         />
         <path
           d="M8 14h9M8 18h14"
-          className="stroke-gray-300 dark:stroke-gray-600"
+          className="stroke-gray-300"
           strokeWidth="1.35"
           strokeLinecap="round"
         />
@@ -90,7 +90,7 @@ export default function DocumentFileIcon({
 
       <span
         style={{ backgroundColor: badge.color }}
-        className={`absolute bottom-[1px] right-[1px] flex items-center justify-center rounded-[4px] font-bold tracking-tight text-white shadow-2xs ${
+        className={`absolute bottom-[1px] right-[1px] flex items-center justify-center rounded-[4px] font-bold tracking-tight text-[#ffffff] shadow-2xs ${
           isSm
             ? 'h-[13px] min-w-[20px] px-1 text-[7.5px] leading-none'
             : 'h-[16px] min-w-[24px] px-1 text-[8.5px] leading-none'

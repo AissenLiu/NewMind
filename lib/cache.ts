@@ -105,6 +105,9 @@ export async function getOrComputeCached<T>(options: {
 
   const hit = store.entries.get(options.key);
   if (hit && hit.expiresAt > now && hit.versionStamp === stamp) {
+    // 刷新 LRU 热度，确保高频键不会被先淘汰
+    store.entries.delete(options.key);
+    store.entries.set(options.key, hit);
     return hit.value as T;
   }
 
@@ -120,6 +123,7 @@ export async function getOrComputeCached<T>(options: {
       // 再次检查写入期间版本是否被修改，若未被修改才入缓存，杜绝脏写覆盖
       const postStamp = options.domains ? getDomainVersionStamp(options.domains) : 'static';
       if (postStamp === stamp) {
+        store.entries.delete(options.key);
         if (store.entries.size >= MAX_CACHE_ENTRIES) {
           const oldest = store.entries.keys().next().value;
           if (oldest !== undefined) store.entries.delete(oldest);

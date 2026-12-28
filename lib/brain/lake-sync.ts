@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
 import { getBrainSettings } from '@/lib/brain/settings';
-import { isNotePrivate, redactForExternalLlm } from '@/lib/brain/privacy';
+import { isNotePrivate, isPathBlocked, redactForExternalLlm } from '@/lib/brain/privacy';
 import { resolveModelForScene } from '@/lib/models/registry';
 import {
   wkCreateKnowledgeBase,
@@ -56,79 +56,123 @@ function entityToRole(entityType: LakeEntityType): SystemKbRole {
   return entityType === 'note' ? 'system_notes' : 'system_sessions';
 }
 
+const SYSTEM_KB_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const globalForLakeSync = globalThis as unknown as {
+  __newmindSystemKbCache?: Partial<Record<SystemKbRole, { id: string; verifiedAt: number }>>;
+  __newmindSystemKbLocks?: Partial<Record<SystemKbRole, Promise<string>>>;
+  __newmindLakeBatchPromise?: Promise<{
+    processed: number;
+    skipped: number;
+    failed: number;
+    pausedReason?: string;
+  }> | null;
+  __newmindStaleRunningRecovered?: boolean;
+};
+
+function invalidateSystemKbCache(role?: SystemKbRole): void {
+  if (!globalForLakeSync.__newmindSystemKbCache) return;
+  if (role) {
+    delete globalForLakeSync.__newmindSystemKbCache[role];
+  } else {
+    globalForLakeSync.__newmindSystemKbCache = {};
+  }
+}
+
 /**
  * 幂等确保某个 UI 隐藏的 WeKnora L5 系统托管库已创建并打上隐藏角色标记。
- * 绝不暴露给 L3 资料知识库列表。
+ * 绝不暴露给 L3 资料知识库列表。内置 Single-Flight 锁与 5 分钟内存缓存，防止并发建重库或重复请求。
  */
 export async function ensureSystemKb(role: SystemKbRole): Promise<string> {
-  const spec = SYSTEM_KB_SPECS[role];
-  const kbSettings = await getKbSettings();
-  const cachedId = kbSettings[spec.settingsKey];
-
-  if (cachedId) {
-    try {
-      const existing = await wkGetKnowledgeBase(cachedId);
-      if (existing?.id) {
-        await setKbPermission(existing.id, 'readonly', {
-          kbRole: role,
-          isHiddenInUi: true,
-        });
-        return existing.id;
-      }
-    } catch {
-      // Cached KB missing in WeKnora, fall through to find/recreate
-    }
+  const cache = (globalForLakeSync.__newmindSystemKbCache ??= {});
+  const cachedEntry = cache[role];
+  if (cachedEntry && Date.now() - cachedEntry.verifiedAt < SYSTEM_KB_CACHE_TTL_MS) {
+    return cachedEntry.id;
   }
 
-  const allKbs = await wkListKnowledgeBases();
-  const matched = allKbs.find((kb) => kb.name === spec.name);
-  if (matched?.id) {
-    await setKbPermission(matched.id, 'readonly', {
+  const locks = (globalForLakeSync.__newmindSystemKbLocks ??= {});
+  if (locks[role]) {
+    return locks[role]!;
+  }
+
+  const task = (async () => {
+    const spec = SYSTEM_KB_SPECS[role];
+    const kbSettings = await getKbSettings();
+    const cachedId = kbSettings[spec.settingsKey];
+
+    if (cachedId) {
+      try {
+        const existing = await wkGetKnowledgeBase(cachedId);
+        if (existing?.id) {
+          await setKbPermission(existing.id, 'readonly', {
+            kbRole: role,
+            isHiddenInUi: true,
+          });
+          cache[role] = { id: existing.id, verifiedAt: Date.now() };
+          return existing.id;
+        }
+      } catch {
+        // Cached KB missing in WeKnora, fall through to find/recreate
+      }
+    }
+
+    const allKbs = await wkListKnowledgeBases();
+    const matched = allKbs.find((kb) => kb.name === spec.name);
+    if (matched?.id) {
+      await setKbPermission(matched.id, 'readonly', {
+        kbRole: role,
+        isHiddenInUi: true,
+      });
+      await updateKbSettings({ [spec.settingsKey]: matched.id });
+      cache[role] = { id: matched.id, verifiedAt: Date.now() };
+      return matched.id;
+    }
+
+    const syncedModels = await syncModelsToWeKnora();
+    if (!syncedModels.embeddingModelId) {
+      throw new Error('尚未配置向量模型，暂无法初始化智能索引库');
+    }
+
+    const created = await wkCreateKnowledgeBase({
+      name: spec.name,
+      description: spec.description,
+      type: 'document',
+      embedding_model_id: syncedModels.embeddingModelId,
+      summary_model_id: syncedModels.chatModelId || undefined,
+      chunking_config: {
+        chunk_size: spec.chunkSize,
+        chunk_overlap: spec.chunkOverlap,
+        separators: ['\n\n', '\n', '。', '！', '？', ';', ' '],
+      },
+    });
+
+    if (spec.wikiEnabled) {
+      await wkPatchKnowledgeBase(created.id, {
+        indexing_strategy: {
+          vector_enabled: true,
+          keyword_enabled: true,
+          wiki_enabled: true,
+        },
+        wiki_config: {
+          auto_generate: true,
+          synthesis_model_id: syncedModels.chatModelId || undefined,
+        },
+      }).catch(() => {});
+    }
+
+    await setKbPermission(created.id, 'readonly', {
       kbRole: role,
       isHiddenInUi: true,
     });
-    await updateKbSettings({ [spec.settingsKey]: matched.id });
-    return matched.id;
-  }
-
-  const syncedModels = await syncModelsToWeKnora();
-  if (!syncedModels.embeddingModelId) {
-    throw new Error('尚未配置向量模型，暂无法初始化智能索引库');
-  }
-
-  const created = await wkCreateKnowledgeBase({
-    name: spec.name,
-    description: spec.description,
-    type: 'document',
-    embedding_model_id: syncedModels.embeddingModelId,
-    summary_model_id: syncedModels.chatModelId || undefined,
-    chunking_config: {
-      chunk_size: spec.chunkSize,
-      chunk_overlap: spec.chunkOverlap,
-      separators: ['\n\n', '\n', '。', '！', '？', ';', ' '],
-    },
+    await updateKbSettings({ [spec.settingsKey]: created.id });
+    cache[role] = { id: created.id, verifiedAt: Date.now() };
+    return created.id;
+  })().finally(() => {
+    delete locks[role];
   });
 
-  if (spec.wikiEnabled) {
-    await wkPatchKnowledgeBase(created.id, {
-      indexing_strategy: {
-        vector_enabled: true,
-        keyword_enabled: true,
-        wiki_enabled: true,
-      },
-      wiki_config: {
-        auto_generate: true,
-        synthesis_model_id: syncedModels.chatModelId || undefined,
-      },
-    }).catch(() => {});
-  }
-
-  await setKbPermission(created.id, 'readonly', {
-    kbRole: role,
-    isHiddenInUi: true,
-  });
-  await updateKbSettings({ [spec.settingsKey]: created.id });
-  return created.id;
+  locks[role] = task;
+  return task;
 }
 
 /**
@@ -244,11 +288,17 @@ async function buildEntityPayload(
 
   if (entityType === 'session_summary') {
     const row = (await db.get(
-      `SELECT id, agent_type, title, project_name, summary_text FROM agent_sessions WHERE id = ?`,
+      `SELECT id, agent_type, title, project_name, project_cwd, file_path, summary_text FROM agent_sessions WHERE id = ?`,
       [entityId]
     )) as Record<string, unknown> | undefined;
     const summaryText = String(row?.summary_text || '').trim();
     if (!row || !summaryText) {
+      return { title: '', content: '', contentHash: '', shouldRemove: true };
+    }
+    if (
+      isPathBlocked(String(row.project_cwd || ''), settings.privacy_rules) ||
+      isPathBlocked(String(row.file_path || ''), settings.privacy_rules)
+    ) {
       return { title: '', content: '', contentHash: '', shouldRemove: true };
     }
 
@@ -290,12 +340,18 @@ async function processSingleQueueItem(
   isLocalEmbedding: boolean
 ): Promise<'done' | 'skipped' | 'failed'> {
   const db = await getDb();
-  const nowIso = new Date().toISOString();
+  const claimAt = new Date().toISOString();
 
   await db.run(
     `UPDATE brain_sync_queue SET status = 'running', updated_at = ? WHERE id = ?`,
-    [nowIso, item.id]
+    [claimAt, item.id]
   );
+
+  const finishQueueItem = () =>
+    db.run(
+      `DELETE FROM brain_sync_queue WHERE id = ? AND status = 'running' AND updated_at = ?`,
+      [item.id, claimAt]
+    );
 
   try {
     const existingBinding = (await db.get(
@@ -316,10 +372,10 @@ async function processSingleQueueItem(
           `UPDATE brain_index_bindings
            SET sync_state = 'soft_deleted', soft_deleted_at = ?, synced_at = ?
            WHERE entity_type = ? AND entity_id = ?`,
-          [nowIso, nowIso, item.entity_type, item.entity_id]
+          [claimAt, claimAt, item.entity_type, item.entity_id]
         );
       }
-      await db.run(`DELETE FROM brain_sync_queue WHERE id = ?`, [item.id]);
+      await finishQueueItem();
       return 'done';
     }
 
@@ -327,11 +383,12 @@ async function processSingleQueueItem(
       if (existingBinding?.weknora_knowledge_id) {
         await wkDeleteKnowledge(existingBinding.weknora_knowledge_id).catch(() => {});
         await db.run(
-          `DELETE FROM brain_index_bindings WHERE entity_type = ? AND entity_id = ?`,
-          [item.entity_type, item.entity_id]
+          `DELETE FROM brain_index_bindings
+           WHERE entity_type = ? AND entity_id = ? AND weknora_knowledge_id = ?`,
+          [item.entity_type, item.entity_id, existingBinding.weknora_knowledge_id]
         );
       }
-      await db.run(`DELETE FROM brain_sync_queue WHERE id = ?`, [item.id]);
+      await finishQueueItem();
       return 'done';
     }
 
@@ -342,10 +399,10 @@ async function processSingleQueueItem(
           `UPDATE brain_index_bindings
            SET sync_state = 'soft_deleted', soft_deleted_at = ?, synced_at = ?
            WHERE entity_type = ? AND entity_id = ?`,
-          [nowIso, nowIso, item.entity_type, item.entity_id]
+          [claimAt, claimAt, item.entity_type, item.entity_id]
         );
       }
-      await db.run(`DELETE FROM brain_sync_queue WHERE id = ?`, [item.id]);
+      await finishQueueItem();
       return 'done';
     }
 
@@ -356,10 +413,10 @@ async function processSingleQueueItem(
           `UPDATE brain_index_bindings
            SET sync_state = 'synced', soft_deleted_at = NULL, synced_at = ?
            WHERE entity_type = ? AND entity_id = ?`,
-          [nowIso, item.entity_type, item.entity_id]
+          [claimAt, item.entity_type, item.entity_id]
         );
       }
-      await db.run(`DELETE FROM brain_sync_queue WHERE id = ?`, [item.id]);
+      await finishQueueItem();
       return 'skipped';
     }
 
@@ -367,26 +424,31 @@ async function processSingleQueueItem(
     const kbId = await ensureSystemKb(role);
     let wkKnowledgeId = existingBinding?.weknora_knowledge_id || '';
 
-    if (wkKnowledgeId && existingBinding?.weknora_kb_id === kbId) {
-      try {
-        await wkUpdateManualKnowledge(wkKnowledgeId, {
-          title: payload.title,
-          content: payload.content,
-        });
-      } catch {
-        // 原文档可能在 WeKnora 已被清理，回退重新创建
+    try {
+      if (wkKnowledgeId && existingBinding?.weknora_kb_id === kbId) {
+        try {
+          await wkUpdateManualKnowledge(wkKnowledgeId, {
+            title: payload.title,
+            content: payload.content,
+          });
+        } catch {
+          // 原文档可能在 WeKnora 已被清理，回退重新创建
+          const created = await wkCreateManualKnowledge(kbId, {
+            title: payload.title,
+            content: payload.content,
+          });
+          wkKnowledgeId = created.id;
+        }
+      } else {
         const created = await wkCreateManualKnowledge(kbId, {
           title: payload.title,
           content: payload.content,
         });
         wkKnowledgeId = created.id;
       }
-    } else {
-      const created = await wkCreateManualKnowledge(kbId, {
-        title: payload.title,
-        content: payload.content,
-      });
-      wkKnowledgeId = created.id;
+    } catch (wkErr) {
+      invalidateSystemKbCache(role);
+      throw wkErr;
     }
 
     await db.run(
@@ -402,10 +464,10 @@ async function processSingleQueueItem(
         sync_state = 'synced',
         soft_deleted_at = NULL,
         synced_at = excluded.synced_at`,
-      [item.entity_type, item.entity_id, role, kbId, wkKnowledgeId, payload.contentHash, nowIso]
+      [item.entity_type, item.entity_id, role, kbId, wkKnowledgeId, payload.contentHash, claimAt]
     );
 
-    await db.run(`DELETE FROM brain_sync_queue WHERE id = ?`, [item.id]);
+    await finishQueueItem();
     return 'done';
   } catch (err) {
     const attempts = item.attempts + 1;
@@ -417,8 +479,8 @@ async function processSingleQueueItem(
     await db.run(
       `UPDATE brain_sync_queue
        SET status = ?, attempts = ?, next_retry_at = ?, last_error = ?, updated_at = ?
-       WHERE id = ?`,
-      [nextStatus, attempts, nextRetryIso, msg.slice(0, 300), new Date().toISOString(), item.id]
+       WHERE id = ? AND status = 'running' AND updated_at = ?`,
+      [nextStatus, attempts, nextRetryIso, msg.slice(0, 300), new Date().toISOString(), item.id, claimAt]
     );
     return 'failed';
   }
@@ -426,11 +488,34 @@ async function processSingleQueueItem(
 
 /**
  * 消费一批 Outbox 同步任务：
+ * - Single-Flight 批次锁防止后台心跳与手动触发并发抢占同一批任务
+ * - 启动首检与超时回收僵尸 `running` 任务
  * - 最大并发固定为 2（为实时 MCP 留出 1 个 WeKnora 并发槽）
  * - 智能休眠攒批：引擎未唤醒且只有少量低优任务时暂不唤醒，凑满 5 条或等待满 10 分钟再批量同步
- * - 无 Embedding 配置或超每日预算时优雅暂停，不空转报错
+ * - 无 Embedding 配置或超每日预算时优雅暂停且避免重复写库空转
  */
 export async function processLakeSyncBatch(options?: {
+  maxItems?: number;
+  forceWake?: boolean;
+  isManual?: boolean;
+}): Promise<{
+  processed: number;
+  skipped: number;
+  failed: number;
+  pausedReason?: string;
+}> {
+  if (globalForLakeSync.__newmindLakeBatchPromise) {
+    return globalForLakeSync.__newmindLakeBatchPromise;
+  }
+
+  const task = runLakeSyncBatch(options).finally(() => {
+    globalForLakeSync.__newmindLakeBatchPromise = null;
+  });
+  globalForLakeSync.__newmindLakeBatchPromise = task;
+  return task;
+}
+
+async function runLakeSyncBatch(options?: {
   maxItems?: number;
   forceWake?: boolean;
   isManual?: boolean;
@@ -444,8 +529,24 @@ export async function processLakeSyncBatch(options?: {
   const nowIso = new Date().toISOString();
   const maxItems = Math.min(30, Math.max(1, options?.maxItems ?? 10));
 
+  // 回收上次进程崩溃遗留或超时卡死的 running 任务
+  if (!globalForLakeSync.__newmindStaleRunningRecovered) {
+    globalForLakeSync.__newmindStaleRunningRecovered = true;
+    await db.run(
+      `UPDATE brain_sync_queue SET status = 'pending', updated_at = ? WHERE status = 'running'`,
+      [nowIso]
+    );
+  } else {
+    const staleCutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    await db.run(
+      `UPDATE brain_sync_queue SET status = 'pending', updated_at = ?
+       WHERE status = 'running' AND updated_at <= ?`,
+      [nowIso, staleCutoff]
+    );
+  }
+
   const dueRows = (await db.all(
-    `SELECT id, entity_type, entity_id, op, priority, attempts, created_at
+    `SELECT id, entity_type, entity_id, op, priority, attempts, status, created_at
      FROM brain_sync_queue
      WHERE status IN ('pending', 'retry_wait', 'paused_no_engine')
        AND debounce_until <= ?
@@ -460,6 +561,7 @@ export async function processLakeSyncBatch(options?: {
     op: LakeSyncOp;
     priority: number;
     attempts: number;
+    status: string;
     created_at: string;
   }>;
 
@@ -495,11 +597,15 @@ export async function processLakeSyncBatch(options?: {
   const embedSpec = await resolveModelForScene('embedding');
 
   if (!hasEngineBinary || !embedSpec) {
-    await db.run(
-      `UPDATE brain_sync_queue SET status = 'paused_no_engine', updated_at = ?
-       WHERE id IN (${remoteRows.map(() => '?').join(', ')})`,
-      [nowIso, ...remoteRows.map((r) => r.id)]
-    );
+    // 仅对尚未处于 paused_no_engine 的条目执行一次更新，彻底消除 15s 空转写库风暴
+    const rowsToPause = remoteRows.filter((r) => r.status !== 'paused_no_engine');
+    if (rowsToPause.length > 0) {
+      await db.run(
+        `UPDATE brain_sync_queue SET status = 'paused_no_engine', updated_at = ?
+         WHERE id IN (${rowsToPause.map(() => '?').join(', ')}) AND status != 'paused_no_engine'`,
+        [nowIso, ...rowsToPause.map((r) => r.id)]
+      );
+    }
     return {
       processed,
       skipped,
@@ -558,11 +664,15 @@ export async function gcSoftDeletedBindings(maxItems = 20): Promise<number> {
       if (row.weknora_knowledge_id) {
         await wkDeleteKnowledge(row.weknora_knowledge_id).catch(() => {});
       }
-      await db.run(
-        `DELETE FROM brain_index_bindings WHERE entity_type = ? AND entity_id = ?`,
-        [row.entity_type, row.entity_id]
+      const res = await db.run(
+        `DELETE FROM brain_index_bindings
+         WHERE entity_type = ? AND entity_id = ?
+           AND sync_state = 'soft_deleted' AND weknora_knowledge_id = ?`,
+        [row.entity_type, row.entity_id, row.weknora_knowledge_id]
       );
-      cleaned++;
+      if ((res.changes ?? 0) > 0) {
+        cleaned++;
+      }
     } catch {
       // 下轮重试
     }

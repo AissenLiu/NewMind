@@ -129,18 +129,26 @@ export default function CountdownManager() {
   const fetchList = async () => {
     try {
       const res = await fetch('/api/countdowns');
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data as { error?: string } | null)?.error || '加载倒计时失败');
+      }
       setItems(Array.isArray(data) ? data : []);
-    } catch {
-      setError('加载倒计时失败，请稍后重试');
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载倒计时失败，请稍后重试');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchList();
-    const timer = window.setInterval(fetchList, 30000);
+    void fetchList();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void fetchList();
+      }
+    }, 30000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -536,11 +544,22 @@ export default function CountdownManager() {
                     type="number"
                     min={1}
                     max={31}
-                    value={form.monthly_day}
-                    onChange={(e) =>
+                    value={form.monthly_day === 0 ? '' : form.monthly_day}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (!raw.trim()) {
+                        setForm((prev) => ({ ...prev, monthly_day: 0 }));
+                        return;
+                      }
+                      const n = Math.trunc(Number(raw));
+                      if (Number.isFinite(n)) {
+                        setForm((prev) => ({ ...prev, monthly_day: n }));
+                      }
+                    }}
+                    onBlur={() =>
                       setForm((prev) => ({
                         ...prev,
-                        monthly_day: Number(e.target.value || 1),
+                        monthly_day: Math.max(1, Math.min(31, prev.monthly_day || 1)),
                       }))
                     }
                     className="apple-input !bg-[var(--surface-elevated)]"

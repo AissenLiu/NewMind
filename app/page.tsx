@@ -25,7 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useNow } from '@/hooks/useNow';
-import { usePomodoro } from '@/components/PomodoroProvider';
+import { usePomodoroActions, usePomodoroStatus } from '@/components/PomodoroProvider';
 import dynamic from 'next/dynamic';
 import RightSidebar from '@/components/RightSidebar';
 import TaskAccordionDetail from '@/components/TaskAccordionDetail';
@@ -51,6 +51,7 @@ import {
   type TaskItem,
 } from '@/lib/taskTypes';
 import { notifyTasksChanged, TASKS_CHANGED_EVENT } from '@/lib/notifications';
+import { isImeComposing } from '@/lib/ime';
 
 type CompletionFilter = 'today' | 'active' | 'all' | 'completed';
 
@@ -72,8 +73,14 @@ const RIGHT_PANEL_STORAGE_KEY = 'newmind-right-panel-collapsed';
 
 export default function Home() {
   const now = useNow();
-  const { focusedTask, timerStatus, startFocusForTask } = usePomodoro();
+  const { focusedTask, timerStatus } = usePomodoroStatus();
+  const { startFocusForTask } = usePomodoroActions();
   const todayDateInput = useMemo(() => toDateInputValue(now), [now]);
+  const todayDate = useMemo(() => {
+    const [y, m, d] = todayDateInput.split('-').map(Number);
+    return new Date(y, (m || 1) - 1, d || 1);
+  }, [todayDateInput]);
+  const pendingDeepLinkTaskIdRef = useRef<string | null>(null);
   const [newTaskText, setNewTaskText] = useState('');
   const inputContainerRef = useRef<HTMLDivElement>(null);
   const filterMenuRef = useRef<HTMLDivElement>(null);
@@ -104,6 +111,8 @@ export default function Home() {
   const [draggedItem, setDraggedItem] = useState<{ groupDate: string; taskId: string } | null>(
     null
   );
+  const [dragOverGroupDate, setDragOverGroupDate] = useState<string | null>(null);
+  const dragDidMoveRef = useRef(false);
 
   // Context menu state
   const [contextMenu, setContextMenu] = useState<{
@@ -150,6 +159,34 @@ export default function Home() {
       } catch {}
     });
     return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const dateParam = params.get('date')?.trim();
+    const taskIdParam = params.get('taskId')?.trim();
+    let highlightTimer: number | null = null;
+
+    if (dateParam) {
+      const parsed = parseTaskGroupDate(dateParam);
+      if (parsed) {
+        const label = formatTaskGroupDate(parsed);
+        setFilterDate(parsed);
+        setCompletionFilter('all');
+        setGroupToggleOverrides((prev) => ({ ...prev, [label]: false }));
+        setHighlightGroupDate(label);
+        highlightTimer = window.setTimeout(() => {
+          setHighlightGroupDate((curr) => (curr === label ? null : curr));
+        }, 2400);
+      }
+    }
+    if (taskIdParam) {
+      pendingDeepLinkTaskIdRef.current = taskIdParam;
+    }
+
+    return () => {
+      if (highlightTimer) window.clearTimeout(highlightTimer);
+    };
   }, []);
 
   const toggleRightPanel = () => {
@@ -267,40 +304,40 @@ export default function Home() {
   }, [allTasksFlat]);
 
   const overdueTasks = useMemo(() => {
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const todayStart = todayDate.getTime();
     return allTasksFlat.filter((task) => {
       if (task.completed || task.is_pinned) return false;
-      const parsed = parseTaskGroupDate(task.date, now);
+      const parsed = parseTaskGroupDate(task.date, todayDate);
       if (!parsed) return false;
       return parsed.getTime() < todayStart;
     });
-  }, [allTasksFlat, now]);
+  }, [allTasksFlat, todayDate]);
 
   const calendarHighlightedDates = useMemo(() => {
     const set = new Set<string>();
     if (completionFilter === 'completed') {
       for (const task of allTasksFlat) {
         if (!task.completed) continue;
-        const completedDate = getTaskCompletedDate(task, now);
+        const completedDate = getTaskCompletedDate(task, todayDate);
         if (completedDate) set.add(completedDate.toDateString());
       }
     } else {
       for (const task of allTasksFlat) {
         if (completionFilter === 'active' && task.completed) continue;
         if (task.is_pinned) continue;
-        const d = parseTaskGroupDate(task.date, now);
+        const d = parseTaskGroupDate(task.date, todayDate);
         if (d) set.add(d.toDateString());
       }
     }
     return set;
-  }, [allTasksFlat, completionFilter, now]);
+  }, [allTasksFlat, completionFilter, todayDate]);
 
   const selectedTaskDate = useMemo(() => {
     return (
-      parseTaskGroupDate(selectedDateInput, now) ||
-      new Date(now.getFullYear(), now.getMonth(), now.getDate())
+      parseTaskGroupDate(selectedDateInput, todayDate) ||
+      new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate())
     );
-  }, [selectedDateInput, now]);
+  }, [selectedDateInput, todayDate]);
 
   const selectedTaskDateLabel = useMemo(
     () => formatTaskGroupDate(selectedTaskDate),
@@ -308,7 +345,7 @@ export default function Home() {
   );
 
   const quickDateOptions = useMemo(() => {
-    const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const base = todayDate;
     const offset = (days: number) =>
       toDateInputValue(new Date(base.getFullYear(), base.getMonth(), base.getDate() + days));
     return [
@@ -317,7 +354,7 @@ export default function Home() {
       { label: '后天', value: offset(2) },
       { label: '下周', value: offset(7) },
     ];
-  }, [now]);
+  }, [todayDate]);
 
   const sortGroupsForDisplay = (groups: TaskGroup[]) => {
     const pinnedGroups = groups.filter((group) => group.date === '置顶待办');
@@ -327,18 +364,41 @@ export default function Home() {
     return [...pinnedGroups, ...normalGroups];
   };
 
-  const todayGroupLabel = useMemo(() => formatTaskGroupDate(now), [now]);
+  const todayGroupLabel = useMemo(() => formatTaskGroupDate(todayDate), [todayDate]);
 
   const isPastDateGroup = useCallback(
     (groupDate: string) => {
       if (groupDate === '置顶待办' || groupDate === todayGroupLabel) return false;
-      const parsed = parseTaskGroupDate(groupDate, now);
+      const parsed = parseTaskGroupDate(groupDate, todayDate);
       if (!parsed) return false;
-      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const todayStart = todayDate.getTime();
       return parsed.getTime() < todayStart;
     },
-    [now, todayGroupLabel]
+    [todayDate, todayGroupLabel]
   );
+
+  useEffect(() => {
+    const targetTaskId = pendingDeepLinkTaskIdRef.current;
+    if (!targetTaskId || allTasksFlat.length === 0) return;
+    const found = allTasksFlat.find((t) => t.id === targetTaskId);
+    if (!found) return;
+    pendingDeepLinkTaskIdRef.current = null;
+
+    const groupDate = found.is_pinned ? '置顶待办' : found.date;
+    setCompletionFilter('all');
+    if (groupDate !== '置顶待办') {
+      const parsed = parseTaskGroupDate(groupDate, todayDate);
+      if (parsed) setFilterDate(parsed);
+    } else {
+      setFilterDate(null);
+    }
+    setGroupToggleOverrides((prev) => ({ ...prev, [groupDate]: false }));
+    setExpandedTaskId(found.id);
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-task-id="${CSS.escape(found.id)}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }, [allTasksFlat, todayDate]);
 
   const revealTaskGroup = (groupDate: string, task?: TaskItem) => {
     setFilterDate((prev) => {
@@ -453,30 +513,37 @@ export default function Home() {
     if (completionFilter === 'completed') return;
     setDraggedItem({ groupDate, taskId });
     dragTargetRef.current = { groupDate, taskId };
+    dragDidMoveRef.current = false;
+    setDragOverGroupDate(null);
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', taskId);
   };
 
-  const handleDragOver = (e: React.DragEvent, targetGroupDate: string, targetTaskIdx: number) => {
+  const handleDragOver = (e: React.DragEvent, targetGroupDate: string, targetTaskId: string) => {
     if (completionFilter === 'completed') return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     if (!dragTargetRef.current) return;
 
     const cur = dragTargetRef.current;
-    if (cur.groupDate !== targetGroupDate) return;
+    if (cur.groupDate !== targetGroupDate) {
+      if (dragOverGroupDate !== targetGroupDate) setDragOverGroupDate(targetGroupDate);
+      return;
+    }
 
     const groups = taskGroupsRef.current;
     const gi = findGroupIdx(groups, cur.groupDate);
     if (gi === -1) return;
 
     const srcTi = groups[gi].tasks.findIndex((t) => t.id === cur.taskId);
-    if (srcTi === -1 || srcTi === targetTaskIdx) return;
+    const targetTi = groups[gi].tasks.findIndex((t) => t.id === targetTaskId);
+    if (srcTi === -1 || targetTi === -1 || srcTi === targetTi) return;
 
     const newGroups = groups.map((g) => ({ ...g, tasks: [...g.tasks] }));
     const [movedTask] = newGroups[gi].tasks.splice(srcTi, 1);
-    newGroups[gi].tasks.splice(targetTaskIdx, 0, movedTask);
+    newGroups[gi].tasks.splice(targetTi, 0, movedTask);
 
+    dragDidMoveRef.current = true;
     taskGroupsRef.current = newGroups;
     setTaskGroups(newGroups);
   };
@@ -485,6 +552,7 @@ export default function Home() {
     if (completionFilter === 'completed') return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
+    setDragOverGroupDate(null);
     if (!dragTargetRef.current) return;
 
     const cur = dragTargetRef.current;
@@ -509,6 +577,7 @@ export default function Home() {
     }
 
     dragTargetRef.current = null;
+    dragDidMoveRef.current = false;
     taskGroupsRef.current = newGroups;
     setDraggedItem(null);
     setTaskGroups(newGroups);
@@ -546,17 +615,23 @@ export default function Home() {
   };
 
   const handleDragEnd = async () => {
+    setDragOverGroupDate(null);
     if (!dragTargetRef.current) {
       setDraggedItem(null);
+      dragDidMoveRef.current = false;
       return;
     }
 
     const cur = dragTargetRef.current;
+    const didMove = dragDidMoveRef.current;
     const groups = taskGroupsRef.current;
     const tgtGi = findGroupIdx(groups, cur.groupDate);
 
     dragTargetRef.current = null;
+    dragDidMoveRef.current = false;
     setDraggedItem(null);
+
+    if (!didMove) return;
 
     if (tgtGi === -1) {
       await fetchTasks();
@@ -585,7 +660,7 @@ export default function Home() {
 
   const handleContextMenu = (e: React.MouseEvent, taskId: string) => {
     e.preventDefault();
-    const menuWidth = 168;
+    const menuWidth = 176;
     const menuHeight = 230;
     const x = Math.min(e.clientX, window.innerWidth - menuWidth - 12);
     const y = Math.min(e.clientY, window.innerHeight - menuHeight - 12);
@@ -787,6 +862,7 @@ export default function Home() {
   };
 
   const handleInputKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(e)) return;
     if (e.key === 'Enter' && newTaskText.trim()) {
       const text = newTaskText.trim();
       const groupDate = selectedTaskDateLabel;
@@ -833,7 +909,7 @@ export default function Home() {
         if (!task.completed) continue;
         if (!matchesCommon(task)) continue;
 
-        const completedLabel = getTaskCompletedDateLabel(task, now);
+        const completedLabel = getTaskCompletedDateLabel(task, todayDate);
         if (filterTargetLabel && completedLabel !== filterTargetLabel) continue;
 
         const list = byCompletedDay.get(completedLabel) ?? [];
@@ -851,7 +927,7 @@ export default function Home() {
             return ta < tb ? 1 : -1;
           }),
         }))
-        .sort((a, b) => compareTaskGroupDateDesc(a.date, b.date, now));
+        .sort((a, b) => compareTaskGroupDateDesc(a.date, b.date, todayDate));
     }
 
     let baseGroups = taskGroups;
@@ -873,7 +949,7 @@ export default function Home() {
       }
     }
     return result;
-  }, [allTasksFlat, taskGroups, filterDate, completionFilter, filterTag, now, todayGroupLabel]);
+  }, [allTasksFlat, taskGroups, filterDate, completionFilter, filterTag, todayDate, todayGroupLabel]);
 
   const hasActiveFilters = Boolean(filterDate || filterTag);
 
@@ -1245,11 +1321,23 @@ export default function Home() {
                         key={group.date}
                         data-group-date={group.date}
                         onDragOver={(e) => {
-                          if (!isCompletedView) e.preventDefault();
+                          if (!isCompletedView) {
+                            e.preventDefault();
+                            if (dragOverGroupDate !== group.date) {
+                              setDragOverGroupDate(group.date);
+                            }
+                          }
+                        }}
+                        onDragLeave={(e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                            setDragOverGroupDate((prev) => (prev === group.date ? null : prev));
+                          }
                         }}
                         onDrop={(e) => void handleGroupDrop(e, group.date)}
-                        className={`rounded-[var(--radius-lg)] transition-colors duration-500 ${
-                          highlightGroupDate === group.date
+                        className={`rounded-[var(--radius-lg)] transition-colors duration-200 ${
+                          dragOverGroupDate === group.date && dragInfoRef.current?.groupDate !== group.date
+                            ? 'bg-[var(--surface-hover)] ring-1 ring-gray-900/20 px-3 py-2 -mx-3'
+                            : highlightGroupDate === group.date
                             ? 'bg-[var(--apple-orange-soft)] ring-1 ring-[var(--apple-orange)]/30 px-3 py-2 -mx-3'
                             : ''
                         }`}
@@ -1312,6 +1400,7 @@ export default function Home() {
                               return (
                                 <div
                                   key={task.id}
+                                  data-task-id={task.id}
                                   className={`relative transition-all ${
                                     isExpanded
                                       ? 'my-2.5 -mx-3 rounded-[var(--radius-lg)] border border-[var(--border-control)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card-float)]'
@@ -1325,7 +1414,7 @@ export default function Home() {
                                       if (isCompletedView) return;
                                       e.preventDefault();
                                       e.stopPropagation();
-                                      handleDragOver(e, group.date, taskIdx);
+                                      handleDragOver(e, group.date, task.id);
                                     }}
                                     onDragEnd={() => void handleDragEnd()}
                                     onContextMenu={(e) => handleContextMenu(e, task.id)}
@@ -1384,6 +1473,7 @@ export default function Home() {
                                           onChange={(e) => setEditTaskText(e.target.value)}
                                           onBlur={() => void saveEdit(task.id)}
                                           onKeyDown={(e) => {
+                                            if (isImeComposing(e)) return;
                                             if (e.key === 'Enter') void saveEdit(task.id);
                                             if (e.key === 'Escape') setEditingTaskId(null);
                                           }}
@@ -1513,7 +1603,7 @@ export default function Home() {
                                         className={`absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-popover)] backdrop-blur-xl p-1 shadow-[var(--shadow-card)] transition-all duration-150 ${
                                           hasOpenPopover
                                             ? 'opacity-100 pointer-events-auto'
-                                            : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
+                                            : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto'
                                         }`}
                                       >
                                         {!task.completed && (
@@ -1704,6 +1794,7 @@ export default function Home() {
                                                       setTagDraftText(e.target.value)
                                                     }
                                                     onKeyDown={(e) => {
+                                                      if (isImeComposing(e)) return;
                                                       if (e.key === 'Enter') {
                                                         e.preventDefault();
                                                         void handleSaveTag(

@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import { reorderKnowledgeBases } from '@/lib/weknora/service';
 
 export async function POST(req: NextRequest) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const body = (await req.json()) as { ids?: unknown };
     if (!Array.isArray(body.ids)) {
       return NextResponse.json({ error: '请提供有效的知识库排序列表' }, { status: 400 });

@@ -56,11 +56,55 @@ function normalizeEpochMs(raw: unknown): number {
   return 0;
 }
 
-function stripJsoncComments(raw: string): string {
-  return raw
-    .replace(/^\uFEFF/, '')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
+export function stripJsoncComments(raw: string): string {
+  const src = raw.replace(/^\uFEFF/, '');
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
 }
 
 function formatShortTitle(raw: string): string {
@@ -455,7 +499,6 @@ async function parseDroidSessionFile(
       if (!line.startsWith('{')) return;
 
       if (!sawStart && line.includes('"session_start"')) {
-        sawStart = true;
         try {
           const s = JSON.parse(line) as {
             type?: string;
@@ -466,6 +509,7 @@ async function parseDroidSessionFile(
             callingSessionId?: string;
           };
           if (s.type === 'session_start') {
+            sawStart = true;
             id = (s.id || '').trim();
             title = (s.title || '').trim();
             cwd = (s.lastCwd || s.cwd || '').trim();
@@ -474,9 +518,9 @@ async function parseDroidSessionFile(
               isSubagent = true;
               return false;
             }
+            return;
           }
         } catch {}
-        return;
       }
 
       if (!line.includes('"message"')) return;

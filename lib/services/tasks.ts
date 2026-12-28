@@ -18,9 +18,13 @@ export type TaskRecord = {
   created_at: string;
   completed_at: string | null;
   subtasks: SubtaskItem[];
+  reminder_time?: string | null;
+  reminder_type?: string | null;
+  is_reminded?: boolean;
   is_pinned: boolean;
   tag_text: string | null;
   tag_color: string | null;
+  notes?: string;
 };
 
 type TaskRow = Record<string, unknown>;
@@ -35,9 +39,13 @@ function mapTaskRow(row: TaskRow): TaskRecord {
     created_at: String(row.created_at ?? ''),
     completed_at: (row.completed_at as string | null) ?? null,
     subtasks: parseSubtasks(row.subtasks),
+    reminder_time: (row.reminder_time as string | null) ?? null,
+    reminder_type: (row.reminder_type as string | null) ?? null,
+    is_reminded: Boolean(row.is_reminded),
     is_pinned: Boolean(row.is_pinned),
     tag_text: (row.tag_text as string | null) ?? null,
     tag_color: (row.tag_color as string | null) ?? null,
+    notes: typeof row.notes === 'string' ? row.notes : '',
   };
 }
 
@@ -73,7 +81,7 @@ export type TaskQuery = {
 
 export async function listTasks(query: TaskQuery = {}): Promise<TaskRecord[]> {
   const db = await getDb();
-  const rows = (await db.all('SELECT * FROM tasks')) as TaskRow[];
+  const rows = (await db.all('SELECT * FROM tasks WHERE id IS NOT NULL AND TRIM(id) != \'\'')) as TaskRow[];
   let tasks = rows.map(mapTaskRow);
 
   const now = new Date();
@@ -153,46 +161,71 @@ export async function getTask(id: string): Promise<TaskRecord | null> {
 }
 
 export type TaskInput = {
+  id?: string;
   text: string;
   date?: string;
   completed?: boolean;
+  sort_order?: number;
+  created_at?: string;
   completed_at?: string | null;
   subtasks?: SubtaskItem[];
+  reminder_time?: string | null;
+  reminder_type?: string | null;
   is_pinned?: boolean;
   tag_text?: string | null;
   tag_color?: string | null;
+  notes?: string;
 };
 
 export async function createTask(input: TaskInput): Promise<TaskRecord> {
+  const text = typeof input.text === 'string' ? input.text.trim() : '';
+  if (!text) {
+    throw new Error('待办内容不能为空');
+  }
+
   const db = await getDb();
-  const id = randomUUID();
+  const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : randomUUID();
   const date = normalizeTaskDate(input.date);
-  const created_at = new Date().toISOString();
+  const created_at =
+    typeof input.created_at === 'string' && input.created_at.trim()
+      ? input.created_at.trim()
+      : new Date().toISOString();
   const completed = Boolean(input.completed);
   const completed_at = completed ? input.completed_at || created_at : null;
+  const parsedSubtasks = parseSubtasks(input.subtasks);
+  const notes = typeof input.notes === 'string' ? input.notes : '';
 
-  const sibling = (await db.get(
-    'SELECT MAX(sort_order) AS max_order FROM tasks WHERE date = ?',
-    [date]
-  )) as { max_order: number | null } | undefined;
-  const sort_order = (sibling?.max_order ?? -1) + 1;
+  let sort_order: number;
+  if (typeof input.sort_order === 'number' && Number.isFinite(input.sort_order)) {
+    sort_order = input.sort_order;
+  } else {
+    const sibling = (await db.get(
+      'SELECT MAX(sort_order) AS max_order FROM tasks WHERE date = ?',
+      [date]
+    )) as { max_order: number | null } | undefined;
+    sort_order = (sibling?.max_order ?? -1) + 1;
+  }
 
   await db.run(
     `INSERT INTO tasks
-      (id, text, completed, date, sort_order, created_at, completed_at, subtasks, is_reminded, is_pinned, tag_text, tag_color)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      (id, text, completed, date, sort_order, created_at, completed_at, subtasks,
+       reminder_time, reminder_type, is_reminded, is_pinned, tag_text, tag_color, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
     [
       id,
-      input.text,
+      text,
       completed ? 1 : 0,
       date,
       sort_order,
       created_at,
       completed_at,
-      serializeSubtasks(input.subtasks),
+      serializeSubtasks(parsedSubtasks),
+      input.reminder_time || null,
+      input.reminder_type || null,
       input.is_pinned ? 1 : 0,
       input.tag_text ?? null,
       input.tag_color ?? null,
+      notes,
     ]
   );
 

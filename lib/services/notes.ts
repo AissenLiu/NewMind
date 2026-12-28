@@ -257,19 +257,38 @@ export async function deleteNoteFolder(
   } else {
     // Move child folders and notes up to parent folder (safe non-destructive delete)
     const now = new Date().toISOString();
-    await db.run('UPDATE note_folders SET parent_id = ?, updated_at = ? WHERE parent_id = ?', [
-      existing.parent_id,
-      now,
-      id,
-    ]);
-    await db.run('UPDATE notes SET folder_id = ?, updated_at = ? WHERE folder_id = ?', [
-      existing.parent_id,
-      now,
-      id,
-    ]);
-    await db.run('DELETE FROM note_folders WHERE id = ?', [id]);
+    const movedNotes = (await db.all(
+      'SELECT id, title, content FROM notes WHERE folder_id = ?',
+      [id]
+    )) as Array<{ id: string; title: string; content: string }>;
+
+    await db.transaction(async (tx) => {
+      await tx.run('UPDATE note_folders SET parent_id = ?, updated_at = ? WHERE parent_id = ?', [
+        existing.parent_id,
+        now,
+        id,
+      ]);
+      await tx.run('UPDATE notes SET folder_id = ?, updated_at = ? WHERE folder_id = ?', [
+        existing.parent_id,
+        now,
+        id,
+      ]);
+      await tx.run('DELETE FROM note_folders WHERE id = ?', [id]);
+    });
+
+    for (const moved of movedNotes) {
+      const tags = extractNoteTags(moved.content || '');
+      await upsertFtsNote({
+        id: moved.id,
+        folder_id: existing.parent_id,
+        title: moved.title || '',
+        content: moved.content || '',
+        tags,
+      }).catch(() => {});
+    }
   }
 
+  bumpDomainVersion('notes', 'brain');
   return true;
 }
 
@@ -315,11 +334,13 @@ export async function listNotes(
     tag?: string;
     pinnedOnly?: boolean;
     limit?: number;
+    includeContent?: boolean;
   } = {}
 ): Promise<NoteRecord[]> {
   const db = await getDb();
   const keyword = query.keyword?.trim();
   const tag = query.tag?.trim().replace(/^#+/, '');
+  const includeContent = query.includeContent !== false;
   const params: Array<string | number> = [];
   const clauses: string[] = [];
 
@@ -348,8 +369,9 @@ export async function listNotes(
     clauses.push('n.is_pinned = 1');
   }
 
+  const contentCol = includeContent ? 'n.content' : `'' AS content`;
   const sql = `
-    SELECT n.id, n.title, n.content, n.folder_id, n.is_pinned, n.word_count, n.created_at, n.updated_at
+    SELECT n.id, n.title, ${contentCol}, n.folder_id, n.is_pinned, n.word_count, n.created_at, n.updated_at
     FROM notes n
     ${clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''}
     ORDER BY n.is_pinned DESC, n.updated_at DESC
@@ -557,6 +579,21 @@ export async function collectVaultExportData(): Promise<{
   return { markdownFiles, assetFiles };
 }
 
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function splitCleanSegments(rawPath: string): string[] {
+  return rawPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((s) => s && s !== '.' && s !== '..' && !s.startsWith('__MACOSX'));
+}
+
 export async function importVaultEntries(input: {
   markdownFiles: Array<{ relativePath: string; content: string }>;
   assetFiles?: Array<{ relativePath: string; data: Uint8Array }>;
@@ -565,93 +602,160 @@ export async function importVaultEntries(input: {
   const assetsDir = getNoteAssetsDir();
   await fs.mkdir(assetsDir, { recursive: true });
 
-  // 1. Save imported assets and build basename -> api url map
+  const normalizedPaths = input.markdownFiles
+    .map((f) => ({
+      ...f,
+      segments: splitCleanSegments(f.relativePath),
+    }))
+    .filter((f) => f.segments.length > 0 && !f.segments[f.segments.length - 1].startsWith('.'));
+
+  const normalizedAssets = (input.assetFiles ?? [])
+    .map((a) => ({
+      ...a,
+      segments: splitCleanSegments(a.relativePath),
+    }))
+    .filter((a) => a.segments.length > 0 && !a.segments[a.segments.length - 1].startsWith('.'));
+
+  // 1. Save imported assets and build relative-path + basename lookup maps
+  const assetUrlByRelPath = new Map<string, string>();
   const assetUrlByBasename = new Map<string, string>();
   let importedAssets = 0;
 
-  for (const asset of input.assetFiles ?? []) {
+  for (const asset of normalizedAssets) {
     const ext = path.extname(asset.relativePath).toLowerCase();
     if (!['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) continue;
     const savedName = `${randomUUID()}${ext}`;
     await fs.writeFile(path.join(assetsDir, savedName), asset.data);
-    const basename = path.basename(asset.relativePath);
-    assetUrlByBasename.set(basename.toLowerCase(), `/api/notes/assets/${savedName}`);
+    const savedUrl = `/api/notes/assets/${savedName}`;
+    const fullRel = asset.segments.join('/').toLowerCase();
+    assetUrlByRelPath.set(fullRel, savedUrl);
+    const basename = asset.segments[asset.segments.length - 1].toLowerCase();
+    if (!assetUrlByBasename.has(basename)) {
+      assetUrlByBasename.set(basename, savedUrl);
+    }
     importedAssets++;
   }
 
-  // Strip common top-level wrapper folder if all files share one (typical of ZIP exports)
-  const normalizedPaths = input.markdownFiles.map((f) => ({
-    ...f,
-    segments: f.relativePath
-      .replace(/\\/g, '/')
-      .split('/')
-      .filter((s) => s && s !== '.' && s !== '..' && !s.startsWith('__MACOSX')),
-  })).filter((f) => f.segments.length > 0 && !f.segments[f.segments.length - 1].startsWith('.'));
-
+  // 仅当所有 Markdown 与资源文件共享同一外层 ZIP 包装目录，且该包装目录下存在嵌套子目录/资源目录时才剥离外层目录；
+  // 避免将用户仅含单个业务文件夹的导出（如 工作/a.md + assets/img.png）错误压平到根目录。
   let stripRoot = false;
-  if (normalizedPaths.length > 1) {
+  if (normalizedPaths.length > 0) {
     const firstRoot = normalizedPaths[0].segments[0];
-    if (
-      normalizedPaths[0].segments.length > 1 &&
-      normalizedPaths.every((f) => f.segments.length > 1 && f.segments[0] === firstRoot)
-    ) {
+    const allEntries = [...normalizedPaths, ...normalizedAssets];
+    const allShareWrapper =
+      allEntries.length > 1 &&
+      allEntries.every((entry) => entry.segments.length > 1 && entry.segments[0] === firstRoot);
+    const hasNestedStructure =
+      normalizedPaths.some((f) => f.segments.length >= 3) ||
+      normalizedAssets.some((a) => a.segments.length >= 3);
+    if (allShareWrapper && hasNestedStructure) {
       stripRoot = true;
     }
   }
 
-  const foldersBefore = (await listNoteFolders()).length;
-  const createdIds: string[] = [];
+  const db = await getDb();
+  const initialFolders = await listNoteFolders();
+  const foldersBefore = initialFolders.length;
+  const targetPrefix = input.targetFolderId
+    ? buildFolderPathMap(initialFolders).get(input.targetFolderId) ?? []
+    : [];
 
-  for (const file of normalizedPaths) {
-    const segs = stripRoot ? file.segments.slice(1) : file.segments;
-    const fileName = segs[segs.length - 1];
-    const folderSegs = segs.slice(0, -1);
-
-    let folderId: string | null = input.targetFolderId ?? null;
-    if (folderSegs.length > 0) {
-      if (folderId) {
-        const allFolders = await listNoteFolders();
-        const folderMap = buildFolderPathMap(allFolders);
-        const prefix = folderMap.get(folderId) ?? [];
-        folderId = await ensureFolderPath([...prefix, ...folderSegs]);
-      } else {
-        folderId = await ensureFolderPath(folderSegs);
-      }
-    }
-
-    const rawTitle = fileName.replace(/\.md$/i, '');
-    let content = file.content;
-
-    // Rewrite relative markdown/Obsidian image links to saved local asset URLs
-    if (assetUrlByBasename.size > 0) {
-      content = content.replace(
-        /!\[([^\]]*)\]\(([^)]+)\)/g,
-        (full, alt: string, rawHref: string) => {
-          const cleanHref = rawHref.trim().replace(/^<|>$/g, '');
-          if (/^https?:\/\//i.test(cleanHref) || cleanHref.startsWith('/api/notes/assets/')) {
-            return full;
-          }
-          const base = path.basename(decodeURIComponent(cleanHref.split('?')[0])).toLowerCase();
-          const mapped = assetUrlByBasename.get(base);
-          return mapped ? `![${alt}](${mapped})` : full;
-        }
-      );
-      content = content.replace(/!\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/g, (full, target: string, alt?: string) => {
-        const base = path.basename(target.trim()).toLowerCase();
-        const mapped = assetUrlByBasename.get(base);
-        return mapped ? `![${alt || target.trim()}](${mapped})` : full;
-      });
-    }
-
-    const created = await createNote({
-      title: rawTitle,
-      content,
-      folder_id: folderId,
-    });
-    createdIds.push(created.id);
+  // 内存缓存文件夹映射，避免导入 N 篇笔记时重复查全表
+  const folderByParentAndName = new Map<string, string>();
+  for (const folder of initialFolders) {
+    folderByParentAndName.set(
+      `${folder.parent_id ?? 'ROOT'}::${folder.name.toLowerCase()}`,
+      folder.id
+    );
   }
 
-  const foldersAfter = (await listNoteFolders()).length;
+  const ensureCachedFolderPath = async (segments: string[]): Promise<string | null> => {
+    const cleaned = segments.map((s) => s.trim()).filter(Boolean);
+    if (cleaned.length === 0) return null;
+    let parentId: string | null = null;
+    for (const rawName of cleaned) {
+      const name = normalizeFolderName(rawName);
+      const cacheKey = `${parentId ?? 'ROOT'}::${name.toLowerCase()}`;
+      const cached = folderByParentAndName.get(cacheKey);
+      if (cached) {
+        parentId = cached;
+        continue;
+      }
+      const created = await createNoteFolder({ name, parent_id: parentId });
+      folderByParentAndName.set(cacheKey, created.id);
+      parentId = created.id;
+    }
+    return parentId;
+  };
+
+  const resolveAssetUrl = (fileDirPosix: string, rawHref: string): string | undefined => {
+    const cleanHref = rawHref.trim().replace(/^<|>$/g, '');
+    if (!cleanHref || /^https?:\/\//i.test(cleanHref) || cleanHref.startsWith('/api/notes/assets/')) {
+      return undefined;
+    }
+    const decoded = safeDecodeURIComponent(cleanHref.split('?')[0].split('#')[0]).replace(/\\/g, '/');
+    if (!decoded) return undefined;
+
+    // 优先按当前 .md 文件所在相对路径精确匹配，再尝试仓库根路径，最后才按文件名回退
+    const joined = path.posix
+      .normalize(fileDirPosix ? `${fileDirPosix}/${decoded}` : decoded)
+      .replace(/^(?:\.\.\/)+/, '')
+      .replace(/^\/+/, '')
+      .toLowerCase();
+    const direct = decoded.replace(/^\.?\//, '').toLowerCase();
+    const base = path.posix.basename(decoded).toLowerCase();
+
+    return (
+      assetUrlByRelPath.get(joined) ??
+      assetUrlByRelPath.get(direct) ??
+      assetUrlByBasename.get(base)
+    );
+  };
+
+  const createdIds: string[] = [];
+  await db.transaction(async () => {
+    for (const file of normalizedPaths) {
+      const segs = stripRoot ? file.segments.slice(1) : file.segments;
+      const fileName = segs[segs.length - 1];
+      const folderSegs = segs.slice(0, -1);
+
+      let folderId: string | null = input.targetFolderId ?? null;
+      if (folderSegs.length > 0) {
+        folderId = await ensureCachedFolderPath([...targetPrefix, ...folderSegs]);
+      }
+
+      const rawTitle = fileName.replace(/\.md$/i, '');
+      let content = file.content;
+
+      // Rewrite relative markdown/Obsidian image links to saved local asset URLs
+      if (assetUrlByBasename.size > 0) {
+        const fileDirPosix = file.segments.slice(0, -1).join('/');
+        content = content.replace(
+          /!\[([^\]]*)\]\(([^)]+)\)/g,
+          (full, alt: string, rawHref: string) => {
+            const mapped = resolveAssetUrl(fileDirPosix, rawHref);
+            return mapped ? `![${alt}](${mapped})` : full;
+          }
+        );
+        content = content.replace(
+          /!\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/g,
+          (full, target: string, alt?: string) => {
+            const mapped = resolveAssetUrl(fileDirPosix, target.trim());
+            return mapped ? `![${alt || target.trim()}](${mapped})` : full;
+          }
+        );
+      }
+
+      const created = await createNote({
+        title: rawTitle,
+        content,
+        folder_id: folderId,
+      });
+      createdIds.push(created.id);
+    }
+  });
+
+  const foldersAfter = folderByParentAndName.size;
 
   return {
     importedNotes: createdIds.length,

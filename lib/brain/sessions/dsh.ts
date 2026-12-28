@@ -305,10 +305,10 @@ export async function scanDshFileLines(
 // 会话头缓存（参考 Magpie dshHeads）
 // -----------------------------------------------------------------------------
 const globalForDshHeadCache = globalThis as unknown as {
-  __newmindDshHeadCache?: Map<string, DshSessionHead | null>;
+  __newmindDshHeadCache?: Map<string, DshSessionHead>;
 };
 
-function getDshHeadCache(): Map<string, DshSessionHead | null> {
+function getDshHeadCache(): Map<string, DshSessionHead> {
   if (!globalForDshHeadCache.__newmindDshHeadCache) {
     globalForDshHeadCache.__newmindDshHeadCache = new Map();
   }
@@ -320,8 +320,20 @@ export async function readDshSessionHead(
   options: ScanDshLinesOptions = {}
 ): Promise<DshSessionHead | null> {
   const cache = getDshHeadCache();
-  if (!options.forceJsZstdFallback && cache.has(filePath)) {
-    return cache.get(filePath) ?? null;
+  let cacheKey: string | null = null;
+  if (!options.forceJsZstdFallback) {
+    try {
+      const st = await fs.stat(filePath);
+      cacheKey = `${filePath}:${st.mtimeMs}:${st.size}`;
+      const hit = cache.get(cacheKey);
+      if (hit) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, hit);
+        return hit;
+      }
+    } catch {
+      return null;
+    }
   }
 
   let head: DshSessionHead | null = null;
@@ -353,12 +365,13 @@ export async function readDshSessionHead(
     options
   );
 
-  if (!options.forceJsZstdFallback) {
+  // 仅缓存有效会话头，避免写入中途读到空/半截行永久污染缓存
+  if (!options.forceJsZstdFallback && cacheKey && head) {
     if (cache.size >= 4000) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
-    cache.set(filePath, head);
+    cache.set(cacheKey, head);
   }
   return head;
 }

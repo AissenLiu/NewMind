@@ -27,6 +27,7 @@ type AuthCache = {
 
 const globalForAuth = globalThis as unknown as {
   __newmindWeKnoraAuth?: AuthCache;
+  __newmindWeKnoraAuthPromise?: Promise<string> | null;
 };
 
 export class WeKnoraApiError extends Error {
@@ -79,93 +80,46 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
     return cached.accessToken;
   }
 
-  const secrets = loadOrCreateEngineSecrets();
+  if (globalForAuth.__newmindWeKnoraAuthPromise) {
+    return globalForAuth.__newmindWeKnoraAuthPromise;
+  }
 
-  // 1. 尝试用已有的 refreshToken 续期
-  if (cached && cached.baseUrl === baseUrl && cached.refreshToken) {
-    try {
-      const refreshRes = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: cached.refreshToken }),
-      });
-      if (refreshRes.ok) {
-        const data = (await refreshRes.json()) as {
-          token?: string;
-          refresh_token?: string;
-          data?: { token?: string; refresh_token?: string };
-        };
-        const token = data.token || data.data?.token;
-        const refreshToken = data.refresh_token || data.data?.refresh_token || cached.refreshToken;
-        if (token) {
-          globalForAuth.__newmindWeKnoraAuth = {
-            baseUrl,
-            accessToken: token,
-            refreshToken,
-            obtainedAt: Date.now(),
+  const task = (async (): Promise<string> => {
+    const secrets = loadOrCreateEngineSecrets();
+
+    // 1. 尝试用已有的 refreshToken 续期
+    const latestCached = globalForAuth.__newmindWeKnoraAuth;
+    if (latestCached && latestCached.baseUrl === baseUrl && latestCached.refreshToken) {
+      try {
+        const refreshRes = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: latestCached.refreshToken }),
+        });
+        if (refreshRes.ok) {
+          const data = (await refreshRes.json()) as {
+            token?: string;
+            refresh_token?: string;
+            data?: { token?: string; refresh_token?: string };
           };
-          return token;
+          const token = data.token || data.data?.token;
+          const refreshToken =
+            data.refresh_token || data.data?.refresh_token || latestCached.refreshToken;
+          if (token) {
+            globalForAuth.__newmindWeKnoraAuth = {
+              baseUrl,
+              accessToken: token,
+              refreshToken,
+              obtainedAt: Date.now(),
+            };
+            return token;
+          }
         }
-      }
-    } catch {}
-  }
-
-  // 2. 登录本地内置管理员账号
-  const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email: secrets.adminEmail,
-      password: secrets.adminPassword,
-    }),
-  });
-
-  if (loginRes.ok) {
-    const data = (await loginRes.json()) as {
-      token?: string;
-      refresh_token?: string;
-      data?: { token?: string; refresh_token?: string };
-    };
-    const token = data.token || data.data?.token;
-    const refreshToken = data.refresh_token || data.data?.refresh_token || '';
-    if (token) {
-      globalForAuth.__newmindWeKnoraAuth = {
-        baseUrl,
-        accessToken: token,
-        refreshToken,
-        obtainedAt: Date.now(),
-      };
-      return token;
+      } catch {}
     }
-  }
 
-  // 3. 首次启动：自动注册本地管理员账号并登录
-  const registerRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      username: secrets.adminUsername,
-      email: secrets.adminEmail,
-      password: secrets.adminPassword,
-    }),
-  });
-
-  if (!registerRes.ok) {
-    const err = await readErrorMessage(registerRes);
-    console.error('[weknora] embedded register failed:', registerRes.status, err.message);
-    throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', registerRes.status, err.code);
-  }
-
-  const regData = (await registerRes.json()) as {
-    token?: string;
-    refresh_token?: string;
-    data?: { token?: string; refresh_token?: string };
-  };
-  let token = regData.token || regData.data?.token;
-  let refreshToken = regData.refresh_token || regData.data?.refresh_token || '';
-
-  if (!token) {
-    const retryLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    // 2. 登录本地内置管理员账号
+    const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -173,32 +127,96 @@ async function authenticateEmbedded(baseUrl: string, forceRefresh = false): Prom
         password: secrets.adminPassword,
       }),
     });
-    if (!retryLogin.ok) {
-      const err = await readErrorMessage(retryLogin);
-      console.error('[weknora] embedded login failed:', retryLogin.status, err.message);
-      throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', retryLogin.status, err.code);
+
+    if (loginRes.ok) {
+      const data = (await loginRes.json()) as {
+        token?: string;
+        refresh_token?: string;
+        data?: { token?: string; refresh_token?: string };
+      };
+      const token = data.token || data.data?.token;
+      const refreshToken = data.refresh_token || data.data?.refresh_token || '';
+      if (token) {
+        globalForAuth.__newmindWeKnoraAuth = {
+          baseUrl,
+          accessToken: token,
+          refreshToken,
+          obtainedAt: Date.now(),
+        };
+        return token;
+      }
     }
-    const retryData = (await retryLogin.json()) as {
-      token?: string;
-      refresh_token?: string;
-      data?: { token?: string; refresh_token?: string };
+
+    // 3. 首次启动：自动注册本地管理员账号并登录
+    const registerRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: secrets.adminUsername,
+        email: secrets.adminEmail,
+        password: secrets.adminPassword,
+      }),
+    });
+
+    let token: string | undefined;
+    let refreshToken = '';
+
+    if (registerRes.ok) {
+      const regData = (await registerRes.json()) as {
+        token?: string;
+        refresh_token?: string;
+        data?: { token?: string; refresh_token?: string };
+      };
+      token = regData.token || regData.data?.token;
+      refreshToken = regData.refresh_token || regData.data?.refresh_token || '';
+    } else if (registerRes.status !== 409) {
+      // 非 409 冲突才直接失败；409 代表账号已由并发请求注册完成，直接走下方重登
+      const err = await readErrorMessage(registerRes);
+      console.error('[weknora] embedded register failed:', registerRes.status, err.message);
+      throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', registerRes.status, err.code);
+    }
+
+    if (!token) {
+      const retryLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: secrets.adminEmail,
+          password: secrets.adminPassword,
+        }),
+      });
+      if (!retryLogin.ok) {
+        const err = await readErrorMessage(retryLogin);
+        console.error('[weknora] embedded login failed:', retryLogin.status, err.message);
+        throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', retryLogin.status, err.code);
+      }
+      const retryData = (await retryLogin.json()) as {
+        token?: string;
+        refresh_token?: string;
+        data?: { token?: string; refresh_token?: string };
+      };
+      token = retryData.token || retryData.data?.token;
+      refreshToken = retryData.refresh_token || retryData.data?.refresh_token || '';
+    }
+
+    if (!token) {
+      console.error('[weknora] embedded auth succeeded without access token');
+      throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', 500);
+    }
+
+    globalForAuth.__newmindWeKnoraAuth = {
+      baseUrl,
+      accessToken: token,
+      refreshToken,
+      obtainedAt: Date.now(),
     };
-    token = retryData.token || retryData.data?.token;
-    refreshToken = retryData.refresh_token || retryData.data?.refresh_token || '';
-  }
+    return token;
+  })().finally(() => {
+    globalForAuth.__newmindWeKnoraAuthPromise = null;
+  });
 
-  if (!token) {
-    console.error('[weknora] embedded auth succeeded without access token');
-    throw new WeKnoraApiError('本地知识库初始化失败，请重启应用后重试', 500);
-  }
-
-  globalForAuth.__newmindWeKnoraAuth = {
-    baseUrl,
-    accessToken: token,
-    refreshToken,
-    obtainedAt: Date.now(),
-  };
-  return token;
+  globalForAuth.__newmindWeKnoraAuthPromise = task;
+  return task;
 }
 
 async function buildAuthHeaders(

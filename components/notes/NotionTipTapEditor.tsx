@@ -44,6 +44,8 @@ import {
   tiptapJsonToMarkdown,
 } from '@/lib/noteMarkdown';
 import { extractOutline } from '@/lib/notes';
+import { isImeComposing } from '@/lib/ime';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 import { NotionCodeBlock, NotionImage } from '@/components/notes/TipTapNodeViews';
 
 type NotionTipTapEditorProps = {
@@ -57,6 +59,7 @@ type NotionTipTapEditorProps = {
   focusStartRequest?: number;
   focusEndRequest?: number;
   jumpToLine?: { line: number; token: number } | null;
+  flushRef?: React.MutableRefObject<(() => string | null) | null>;
 };
 
 type SlashPosition = {
@@ -212,6 +215,7 @@ export default function NotionTipTapEditor({
   focusStartRequest = 0,
   focusEndRequest = 0,
   jumpToLine,
+  flushRef,
 }: NotionTipTapEditorProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const editorRef = useRef<Editor | null>(null);
@@ -219,6 +223,8 @@ export default function NotionTipTapEditor({
   const frontmatterRef = useRef<string>('');
   const lastEmittedRef = useRef<string>(value);
   const isApplyingExternalRef = useRef<boolean>(false);
+  const pendingEmitTimerRef = useRef<number | null>(null);
+  const hasPendingEmitRef = useRef<boolean>(false);
 
   const onChangeRef = useRef(onChange);
   const onUploadImageRef = useRef(onUploadImage);
@@ -238,8 +244,42 @@ export default function NotionTipTapEditor({
 
   const slashRef = useRef<SlashState | null>(null);
   const slashIndexRef = useRef<number>(0);
+  const valueRef = useRef(value);
+  const lastEnterTitleReqRef = useRef<number>(enterFromTitleRequest ?? 0);
+  const lastFocusStartReqRef = useRef<number>(focusStartRequest ?? 0);
+  const lastFocusEndReqRef = useRef<number>(focusEndRequest ?? 0);
+  const lastJumpTokenRef = useRef<number>(jumpToLine?.token ?? 0);
+
+  const flushPendingMarkdown = useCallback((ed?: Editor | null): string | null => {
+    if (pendingEmitTimerRef.current !== null) {
+      window.clearTimeout(pendingEmitTimerRef.current);
+      pendingEmitTimerRef.current = null;
+    }
+    if (!hasPendingEmitRef.current) return null;
+    hasPendingEmitRef.current = false;
+    const activeEditor = ed ?? editorRef.current;
+    if (!activeEditor || activeEditor.isDestroyed) return null;
+    const bodyMd = tiptapJsonToMarkdown(activeEditor.getJSON());
+    const fullMd = joinFrontmatter(frontmatterRef.current, bodyMd);
+    lastEmittedRef.current = fullMd;
+    onChangeRef.current(fullMd);
+    return fullMd;
+  }, []);
 
   useEffect(() => {
+    if (flushRef) {
+      flushRef.current = () => flushPendingMarkdown();
+    }
+    return () => {
+      flushPendingMarkdown();
+      if (flushRef) {
+        flushRef.current = null;
+      }
+    };
+  }, [flushRef, flushPendingMarkdown]);
+
+  useEffect(() => {
+    valueRef.current = value;
     onChangeRef.current = onChange;
     onUploadImageRef.current = onUploadImage;
     onTypingActivityRef.current = onTypingActivity;
@@ -258,14 +298,12 @@ export default function NotionTipTapEditor({
     activeEl?.scrollIntoView({ block: 'nearest' });
   }, [slashIndex]);
 
-  // Close image Lightbox on ESC
+  // Close image Lightbox on ESC (via global overlay stack)
   useEffect(() => {
     if (!lightbox) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLightbox(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return registerOverlayEscape(() => {
+      setLightbox(null);
+    });
   }, [lightbox]);
 
   const turnIntoItems = useMemo<TurnIntoItem[]>(
@@ -765,17 +803,21 @@ export default function NotionTipTapEditor({
     },
     onUpdate: ({ editor: ed }) => {
       if (isApplyingExternalRef.current) return;
-      const bodyMd = tiptapJsonToMarkdown(ed.getJSON());
-      const fullMd = joinFrontmatter(frontmatterRef.current, bodyMd);
-      lastEmittedRef.current = fullMd;
-      onChangeRef.current(fullMd);
       onTypingActivityRef.current?.();
       detectFloatingMenus(ed);
+      hasPendingEmitRef.current = true;
+      if (pendingEmitTimerRef.current !== null) {
+        window.clearTimeout(pendingEmitTimerRef.current);
+      }
+      pendingEmitTimerRef.current = window.setTimeout(() => {
+        flushPendingMarkdown(ed);
+      }, 300);
     },
     onSelectionUpdate: ({ editor: ed }) => {
       detectFloatingMenus(ed);
     },
-    onBlur: () => {
+    onBlur: ({ editor: ed }) => {
+      flushPendingMarkdown(ed);
       setTimeout(() => {
         if (!document.activeElement?.closest('[data-nm-floating-ui="1"]')) {
           setSlash(null);
@@ -791,7 +833,10 @@ export default function NotionTipTapEditor({
   // Reposition all floating UIs smoothly when outer canvas scrolls or window resizes
   useEffect(() => {
     if (!slash && !bubble && !tableBar && !linkPopover) return;
+    let rafId: number | null = null;
+
     const updatePositions = () => {
+      rafId = null;
       const ed = editorRef.current;
       if (!ed || ed.isDestroyed) return;
 
@@ -842,11 +887,20 @@ export default function NotionTipTapEditor({
       }
     };
 
-    window.addEventListener('scroll', updatePositions, true);
-    window.addEventListener('resize', updatePositions);
+    const scheduleUpdate = () => {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(updatePositions);
+      }
+    };
+
+    window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
     return () => {
-      window.removeEventListener('scroll', updatePositions, true);
-      window.removeEventListener('resize', updatePositions);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      window.removeEventListener('scroll', scheduleUpdate, { capture: true });
+      window.removeEventListener('resize', scheduleUpdate);
     };
   }, [Boolean(slash), Boolean(bubble), Boolean(tableBar), Boolean(linkPopover)]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -871,6 +925,9 @@ export default function NotionTipTapEditor({
   // Pressing Enter in Title: focus empty first line or insert a new blank line at top
   useEffect(() => {
     if (!enterFromTitleRequest || !editor) return;
+    if (enterFromTitleRequest === lastEnterTitleReqRef.current) return;
+    lastEnterTitleReqRef.current = enterFromTitleRequest;
+
     const firstChild = editor.state.doc.firstChild;
     const isFirstEmptyParagraph =
       firstChild?.type.name === 'paragraph' && firstChild.content.size === 0;
@@ -885,17 +942,32 @@ export default function NotionTipTapEditor({
   // Pressing ArrowDown in Title: move focus cleanly to start of body without adding a line
   useEffect(() => {
     if (!focusStartRequest || !editor) return;
+    if (focusStartRequest === lastFocusStartReqRef.current) return;
+    lastFocusStartReqRef.current = focusStartRequest;
     editor.commands.focus('start');
   }, [editor, focusStartRequest]);
 
   // Clicking empty area below editor: focus end of document
   useEffect(() => {
     if (!focusEndRequest || !editor) return;
+    if (focusEndRequest === lastFocusEndReqRef.current) return;
+    lastFocusEndReqRef.current = focusEndRequest;
     editor.commands.focus('end');
   }, [editor, focusEndRequest]);
 
   // Load new note content when noteId changes
   useEffect(() => {
+    if (pendingEmitTimerRef.current !== null) {
+      window.clearTimeout(pendingEmitTimerRef.current);
+      pendingEmitTimerRef.current = null;
+    }
+    hasPendingEmitRef.current = false;
+
+    lastEnterTitleReqRef.current = enterFromTitleRequest ?? 0;
+    lastFocusStartReqRef.current = focusStartRequest ?? 0;
+    lastFocusEndReqRef.current = focusEndRequest ?? 0;
+    lastJumpTokenRef.current = jumpToLine?.token ?? 0;
+
     const { frontmatter, body } = splitFrontmatter(value);
     frontmatterRef.current = frontmatter;
     lastEmittedRef.current = value;
@@ -914,6 +986,7 @@ export default function NotionTipTapEditor({
   // Sync external value changes if content changed outside TipTap
   useEffect(() => {
     if (!editor) return;
+    if (hasPendingEmitRef.current) return;
     if (value === lastEmittedRef.current) return;
 
     const { frontmatter, body } = splitFrontmatter(value);
@@ -925,10 +998,13 @@ export default function NotionTipTapEditor({
     isApplyingExternalRef.current = false;
   }, [editor, value]);
 
-  // Jump to outline heading
+  // Jump to outline heading (fire once per click token; do NOT depend on value so typing never jumps back)
   useEffect(() => {
     if (!jumpToLine || !editor) return;
-    const outlineItems = extractOutline(value);
+    if (jumpToLine.token === lastJumpTokenRef.current) return;
+    lastJumpTokenRef.current = jumpToLine.token;
+
+    const outlineItems = extractOutline(valueRef.current);
     const targetIdx = outlineItems.findIndex((item) => item.line === jumpToLine.line);
     if (targetIdx === -1) return;
 
@@ -937,7 +1013,7 @@ export default function NotionTipTapEditor({
     if (el instanceof HTMLElement) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  }, [editor, jumpToLine, value]);
+  }, [editor, jumpToLine]);
 
   const applyLink = () => {
     if (!editor) return;
@@ -1035,7 +1111,7 @@ export default function NotionTipTapEditor({
                         value={linkDraft}
                         onChange={(e) => setLinkDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing) return;
+                          if (isImeComposing(e)) return;
                           if (e.key === 'Enter') {
                             e.preventDefault();
                             applyLink();
@@ -1131,7 +1207,7 @@ export default function NotionTipTapEditor({
                         value={linkDraft}
                         onChange={(e) => setLinkDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing) return;
+                          if (isImeComposing(e)) return;
                           if (e.key === 'Enter') {
                             e.preventDefault();
                             applyLink();
@@ -1381,7 +1457,7 @@ export default function NotionTipTapEditor({
                   type="button"
                   onClick={() => setLightbox(null)}
                   title="关闭预览 (ESC)"
-                  className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+                  className="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-[#ffffff]/15 text-[#ffffff] transition-colors hover:bg-[#ffffff]/25"
                 >
                   <X className="h-5 w-5" />
                 </button>

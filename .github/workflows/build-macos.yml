@@ -100,8 +100,6 @@ jobs:
 
       - name: 构建 Next.js standalone 资源
         run: npm run build:desktop-web
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
       - name: 构建 WeKnora Lite 无头知识库引擎
         run: npm run kb:build-engine

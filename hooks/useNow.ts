@@ -10,7 +10,18 @@ export function useNow(precision: Precision = 'minute') {
   useEffect(() => {
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
+    const clearScheduled = () => {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+
     const syncNow = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        clearScheduled();
+        return;
+      }
       setNow(new Date());
       const interval = precision === 'second' ? 1000 : 60000;
       const nextDelay = interval - (Date.now() % interval) + 50;
@@ -18,18 +29,15 @@ export function useNow(precision: Precision = 'minute') {
     };
 
     const handleVisibilityChange = () => {
+      clearScheduled();
       if (!document.hidden) {
-        if (timeoutId) {
-          clearTimeout(timeoutId);
-        }
         syncNow();
       }
     };
 
     const handleFocus = () => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
+      if (typeof document !== 'undefined' && document.hidden) return;
+      clearScheduled();
       syncNow();
     };
 
@@ -38,9 +46,7 @@ export function useNow(precision: Precision = 'minute') {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
+      clearScheduled();
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };

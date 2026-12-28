@@ -134,7 +134,7 @@ export default function ContextFlowCanvas({
       : 'grid-cols-4';
 
   return (
-    <div className="relative flex-1 w-full flex flex-col justify-center overflow-hidden">
+    <div className="relative min-h-full w-full flex-1 flex flex-col overflow-x-hidden">
       {/* 极淡点阵背景 + 边缘柔光遮罩 */}
       <div
         aria-hidden
@@ -157,7 +157,7 @@ export default function ContextFlowCanvas({
         }}
       />
 
-      <div className="relative mx-auto w-full max-w-[1000px] px-6 py-6 sm:py-8">
+      <div className="relative mx-auto my-auto w-full max-w-[1000px] px-6 py-5 sm:py-7">
         {/* ==================== 第一层：上层知识来源 ==================== */}
         <div className="grid grid-cols-4 -mx-2">
           {sources.slice(0, 4).map((src, idx) => {
@@ -170,7 +170,7 @@ export default function ContextFlowCanvas({
               isTraceHit
                 ? 'border-[var(--apple-green)]/45 shadow-[0_6px_22px_rgba(16,185,129,0.09)]'
                 : isHi
-                ? 'border-gray-900/25 dark:border-white/25 -translate-y-0.5 shadow-[var(--shadow-card-float)]'
+                ? 'border-gray-900/25 -translate-y-0.5 shadow-[var(--shadow-card-float)]'
                 : 'border-[var(--border-hairline)] shadow-[var(--shadow-card)]'
             }`;
             const cardInner = (
@@ -190,7 +190,7 @@ export default function ContextFlowCanvas({
                       className={`h-1.5 w-1.5 rounded-full transition-colors ${
                         src.active
                           ? 'bg-indigo-500/70 group-hover:bg-indigo-500'
-                          : 'bg-gray-300 dark:bg-gray-700'
+                          : 'bg-gray-300'
                       }`}
                     />
                   )}
@@ -215,7 +215,7 @@ export default function ContextFlowCanvas({
                       : isHi
                       ? 'border-indigo-500 bg-indigo-500 scale-110'
                       : src.active
-                      ? 'border-gray-300 dark:border-gray-600 bg-[var(--surface-elevated)]'
+                      ? 'border-gray-300 bg-[var(--surface-elevated)]'
                       : 'border-[var(--border-hairline)] bg-[var(--surface-canvas)]'
                   }`}
                 />
@@ -287,7 +287,7 @@ export default function ContextFlowCanvas({
                         ? 'stroke-emerald-500/50'
                         : isHi
                         ? 'stroke-indigo-500/45'
-                        : 'stroke-gray-300/75 dark:stroke-gray-700/75'
+                        : 'stroke-gray-300/75'
                     }`}
                     strokeWidth={isTraceHit || isHi ? 1.55 : 1.15}
                   />
@@ -329,7 +329,7 @@ export default function ContextFlowCanvas({
               }`}
             />
 
-            <div className="relative rounded-2xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-elevated)]/95 backdrop-blur-xl px-6 py-5 shadow-[0_16px_48px_rgba(15,23,42,0.09)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.48)] transition-all duration-300">
+            <div className="relative rounded-2xl border border-gray-900/15 bg-[var(--surface-elevated)]/95 backdrop-blur-xl px-6 py-5 shadow-[0_16px_48px_rgba(15,23,42,0.09)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.48)] transition-all duration-300">
               <div
                 aria-hidden
                 className="pointer-events-none absolute inset-x-10 top-0 h-[1px] bg-gradient-to-r from-transparent via-indigo-400/50 to-transparent"
@@ -349,7 +349,7 @@ export default function ContextFlowCanvas({
 
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="flex h-8.5 w-8.5 items-center justify-center rounded-xl bg-gray-900 text-white dark:bg-white dark:text-gray-900 shadow-xs">
+                  <span className="flex h-8.5 w-8.5 items-center justify-center rounded-xl bg-gray-900 text-white shadow-xs">
                     <Sparkles className="h-4 w-4" />
                   </span>
                   <div className="min-w-0">
@@ -411,7 +411,7 @@ export default function ContextFlowCanvas({
               {/* 底部动态分发锚点（与当前在用 Agent 数量严格一致） */}
               <div className="pointer-events-none absolute -bottom-[4px] left-1/2 -translate-x-1/2 flex items-center gap-[30px]">
                 {agentCount === 0 ? (
-                  <span className="h-[6px] w-[6px] rounded-full bg-gray-300 dark:bg-gray-600 ring-2 ring-[var(--surface-elevated)]" />
+                  <span className="h-[6px] w-[6px] rounded-full bg-gray-300 ring-2 ring-[var(--surface-elevated)]" />
                 ) : (
                   visibleAgents.map((ag, i) => {
                     const isActiveTarget =
@@ -462,7 +462,7 @@ export default function ContextFlowCanvas({
                 fill="none"
                 vectorEffect="non-scaling-stroke"
                 strokeDasharray="4 5"
-                className="stroke-gray-300/80 dark:stroke-gray-700/80"
+                className="stroke-gray-300/80"
                 strokeWidth={1.2}
               />
             ) : (
@@ -490,7 +490,7 @@ export default function ContextFlowCanvas({
                           ? 'stroke-emerald-500/55'
                           : isToday || isHi
                           ? 'stroke-emerald-500/35'
-                          : 'stroke-gray-300/75 dark:stroke-gray-700/75'
+                          : 'stroke-gray-300/75'
                       }`}
                       strokeWidth={isLive || isHi ? 1.6 : 1.2}
                     />
@@ -524,7 +524,7 @@ export default function ContextFlowCanvas({
             <button
               type="button"
               onClick={openContextConnectModal}
-              className="group relative flex items-center gap-3 rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--surface-elevated)]/80 backdrop-blur-md px-5 py-3.5 text-left cursor-pointer hover:border-gray-900/30 dark:hover:border-white/30 transition-all"
+              className="group relative flex items-center gap-3 rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--surface-elevated)]/80 backdrop-blur-md px-5 py-3.5 text-left cursor-pointer hover:border-gray-900/30 transition-all"
             >
               <span className="pointer-events-none absolute -top-[4.5px] left-1/2 -translate-x-1/2 h-[8px] w-[8px] rounded-full border border-[var(--border-hairline)] bg-[var(--surface-canvas)]" />
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-gray-500 group-hover:text-gray-900 transition-colors">
@@ -578,7 +578,7 @@ export default function ContextFlowCanvas({
                       isLive || isTraceTarget
                         ? 'border-emerald-500/45 shadow-[0_8px_28px_rgba(16,185,129,0.11)]'
                         : isHi
-                        ? 'border-gray-900/25 dark:border-white/25 translate-y-0.5 shadow-[0_8px_24px_rgba(15,23,42,0.06)]'
+                        ? 'border-gray-900/25 translate-y-0.5 shadow-[0_8px_24px_rgba(15,23,42,0.06)]'
                         : 'border-[var(--border-hairline)] shadow-[0_1px_2px_rgba(15,23,42,0.02)]'
                     }`}
                   >
@@ -638,7 +638,7 @@ export default function ContextFlowCanvas({
                         fetchedLayers.map(([layer]) => (
                           <span
                             key={layer}
-                            className="inline-flex items-center rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-gray-600 dark:text-gray-300 shrink-0"
+                            className="inline-flex items-center rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-gray-600 shrink-0"
                           >
                             {LAYER_SHORT_LABEL[layer]}
                           </span>

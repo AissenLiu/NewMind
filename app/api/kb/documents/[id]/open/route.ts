@@ -1,15 +1,58 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { getWeKnoraDataDir } from '@/lib/db';
 import { wkGetKnowledge } from '@/lib/weknora/client';
 import { getKbSettings } from '@/lib/weknora/settings';
 
+const SAFE_OPEN_EXTENSIONS = new Set([
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.ppt',
+  '.pptx',
+  '.odt',
+  '.ods',
+  '.odp',
+  '.pages',
+  '.numbers',
+  '.key',
+  '.rtf',
+  '.epub',
+  '.txt',
+  '.md',
+  '.markdown',
+  '.csv',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.log',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+]);
+
+function normalizeForContainment(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function isSafeSubPath(rootDir: string, targetPath: string): boolean {
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(targetPath);
-  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(`${resolvedRoot}${path.sep}`);
+  try {
+    const realRoot = existsSync(rootDir) ? realpathSync(rootDir) : path.resolve(rootDir);
+    const realTarget = existsSync(targetPath) ? realpathSync(targetPath) : path.resolve(targetPath);
+    const normRoot = normalizeForContainment(realRoot);
+    const normTarget = normalizeForContainment(realTarget);
+    const sep = path.sep;
+    return normTarget === normRoot || normTarget.startsWith(normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -19,18 +62,17 @@ function isSafeSubPath(rootDir: string, targetPath: string): boolean {
 function findLocalSourceFile(knowledgeId: string, tenantId?: number, filePathHint?: string): string | null {
   const dataDir = getWeKnoraDataDir();
   const filesRoot = path.join(dataDir, 'files');
+  if (!existsSync(filesRoot)) return null;
 
-  // 1. 若 file_path 是真实本地路径且位于数据目录内，直接使用
+  // 1. 若 file_path 是真实本地路径且严格位于 filesRoot 内，直接使用
   if (filePathHint && !filePathHint.startsWith('resource://')) {
     const candidate = path.isAbsolute(filePathHint)
       ? filePathHint
       : path.join(filesRoot, filePathHint);
-    if (isSafeSubPath(dataDir, candidate) && existsSync(candidate) && statSync(candidate).isFile()) {
-      return candidate;
+    if (isSafeSubPath(filesRoot, candidate) && existsSync(candidate) && statSync(candidate).isFile()) {
+      return realpathSync(candidate);
     }
   }
-
-  if (!existsSync(filesRoot)) return null;
 
   const tenantDirs: string[] = [];
   if (tenantId) tenantDirs.push(String(tenantId));
@@ -52,8 +94,10 @@ function findLocalSourceFile(knowledgeId: string, tenantId?: number, filePathHin
         .filter((e) => e.isFile())
         .map((e) => {
           const full = path.join(docDir, e.name);
-          return { full, mtimeMs: statSync(full).mtimeMs };
+          if (!isSafeSubPath(filesRoot, full)) return null;
+          return { full: realpathSync(full), mtimeMs: statSync(full).mtimeMs };
         })
+        .filter((item): item is { full: string; mtimeMs: number } => item !== null)
         .sort((a, b) => b.mtimeMs - a.mtimeMs);
       if (files.length > 0) {
         return files[0].full;
@@ -71,11 +115,27 @@ function openWithSystemApp(targetPath: string): Promise<void> {
       return;
     }
     if (process.platform === 'win32') {
-      const child = spawn('cmd', ['/c', 'start', '', targetPath], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
+      // 通过环境变量传参给 Start-Process -LiteralPath，避免 cmd /c start 的 & | %VAR% 命令注入
+      const child = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          'Start-Process -LiteralPath $env:NEWMIND_OPEN_TARGET',
+        ],
+        {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          env: {
+            ...process.env,
+            NEWMIND_OPEN_TARGET: targetPath,
+          },
+        }
+      );
       child.once('error', reject);
       child.unref();
       resolve();
@@ -92,7 +152,7 @@ function revealInFileManager(targetPath: string): Promise<void> {
       return;
     }
     if (process.platform === 'win32') {
-      const child = spawn('explorer', [`/select,${targetPath}`], {
+      const child = spawn('explorer.exe', [`/select,${targetPath}`], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
@@ -150,6 +210,14 @@ export async function POST(
         opened: true,
         fileName: doc.file_name || path.basename(localPath),
       });
+    }
+
+    const ext = path.extname(localPath).toLowerCase();
+    if (!SAFE_OPEN_EXTENSIONS.has(ext)) {
+      return NextResponse.json(
+        { error: `出于安全考虑，不允许直接执行或打开 ${ext || '未知'} 格式文件，请改用「在文件夹中显示」查看` },
+        { status: 400 }
+      );
     }
 
     await openWithSystemApp(localPath);

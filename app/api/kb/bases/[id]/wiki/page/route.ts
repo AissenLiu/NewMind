@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import {
   deleteWikiPageForKb,
   getWikiPageDetail,
@@ -45,6 +46,10 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const { id } = await params;
     const body = (await req.json()) as {
       slug?: string;
@@ -78,6 +83,10 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const { id } = await params;
     const { searchParams } = new URL(req.url);
     const slug = (searchParams.get('slug') || '').trim();

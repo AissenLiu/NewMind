@@ -1,4 +1,5 @@
 import { HolidayUtil } from 'lunar-typescript';
+import { getFallbackHolidaysForYear } from '@/lib/holidays';
 
 export type WidgetId = 'salary' | 'countdowns' | 'water' | 'time_progress';
 
@@ -245,16 +246,26 @@ export type SalaryLiveStats = {
 };
 
 export function detectWorkdayInfo(date: Date): { isWorkday: boolean; holidayName: string | null } {
-  const holiday = HolidayUtil.getHoliday(
-    date.getFullYear(),
-    date.getMonth() + 1,
-    date.getDate()
-  );
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  const dayOfMonth = date.getDate();
+  const holiday = HolidayUtil.getHoliday(year, month, dayOfMonth);
   if (holiday) {
     if (holiday.isWork()) {
       return { isWorkday: true, holidayName: `${holiday.getName()}调休上班` };
     }
     return { isWorkday: false, holidayName: holiday.getName() };
+  }
+  // 超出 lunar-typescript 静态放假表年份时，复用农历/节气法定节假日推算
+  const ymd = `${year}-${String(month).padStart(2, '0')}-${String(dayOfMonth).padStart(2, '0')}`;
+  try {
+    const fallbackHolidays = getFallbackHolidaysForYear(year, year);
+    const matched = fallbackHolidays.find((h) => h.dateYmd === ymd);
+    if (matched) {
+      return { isWorkday: false, holidayName: matched.name };
+    }
+  } catch {
+    // ignore lunar fallback error
   }
   const day = date.getDay();
   const isWeekend = day === 0 || day === 6;
@@ -267,10 +278,17 @@ export function calculateSalaryStats(
 ): SalaryLiveStats {
   const startSec = parseTimeToSeconds(config.workStart);
   const rawEndSec = parseTimeToSeconds(config.workEnd);
-  const endSec = rawEndSec > startSec ? rawEndSec : startSec + 8 * 3600;
+  const isOvernight = rawEndSec <= startSec;
+  const endSec = isOvernight ? rawEndSec + 24 * 3600 : rawEndSec;
 
   let lunchStartSec = parseTimeToSeconds(config.lunchStart);
   let lunchEndSec = parseTimeToSeconds(config.lunchEnd);
+  if (isOvernight && lunchStartSec < startSec) {
+    lunchStartSec += 24 * 3600;
+    lunchEndSec += 24 * 3600;
+  } else if (isOvernight && lunchEndSec < lunchStartSec) {
+    lunchEndSec += 24 * 3600;
+  }
   const useLunch =
     config.hasLunchBreak &&
     lunchEndSec > lunchStartSec &&
@@ -314,7 +332,9 @@ export function calculateSalaryStats(
     };
   }
 
-  const nowSec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+  const rawNowSec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+  // 跨零点班次（如 22:00 ~ 06:00）：凌晨 00:00..06:00 映射到次日秒数区间
+  const nowSec = isOvernight && rawNowSec < rawEndSec ? rawNowSec + 24 * 3600 : rawNowSec;
 
   if (nowSec < startSec) {
     return {

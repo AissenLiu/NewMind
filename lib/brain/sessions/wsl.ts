@@ -25,6 +25,7 @@ const WSL_CACHE_TTL_MS = 60_000;
 
 const globalForWsl = globalThis as unknown as {
   __newmindWslHomesCache?: { at: number; homes: WslHomeEntry[] };
+  __newmindWslHomesPromise?: Promise<WslHomeEntry[]> | null;
 };
 
 export function isOnWslShare(filePath: string): boolean {
@@ -109,6 +110,7 @@ async function discoverRunningWslHomesUncached(): Promise<WslHomeEntry[]> {
 
 /**
  * 获取当前 Windows 上正在运行的 WSL 发行版用户主目录列表（非 Windows 平台恒返回空数组）。
+ * 使用 Single-Flight 合并并发探测，避免多适配器同时触发多个 wsl.exe 子进程。
  */
 export async function getRunningWslHomes(): Promise<WslHomeEntry[]> {
   if (process.platform !== 'win32') return [];
@@ -116,9 +118,21 @@ export async function getRunningWslHomes(): Promise<WslHomeEntry[]> {
   if (cached && Date.now() - cached.at < WSL_CACHE_TTL_MS) {
     return cached.homes;
   }
-  const homes = await discoverRunningWslHomesUncached();
-  globalForWsl.__newmindWslHomesCache = { at: Date.now(), homes };
-  return homes;
+  if (globalForWsl.__newmindWslHomesPromise) {
+    return globalForWsl.__newmindWslHomesPromise;
+  }
+  const inflight = discoverRunningWslHomesUncached()
+    .then((homes) => {
+      globalForWsl.__newmindWslHomesCache = { at: Date.now(), homes };
+      return homes;
+    })
+    .finally(() => {
+      if (globalForWsl.__newmindWslHomesPromise === inflight) {
+        globalForWsl.__newmindWslHomesPromise = null;
+      }
+    });
+  globalForWsl.__newmindWslHomesPromise = inflight;
+  return inflight;
 }
 
 /**

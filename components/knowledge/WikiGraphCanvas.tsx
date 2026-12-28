@@ -215,7 +215,9 @@ export default function WikiGraphCanvas({
         }
       }
 
-      const isDark = document.documentElement.classList.contains('dark');
+      const isDark =
+        document.documentElement.dataset.theme === 'dark' ||
+        document.documentElement.classList.contains('dark');
       const { x: tx, y: ty, scale } = transformRef.current;
 
       ctx.save();
@@ -323,11 +325,17 @@ export default function WikiGraphCanvas({
   // 监听暗黑模式切换，触发单帧重绘
   useEffect(() => {
     const observer = new MutationObserver(() => scheduleRender());
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
     return () => observer.disconnect();
   }, [scheduleRender]);
 
-  // 监听容器尺寸
+  // 监听容器尺寸（仅同步尺寸并保持视野中心平滑偏移，不重置缩放与物理仿真）
+  const prevSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const hasInitializedViewRef = useRef(false);
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -345,11 +353,28 @@ export default function WikiGraphCanvas({
     return () => observer.disconnect();
   }, []);
 
-  // 初始化力导向节点位置并启动冷却仿真
+  useEffect(() => {
+    const prev = prevSizeRef.current;
+    if (!hasInitializedViewRef.current) {
+      transformRef.current = { x: size.width / 2, y: size.height / 2, scale: 1 };
+      hasInitializedViewRef.current = true;
+    } else if (prev && (prev.width !== size.width || prev.height !== size.height)) {
+      transformRef.current = {
+        ...transformRef.current,
+        x: transformRef.current.x + (size.width - prev.width) / 2,
+        y: transformRef.current.y + (size.height - prev.height) / 2,
+      };
+    }
+    prevSizeRef.current = size;
+    scheduleRender();
+  }, [size, scheduleRender]);
+
+  // 初始化力导向节点位置并启动冷却仿真（仅在图谱拓扑变化时运行）
   useEffect(() => {
     const existing = new Map(nodesRef.current.map((n) => [n.slug, n]));
     const count = Math.max(1, filteredGraph.nodes.length);
-    const spread = Math.min(size.width, size.height) * 0.34;
+    const { width, height } = sizeRef.current;
+    const spread = Math.min(width, height) * 0.34;
 
     const nextNodes: SimNode[] = filteredGraph.nodes.map((node, i) => {
       const prev = existing.get(node.slug);
@@ -368,15 +393,42 @@ export default function WikiGraphCanvas({
 
     nodesRef.current = nextNodes;
     nodeBySlugRef.current = new Map(nextNodes.map((n) => [n.slug, n]));
-    transformRef.current = { x: size.width / 2, y: size.height / 2, scale: 1 };
+    if (!hasInitializedViewRef.current) {
+      transformRef.current = { x: width / 2, y: height / 2, scale: 1 };
+      hasInitializedViewRef.current = true;
+    }
     frameRef.current = 0;
     scheduleRender(0);
-  }, [filteredGraph.nodes, filteredGraph.edges, size.width, size.height, scheduleRender]);
+  }, [filteredGraph.nodes, filteredGraph.edges, scheduleRender]);
 
   // 选中节点或局部中心切换时单帧重绘
   useEffect(() => {
     scheduleRender();
   }, [selectedSlug, egoCenter, scheduleRender]);
+
+  // 使用原生非 passive wheel 监听以正确阻止外层页面滚动并平滑缩放
+  const hasNodes = filteredGraph.nodes.length > 0;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !hasNodes) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const prev = transformRef.current;
+      const nextScale = Math.max(0.25, Math.min(3.5, prev.scale * factor));
+      transformRef.current = {
+        scale: nextScale,
+        x: sx - ((sx - prev.x) / prev.scale) * nextScale,
+        y: sy - ((sy - prev.y) / prev.scale) * nextScale,
+      };
+      scheduleRender();
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [hasNodes, scheduleRender]);
 
   const screenToWorld = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -463,24 +515,6 @@ export default function WikiGraphCanvas({
     } else {
       scheduleRender();
     }
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const prev = transformRef.current;
-    const nextScale = Math.max(0.25, Math.min(3.5, prev.scale * factor));
-    transformRef.current = {
-      scale: nextScale,
-      x: sx - ((sx - prev.x) / prev.scale) * nextScale,
-      y: sy - ((sy - prev.y) / prev.scale) * nextScale,
-    };
-    scheduleRender();
   };
 
   const adjustZoom = (factor: number) => {
@@ -582,7 +616,6 @@ export default function WikiGraphCanvas({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onWheel={handleWheel}
         />
       )}
 

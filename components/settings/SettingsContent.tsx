@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   Check,
@@ -10,6 +10,7 @@ import {
   Loader2,
   LogOut,
   ShieldCheck,
+  Upload,
 } from 'lucide-react';
 import type { LicenseStatus } from '@/lib/license';
 import ModelPoolSettingsCard from '@/components/settings/ModelPoolSettingsCard';
@@ -21,6 +22,17 @@ import {
   openAppUpdater,
   type UpdateStatusDetail,
 } from '@/lib/updater';
+import { invalidateClientCache } from '@/lib/client-cache';
+import ConfirmDialog from '@/components/ConfirmDialog';
+
+export const LICENSE_CHANGED_EVENT = 'newmind:license-changed';
+
+export function notifyLicenseChanged() {
+  invalidateClientCache('/api/license');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(LICENSE_CHANGED_EVENT));
+  }
+}
 
 export type SettingsTab = 'models' | 'license' | 'backup' | 'updates';
 
@@ -32,7 +44,7 @@ export const SETTINGS_TABS: Array<{
 }> = [
   { id: 'models', label: 'AI 模型', icon: Cpu, hint: '配置 AI 服务与对话模型' },
   { id: 'license', label: '授权与试用', icon: ShieldCheck, hint: '开启免费试用或输入激活码' },
-  { id: 'backup', label: '数据备份', icon: HardDriveDownload, hint: '导出或备份本地所有数据' },
+  { id: 'backup', label: '数据备份', icon: HardDriveDownload, hint: '导出、校验或恢复本地数据' },
   { id: 'updates', label: '软件更新', icon: ArrowDownToLine, hint: '查看当前版本并检查更新' },
 ];
 
@@ -46,6 +58,7 @@ export default function SettingsContent({
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
   const [licenseInput, setLicenseInput] = useState('');
   const [licenseBusy, setLicenseBusy] = useState(false);
+  const [confirmUnbindOpen, setConfirmUnbindOpen] = useState(false);
   const [licenseMsg, setLicenseMsg] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const [backupInfo, setBackupInfo] = useState<{
@@ -56,6 +69,12 @@ export default function SettingsContent({
   const [archiveDir, setArchiveDir] = useState('');
   const [exportingDir, setExportingDir] = useState(false);
   const [backupMsg, setBackupMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
+  const [pendingRestore, setPendingRestore] = useState<{
+    file: File;
+    summary: string;
+  } | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
   const [appVersion, setAppVersion] = useState(APP_FALLBACK_VERSION);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
 
@@ -99,6 +118,7 @@ export default function SettingsContent({
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || '开启试用失败');
       setLicenseStatus(data as LicenseStatus);
+      notifyLicenseChanged();
       setLicenseMsg({ text: '已开启 14 天全功能免费体验！' });
     } catch (err) {
       setLicenseMsg({ text: err instanceof Error ? err.message : '开启试用失败', isError: true });
@@ -125,6 +145,7 @@ export default function SettingsContent({
       if (!res.ok) throw new Error(data?.error || '激活失败');
       setLicenseStatus(data as LicenseStatus);
       setLicenseInput('');
+      notifyLicenseChanged();
       setLicenseMsg({ text: 'NewMind Pro 激活成功！' });
     } catch (err) {
       setLicenseMsg({
@@ -142,10 +163,19 @@ export default function SettingsContent({
       setLicenseMsg(null);
       const res = await fetch('/api/license', { method: 'DELETE' });
       const data = await res.json();
-      if (res.ok) {
-        setLicenseStatus(data as LicenseStatus);
-        setLicenseMsg({ text: '已在本机解绑激活码' });
+      if (!res.ok) {
+        throw new Error(data?.error || '解绑失败，请稍后重试');
       }
+      setLicenseStatus(data as LicenseStatus);
+      setConfirmUnbindOpen(false);
+      notifyLicenseChanged();
+      setLicenseMsg({ text: '已在本机解绑激活码' });
+    } catch (err) {
+      setLicenseMsg({
+        text: err instanceof Error ? err.message : '解绑失败，请稍后重试',
+        isError: true,
+      });
+      setConfirmUnbindOpen(false);
     } finally {
       setLicenseBusy(false);
     }
@@ -174,6 +204,73 @@ export default function SettingsContent({
       });
     } finally {
       setExportingDir(false);
+    }
+  };
+
+  const handleSelectRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupMsg(null);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('mode', 'inspect');
+      const res = await fetch('/api/backup', { method: 'POST', body: form });
+      const data = (await res.json()) as {
+        valid?: boolean;
+        dbSizeBytes?: number;
+        assetsCount?: number;
+        manifest?: { createdAt?: string; counts?: { tasks?: number; notes?: number; sessions?: number } };
+        error?: string;
+      };
+      if (!res.ok || !data.valid) {
+        throw new Error(data.error || '备份文件校验失败，请确认是有效的 .newmind-backup.zip');
+      }
+      const kbSize = Math.max(1, Math.round((data.dbSizeBytes || 0) / 1024));
+      const counts = data.manifest?.counts;
+      const countText = counts
+        ? `待办 ${counts.tasks ?? 0} 条 · 笔记 ${counts.notes ?? 0} 篇 · 会话 ${counts.sessions ?? 0} 条`
+        : `数据库 ${kbSize} KB`;
+      setPendingRestore({
+        file,
+        summary: `已通过完整性校验（${countText}，附件 ${data.assetsCount ?? 0} 个）。恢复前会自动留存当前数据库副本，覆盖后将刷新页面生效。`,
+      });
+    } catch (err) {
+      setBackupMsg({
+        text: err instanceof Error ? err.message : '读取备份文件失败',
+        isError: true,
+      });
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore) return;
+    setRestoringBackup(true);
+    setBackupMsg(null);
+    try {
+      const form = new FormData();
+      form.append('file', pendingRestore.file);
+      form.append('mode', 'restore');
+      const res = await fetch('/api/backup', { method: 'POST', body: form });
+      const data = (await res.json()) as { ok?: boolean; restoredAssets?: number; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || '恢复备份失败');
+      }
+      setPendingRestore(null);
+      notifyLicenseChanged();
+      setBackupMsg({
+        text: `备份已成功恢复（附件 ${data.restoredAssets ?? 0} 个），正在刷新页面...`,
+      });
+      window.setTimeout(() => window.location.reload(), 900);
+    } catch (err) {
+      setPendingRestore(null);
+      setBackupMsg({
+        text: err instanceof Error ? err.message : '恢复备份失败，请稍后重试',
+        isError: true,
+      });
+    } finally {
+      setRestoringBackup(false);
     }
   };
 
@@ -285,7 +382,7 @@ export default function SettingsContent({
                   <button
                     type="button"
                     disabled={licenseBusy}
-                    onClick={() => void handleDeactivateLicense()}
+                    onClick={() => setConfirmUnbindOpen(true)}
                     className="apple-btn-secondary h-8 px-3 text-[13px] cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
@@ -355,21 +452,39 @@ export default function SettingsContent({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-[14px] font-semibold tracking-[-0.012em] text-gray-900">
-                    本地数据备份
+                    本地数据备份与恢复
                   </h2>
                   <p className="text-[12px] text-gray-400 mt-1 leading-relaxed">
-                    将你的所有笔记、待办与附件打包为 <code className="font-mono">.zip</code>{' '}
-                    文件。请不要直接用网盘同步软件数据目录，建议定期导出备份。
+                    将你的待办、笔记、会话记录、配置与笔记附件打包为{' '}
+                    <code className="font-mono">.zip</code> 文件（知识库向量索引位于独立目录，可随配置自动重建）。请勿直接用网盘同步活跃数据目录。
                   </p>
                 </div>
-                <a
-                  href="/api/backup?download=1"
-                  download
-                  className="apple-btn-primary h-9 px-3.5 text-[13px] shrink-0"
-                >
-                  <HardDriveDownload className="h-3.5 w-3.5" />
-                  下载备份 (.zip)
-                </a>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <input
+                    ref={restoreInputRef}
+                    type="file"
+                    accept=".zip,application/zip"
+                    className="hidden"
+                    onChange={(e) => void handleSelectRestoreFile(e)}
+                  />
+                  <button
+                    type="button"
+                    disabled={restoringBackup}
+                    onClick={() => restoreInputRef.current?.click()}
+                    className="apple-btn-secondary h-9 px-3.5 text-[13px] cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    从备份恢复
+                  </button>
+                  <a
+                    href="/api/backup?download=1"
+                    download
+                    className="apple-btn-primary h-9 px-3.5 text-[13px]"
+                  >
+                    <HardDriveDownload className="h-3.5 w-3.5" />
+                    下载备份 (.zip)
+                  </a>
+                </div>
               </div>
 
               {backupInfo && (
@@ -427,6 +542,32 @@ export default function SettingsContent({
           {activeTab === 'updates' && <UpdateSettingsCard />}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmUnbindOpen}
+        title="确定在本机解绑激活码？"
+        description="解绑后本机将退回免费状态（笔记与知识库仍可导出）。如需恢复，可随时重新输入激活码。"
+        confirmText="确认解绑"
+        destructive
+        busy={licenseBusy}
+        onCancel={() => {
+          if (!licenseBusy) setConfirmUnbindOpen(false);
+        }}
+        onConfirm={() => void handleDeactivateLicense()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingRestore)}
+        title="确定从备份恢复本地数据？"
+        description={pendingRestore?.summary || ''}
+        confirmText="确认覆盖恢复"
+        destructive
+        busy={restoringBackup}
+        onCancel={() => {
+          if (!restoringBackup) setPendingRestore(null);
+        }}
+        onConfirm={() => void handleConfirmRestore()}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { memo, useState, useMemo } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Solar, Lunar, HolidayUtil } from 'lunar-typescript';
 import { useNow } from '@/hooks/useNow';
@@ -8,8 +8,21 @@ import { useResizablePane } from '@/hooks/useResizablePane';
 import RightSidebarWidgets from '@/components/RightSidebarWidgets';
 
 const RIGHT_SIDEBAR_WIDTH_KEY = 'newmind-right-sidebar-width';
+const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
+const EMPTY_DATE_SET = new Set<string>();
 
-export default function RightSidebar({
+type CalendarCellData = {
+  date: number;
+  month: 'prev' | 'current' | 'next';
+  fullDate: Date;
+  dateString: string;
+  lunarText: string;
+  lunarColor: string;
+  holidayBadge: '班' | '休' | null;
+  holidayIsWork: boolean;
+};
+
+function RightSidebarInner({
   selectedDate,
   onSelectDate,
   highlightedDates,
@@ -31,46 +44,84 @@ export default function RightSidebar({
     direction: 'left',
   });
   const [manualCalendarDate, setManualCalendarDate] = useState<Date | null>(null);
-  const calendarDate = useMemo(
-    () => manualCalendarDate ?? new Date(now.getFullYear(), now.getMonth(), 1),
-    [manualCalendarDate, now]
-  );
 
-  const datesWithDots = highlightedDates ?? new Set<string>();
-  const days = ['一', '二', '三', '四', '五', '六', '日'];
+  const todayYear = now.getFullYear();
+  const todayMonth = now.getMonth();
+  const todayDateString = now.toDateString();
 
-  const calendarCells = useMemo(() => {
-    const year = calendarDate.getFullYear();
-    const month = calendarDate.getMonth();
-    const jsFirstDay = new Date(year, month, 1).getDay();
+  const viewYear = manualCalendarDate ? manualCalendarDate.getFullYear() : todayYear;
+  const viewMonth = manualCalendarDate ? manualCalendarDate.getMonth() : todayMonth;
+
+  const datesWithDots = highlightedDates ?? EMPTY_DATE_SET;
+  const selectedDateString = selectedDate ? selectedDate.toDateString() : null;
+
+  const calendarCells = useMemo<CalendarCellData[]>(() => {
+    const jsFirstDay = new Date(viewYear, viewMonth, 1).getDay();
     const firstDay = jsFirstDay === 0 ? 6 : jsFirstDay - 1;
 
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const daysInPrevMonth = new Date(year, month, 0).getDate();
+    const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+    const daysInPrevMonth = new Date(viewYear, viewMonth, 0).getDate();
 
-    const cells: { date: number; month: 'prev' | 'current' | 'next'; fullDate: Date }[] = [];
+    const rawCells: { date: number; month: 'prev' | 'current' | 'next'; fullDate: Date }[] = [];
 
     for (let i = firstDay - 1; i >= 0; i--) {
       const d = daysInPrevMonth - i;
-      cells.push({ date: d, month: 'prev', fullDate: new Date(year, month - 1, d) });
+      rawCells.push({ date: d, month: 'prev', fullDate: new Date(viewYear, viewMonth - 1, d) });
     }
     for (let i = 1; i <= daysInMonth; i++) {
-      cells.push({ date: i, month: 'current', fullDate: new Date(year, month, i) });
+      rawCells.push({ date: i, month: 'current', fullDate: new Date(viewYear, viewMonth, i) });
     }
     let next = 1;
-    while (cells.length < 42) {
-      cells.push({ date: next++, month: 'next', fullDate: new Date(year, month + 1, next - 1) });
+    while (rawCells.length < 42) {
+      rawCells.push({
+        date: next++,
+        month: 'next',
+        fullDate: new Date(viewYear, viewMonth + 1, next - 1),
+      });
     }
 
-    return cells;
-  }, [calendarDate]);
+    return rawCells.map((cell) => {
+      const isCurrentMonth = cell.month === 'current';
+      const solar = Solar.fromYmd(
+        cell.fullDate.getFullYear(),
+        cell.fullDate.getMonth() + 1,
+        cell.fullDate.getDate()
+      );
+      const lunar = Lunar.fromSolar(solar);
+      const holiday = HolidayUtil.getHoliday(solar.getYear(), solar.getMonth(), solar.getDay());
 
-  const prevMonth = () =>
-    setManualCalendarDate(new Date(calendarDate.getFullYear(), calendarDate.getMonth() - 1, 1));
-  const nextMonth = () =>
-    setManualCalendarDate(new Date(calendarDate.getFullYear(), calendarDate.getMonth() + 1, 1));
+      let lunarText = lunar.getDayInChinese();
+      let lunarColor = isCurrentMonth ? 'text-gray-400' : 'text-gray-300/60';
 
-  const monthLabel = `${calendarDate.getFullYear()}年${calendarDate.getMonth() + 1}月`;
+      const jieQi = lunar.getJieQi();
+      const festivals = [...solar.getFestivals(), ...lunar.getFestivals()];
+      const mainFestival = festivals[0];
+
+      if (mainFestival) {
+        lunarText = mainFestival.length > 3 ? mainFestival.substring(0, 3) : mainFestival;
+        lunarColor = isCurrentMonth ? 'text-[var(--apple-blue)]' : 'text-[var(--apple-blue)]/45';
+      } else if (jieQi) {
+        lunarText = jieQi;
+        lunarColor = isCurrentMonth ? 'text-[var(--apple-green)]' : 'text-[var(--apple-green)]/45';
+      } else if (lunar.getDay() === 1) {
+        lunarText = lunar.getMonthInChinese() + '月';
+      }
+
+      return {
+        ...cell,
+        dateString: cell.fullDate.toDateString(),
+        lunarText,
+        lunarColor,
+        holidayBadge: holiday ? (holiday.isWork() ? '班' : '休') : null,
+        holidayIsWork: Boolean(holiday?.isWork()),
+      };
+    });
+  }, [viewYear, viewMonth]);
+
+  const prevMonth = () => setManualCalendarDate(new Date(viewYear, viewMonth - 1, 1));
+  const nextMonth = () => setManualCalendarDate(new Date(viewYear, viewMonth + 1, 1));
+
+  const monthLabel = `${viewYear}年${viewMonth + 1}月`;
 
   return (
     <div style={{ width }} className="relative shrink-0 h-full flex">
@@ -114,7 +165,10 @@ export default function RightSidebar({
           </button>
           <button
             type="button"
-            onClick={() => setManualCalendarDate(null)}
+            onClick={() => {
+              setManualCalendarDate(null);
+              onSelectDate?.(null);
+            }}
             className="h-7 px-2 text-[12px] font-medium text-gray-500 hover:text-gray-900 hover:bg-[var(--surface-subtle)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
           >
             今天
@@ -132,58 +186,36 @@ export default function RightSidebar({
 
       {/* 清晰无缩放模糊的月历网格 */}
       <div className="grid grid-cols-7 gap-y-1 gap-x-0.5 text-center">
-        {days.map((day) => (
+        {WEEKDAY_LABELS.map((day) => (
           <div key={day} className="text-[11px] text-gray-400 font-medium pb-1.5">
             {day}
           </div>
         ))}
         {calendarCells.map((cell, i) => {
-          const isToday = cell.fullDate.toDateString() === now.toDateString();
+          const isToday = cell.dateString === todayDateString;
           const isCurrentMonth = cell.month === 'current';
-          const hasTask = datesWithDots.has(cell.fullDate.toDateString()) && isCurrentMonth;
-
-          const solar = Solar.fromYmd(
-            cell.fullDate.getFullYear(),
-            cell.fullDate.getMonth() + 1,
-            cell.fullDate.getDate()
-          );
-          const lunar = Lunar.fromSolar(solar);
-          const holiday = HolidayUtil.getHoliday(solar.getYear(), solar.getMonth(), solar.getDay());
-
-          let lunarText = lunar.getDayInChinese();
-          let lunarColor = isCurrentMonth ? 'text-gray-400' : 'text-gray-300/60';
-
-          const jieQi = lunar.getJieQi();
-          const festivals = [...solar.getFestivals(), ...lunar.getFestivals()];
-          const mainFestival = festivals[0];
-
-          if (mainFestival) {
-            lunarText = mainFestival.length > 3 ? mainFestival.substring(0, 3) : mainFestival;
-            lunarColor = isCurrentMonth ? 'text-[var(--apple-blue)]' : 'text-[var(--apple-blue)]/45';
-          } else if (jieQi) {
-            lunarText = jieQi;
-            lunarColor = isCurrentMonth ? 'text-[var(--apple-green)]' : 'text-[var(--apple-green)]/45';
-          } else if (lunar.getDay() === 1) {
-            lunarText = lunar.getMonthInChinese() + '月';
-          }
-
-          const isSelected = selectedDate
-            ? selectedDate.toDateString() === cell.fullDate.toDateString()
-            : false;
+          const hasTask = datesWithDots.has(cell.dateString) && isCurrentMonth;
+          const isSelected = selectedDateString === cell.dateString;
 
           return (
             <button
               type="button"
               key={i}
               onClick={() => {
-                if (isCurrentMonth && onSelectDate) {
+                if (!onSelectDate) return;
+                if (!isCurrentMonth) {
+                  setManualCalendarDate(
+                    new Date(cell.fullDate.getFullYear(), cell.fullDate.getMonth(), 1)
+                  );
+                  onSelectDate(cell.fullDate);
+                } else {
                   onSelectDate(isSelected ? null : cell.fullDate);
                 }
               }}
-              className={`flex flex-col items-center justify-start h-12 w-full relative pt-1 rounded-[var(--radius-md)] transition-all ${
+              className={`flex flex-col items-center justify-start h-12 w-full relative pt-1 rounded-[var(--radius-md)] transition-all cursor-pointer ${
                 isCurrentMonth
-                  ? 'cursor-pointer hover:bg-[var(--surface-elevated)]'
-                  : 'cursor-default'
+                  ? 'hover:bg-[var(--surface-elevated)]'
+                  : 'opacity-70 hover:bg-[var(--surface-elevated)]/60'
               } ${
                 isSelected
                   ? 'bg-[var(--surface-elevated)] ring-1 ring-[var(--border-control)] shadow-[var(--shadow-card)]'
@@ -204,17 +236,17 @@ export default function RightSidebar({
                 {cell.date}
               </span>
 
-              <span className={`text-[10.5px] mt-0.5 leading-none truncate max-w-full px-0.5 ${lunarColor}`}>
-                {lunarText}
+              <span className={`text-[10.5px] mt-0.5 leading-none truncate max-w-full px-0.5 ${cell.lunarColor}`}>
+                {cell.lunarText}
               </span>
 
-              {holiday && isCurrentMonth && (
+              {cell.holidayBadge && isCurrentMonth && (
                 <span
                   className={`absolute top-0.5 right-0.5 text-[10px] font-medium leading-none ${
-                    holiday.isWork() ? 'text-gray-400' : 'text-[var(--apple-red)]'
+                    cell.holidayIsWork ? 'text-gray-400' : 'text-[var(--apple-red)]'
                   }`}
                 >
-                  {holiday.isWork() ? '班' : '休'}
+                  {cell.holidayBadge}
                 </span>
               )}
 
@@ -239,3 +271,6 @@ export default function RightSidebar({
     </div>
   );
 }
+
+const RightSidebar = memo(RightSidebarInner);
+export default RightSidebar;

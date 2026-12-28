@@ -153,7 +153,7 @@ async fn run_install_flow(app: &AppHandle) -> Result<(), String> {
     let app_for_finish = app.clone();
     let mut downloaded: u64 = 0;
     let mut total_size: Option<u64> = None;
-    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_emit: Option<Instant> = None;
 
     let bytes = update
         .download(
@@ -164,8 +164,11 @@ async fn run_install_flow(app: &AppHandle) -> Result<(), String> {
                 }
                 let now = Instant::now();
                 let reached_end = total_size.map(|t| downloaded >= t).unwrap_or(false);
-                if reached_end || now.duration_since(last_emit) >= Duration::from_millis(120) {
-                    last_emit = now;
+                let interval_elapsed = last_emit
+                    .map(|prev| now.duration_since(prev) >= Duration::from_millis(120))
+                    .unwrap_or(true);
+                if reached_end || interval_elapsed {
+                    last_emit = Some(now);
                     let percent = total_size.and_then(|t| {
                         if t == 0 {
                             None
@@ -219,7 +222,12 @@ async fn run_install_flow(app: &AppHandle) -> Result<(), String> {
     if let Err(err) = update.install(bytes) {
         eprintln!("[updater] install failed: {}", err);
         crate::reset_quit_flag();
-        return Err("安装更新失败，请重新打开应用后再试".to_string());
+        let app_for_recover = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::restart_backend_server_after_failed_update(&app_for_recover);
+        })
+        .await;
+        return Err("安装更新失败，已自动恢复本地服务，请稍后重试".to_string());
     }
 
     app.restart();

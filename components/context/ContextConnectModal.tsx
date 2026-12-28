@@ -22,6 +22,7 @@ import type {
   RecallContextResponse,
 } from '@/lib/brain/types';
 import { MCP_CORE_TOOLS_CATALOG } from '@/lib/mcp/catalog';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 import { openContextAccessModal } from '@/components/context/ContextAccessModal';
 
 export const CONTEXT_CONNECT_EVENT = 'newmind:open-context-connect';
@@ -129,14 +130,9 @@ export default function ContextConnectModal() {
   // Esc 关闭弹窗
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return registerOverlayEscape(() => {
+      close();
+    });
   }, [open, close]);
 
   const activeUrl = useMemo(() => {
@@ -225,7 +221,7 @@ export default function ContextConnectModal() {
       >
         <header className="h-14 px-6 border-b border-[var(--border-hairline)] bg-[var(--surface-elevated)] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white dark:bg-white dark:text-gray-900 shrink-0">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white shrink-0">
               <Plug className="h-3.5 w-3.5" />
             </span>
             <h2
@@ -257,13 +253,13 @@ export default function ContextConnectModal() {
           </div>
         </header>
 
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
+        <div className="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-0 overflow-y-auto md:overflow-hidden divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
           {/* 左主栏（7/12）：一句话接入提示词 + 可选开发者参考 */}
-          <div className="lg:col-span-7 overflow-y-auto p-5 space-y-4">
+          <div className="md:col-span-7 min-h-0 overflow-y-auto p-5 space-y-4">
             <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-5 space-y-4 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white dark:bg-white dark:text-gray-900 shrink-0">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white shrink-0">
                     <Sparkles className="h-3.5 w-3.5" />
                   </span>
                   <div>
@@ -292,7 +288,7 @@ export default function ContextConnectModal() {
               </p>
 
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-4">
-                <pre className="text-[12.5px] text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-all font-sans leading-relaxed select-all">
+                <pre className="text-[12.5px] text-gray-800 whitespace-pre-wrap break-all font-sans leading-relaxed select-all">
                   {connectPrompt}
                 </pre>
               </div>
@@ -403,7 +399,7 @@ export default function ContextConnectModal() {
           </div>
 
           {/* 右侧辅栏（5/12）：搜索测试 */}
-          <div className="lg:col-span-5 flex flex-col min-h-0 overflow-hidden bg-[var(--surface-inspector)]/40">
+          <div className="md:col-span-5 flex flex-col min-h-0 overflow-hidden bg-[var(--surface-inspector)]/40">
             <div className="p-5 border-b border-[var(--border-hairline)] bg-[var(--surface-canvas)] space-y-3 shrink-0">
               <div className="flex items-center justify-between">
                 <span className="text-[13px] font-semibold text-gray-900">搜索测试</span>
@@ -481,7 +477,7 @@ export default function ContextConnectModal() {
                           onClick={() => toggleSource(opt.key)}
                           className={`rounded-md px-2 py-0.5 font-medium border transition-colors ${
                             active
-                              ? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900'
+                              ? 'border-gray-900 bg-gray-900 text-white'
                               : 'border-[var(--border-hairline)] text-gray-400 hover:text-gray-800'
                           }`}
                         >
@@ -543,10 +539,25 @@ export default function ContextConnectModal() {
                           <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-gray-600 shrink-0">
                             {SOURCE_BADGE[item.layer]}
                           </span>
-                          {item.open_url ? (
-                            item.open_url.startsWith('/') ? (
+                          {item.open_url ? (() => {
+                            let internalHref: string | null = null;
+                            if (item.open_url.startsWith('/')) {
+                              internalHref = item.open_url;
+                            } else {
+                              try {
+                                const parsed = new URL(item.open_url);
+                                if (
+                                  parsed.hostname === '127.0.0.1' ||
+                                  parsed.hostname === 'localhost' ||
+                                  (typeof window !== 'undefined' && parsed.origin === window.location.origin)
+                                ) {
+                                  internalHref = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+                                }
+                              } catch {}
+                            }
+                            return internalHref ? (
                               <Link
-                                href={item.open_url}
+                                href={internalHref}
                                 onClick={close}
                                 className="text-[12.5px] font-medium text-gray-900 hover:underline truncate"
                               >
@@ -562,8 +573,8 @@ export default function ContextConnectModal() {
                               >
                                 {item.title}
                               </a>
-                            )
-                          ) : (
+                            );
+                          })() : (
                             <span className="text-[12.5px] font-medium text-gray-900 truncate">
                               {item.title}
                             </span>

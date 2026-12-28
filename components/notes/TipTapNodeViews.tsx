@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   NodeViewContent,
   NodeViewWrapper,
@@ -12,7 +12,22 @@ import Image, { type ImageOptions } from '@tiptap/extension-image';
 import { common, createLowlight } from 'lowlight';
 import { Check, Copy, Maximize2, Trash2 } from 'lucide-react';
 
-const lowlight = createLowlight(common);
+// 仅注册编辑器实际暴露的 13 种语言语法，减少运行时语法匹配与内存占用
+const lowlight = createLowlight({
+  typescript: common.typescript,
+  javascript: common.javascript,
+  python: common.python,
+  bash: common.bash,
+  json: common.json,
+  sql: common.sql,
+  xml: common.xml,
+  css: common.css,
+  markdown: common.markdown,
+  go: common.go,
+  rust: common.rust,
+  java: common.java,
+  yaml: common.yaml,
+});
 
 const CODE_LANGUAGES = [
   { value: '', label: '纯文本' },
@@ -33,14 +48,28 @@ const CODE_LANGUAGES = [
 
 function CodeBlockNodeView({ node, updateAttributes }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const language = typeof node.attrs.language === 'string' ? node.attrs.language : '';
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const handleCopy = () => {
     const text = node.textContent || '';
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, 1500);
+      })
+      .catch(() => {});
   };
 
   return (
@@ -155,7 +184,7 @@ function ImageNodeView({ node, selected, deleteNode, extension }: NodeViewProps)
 
         <div
           contentEditable={false}
-          className="absolute right-2 top-2 flex items-center gap-1 rounded-lg border border-black/10 bg-black/60 p-1 text-white opacity-0 backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100"
+          className="absolute right-2 top-2 flex items-center gap-1 rounded-lg border border-black/10 bg-black/60 p-1 text-[#ffffff] opacity-0 backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100"
         >
           <button
             type="button"
@@ -164,7 +193,7 @@ function ImageNodeView({ node, selected, deleteNode, extension }: NodeViewProps)
               onPreview?.(src, alt);
             }}
             title="放大查看"
-            className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-white/20"
+            className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[#ffffff]/20"
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </button>

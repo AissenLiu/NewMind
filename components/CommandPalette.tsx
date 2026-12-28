@@ -21,6 +21,11 @@ import type { BrainLayer, RecallResultItem } from '@/lib/brain/types';
 import { openContextConnectModal } from '@/components/context/ContextConnectModal';
 import { openSettingsModal } from '@/components/settings/SettingsModal';
 import { openAppUpdater } from '@/lib/updater';
+import { formatTaskGroupDate } from '@/lib/taskDates';
+import { notifyTasksChanged } from '@/lib/notifications';
+import { isImeComposing } from '@/lib/ime';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
+import { usePomodoroActions } from '@/components/PomodoroProvider';
 
 export const OPEN_COMMAND_PALETTE_EVENT = 'newmind:open-command-palette';
 
@@ -46,13 +51,21 @@ const LAYER_BADGE: Record<BrainLayer, string> = {
 };
 
 function layerToRoute(item: RecallResultItem): string {
+  if (item.open_url) {
+    try {
+      const u = new URL(item.open_url, 'http://127.0.0.1');
+      return `${u.pathname}${u.search}`;
+    } catch {
+      if (item.open_url.startsWith('/')) return item.open_url;
+    }
+  }
   switch (item.layer) {
     case 'notes':
       return `/notes?noteId=${encodeURIComponent(item.id)}`;
     case 'kb':
-      return '/knowledge';
+      return `/knowledge?docId=${encodeURIComponent(item.id)}`;
     case 'tasks':
-      return '/';
+      return `/?taskId=${encodeURIComponent(item.id)}`;
     case 'sessions':
       return `/context?sessions=1&sessionId=${encodeURIComponent(item.id)}`;
   }
@@ -62,6 +75,7 @@ export const OPEN_NOTE_EVENT = 'newmind:open-note';
 
 export default function CommandPalette() {
   const router = useRouter();
+  const { closeFocusOverlay } = usePomodoroActions();
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const [open, setOpen] = useState(false);
@@ -84,6 +98,11 @@ export default function CommandPalette() {
     setFeedback(null);
   }, []);
 
+  const closeAndMinimizeFocus = useCallback(() => {
+    close();
+    closeFocusOverlay();
+  }, [close, closeFocusOverlay]);
+
   useEffect(() => {
     const onOpenEvent = () => {
       setOpen(true);
@@ -97,6 +116,7 @@ export default function CommandPalette() {
   // 全局 ⌘K / Ctrl+K（兼容 ⌘O）统一呼出
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       const k = e.key.toLowerCase();
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (k === 'k' || k === 'o')) {
         e.preventDefault();
@@ -105,24 +125,36 @@ export default function CommandPalette() {
           if (!next) {
             setMode('search');
             setQuery('');
+            setQuickInput('');
+            setHits([]);
             setFeedback(null);
           }
           return next;
         });
-      } else if (e.key === 'Escape' && open) {
-        e.preventDefault();
-        close();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerOverlayEscape(() => {
+      close();
+    });
   }, [open, close]);
 
   useEffect(() => {
-    if (open) {
-      window.setTimeout(() => inputRef.current?.focus(), 20);
-    }
+    if (!open) return;
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => window.clearTimeout(timer);
   }, [open, mode]);
+
+  useEffect(() => {
+    if (!open || mode !== 'search') return;
+    const activeEl = document.querySelector('[data-cp-active="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [open, mode, selectedIdx]);
 
   useEffect(() => {
     if (!open || mode !== 'search') return;
@@ -204,7 +236,7 @@ export default function CommandPalette() {
         keywords: '知识库 kb pdf 文档 资料',
         run: () => {
           router.push('/knowledge');
-          close();
+          closeAndMinimizeFocus();
         },
       },
       {
@@ -215,7 +247,7 @@ export default function CommandPalette() {
         keywords: 'ai 连接 上下文 context mcp',
         run: () => {
           router.push('/context');
-          close();
+          closeAndMinimizeFocus();
         },
       },
       {
@@ -226,7 +258,7 @@ export default function CommandPalette() {
         keywords: '对话 会话 sessions ai 历史',
         run: () => {
           router.push('/context?sessions=1');
-          close();
+          closeAndMinimizeFocus();
         },
       },
       {
@@ -236,7 +268,7 @@ export default function CommandPalette() {
         icon: Plug,
         keywords: '接入 mcp connect 连接',
         run: () => {
-          close();
+          closeAndMinimizeFocus();
           openContextConnectModal();
         },
       },
@@ -247,7 +279,7 @@ export default function CommandPalette() {
         icon: Settings,
         keywords: '设置 settings 模型 backup 授权',
         run: () => {
-          close();
+          closeAndMinimizeFocus();
           openSettingsModal('models');
         },
       },
@@ -258,12 +290,12 @@ export default function CommandPalette() {
         icon: RefreshCw,
         keywords: '更新 update upgrade 版本 version',
         run: () => {
-          close();
+          closeAndMinimizeFocus();
           openAppUpdater(true);
         },
       },
     ],
-    [router, close]
+    [router, closeAndMinimizeFocus]
   );
 
   const filteredActions = useMemo(() => {
@@ -282,9 +314,9 @@ export default function CommandPalette() {
         window.dispatchEvent(new CustomEvent(OPEN_NOTE_EVENT, { detail: { noteId: hit.id } }));
       }
       router.push(layerToRoute(hit));
-      close();
+      closeAndMinimizeFocus();
     },
-    [router, close]
+    [router, closeAndMinimizeFocus]
   );
 
   const executeSelected = () => {
@@ -305,13 +337,14 @@ export default function CommandPalette() {
     if (!val) return;
     setSubmitting(true);
     try {
-      const today = new Date().toISOString().slice(0, 10);
+      const todayLabel = formatTaskGroupDate(new Date());
       const res = await fetch('/api/tasks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: val, date: today }),
+        body: JSON.stringify({ text: val, date: todayLabel }),
       });
       if (!res.ok) throw new Error('添加待办失败，请稍后重试');
+      notifyTasksChanged();
       setFeedback('已添加到今日待办');
       setQuickInput('');
       window.setTimeout(close, 900);
@@ -349,6 +382,7 @@ export default function CommandPalette() {
                   setSelectedIdx(0);
                 }}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
                     setSelectedIdx((i) => (combinedCount > 0 ? (i + 1) % combinedCount : 0));
@@ -371,7 +405,13 @@ export default function CommandPalette() {
             </div>
 
             {feedback && (
-              <div className="px-4 py-2 bg-[var(--apple-green-soft)] text-[12px] text-[var(--apple-green)] flex items-center gap-1.5 shrink-0">
+              <div
+                className={`px-4 py-2 text-[12px] flex items-center gap-1.5 shrink-0 ${
+                  /(失败|错误|无法|未|超时|请先)/.test(feedback)
+                    ? 'bg-[var(--apple-red-soft)] text-[var(--apple-red)]'
+                    : 'bg-[var(--apple-green-soft)] text-[var(--apple-green)]'
+                }`}
+              >
                 <Check className="h-3.5 w-3.5" />
                 {feedback}
               </div>
@@ -389,6 +429,7 @@ export default function CommandPalette() {
                       <button
                         key={`${item.layer}-${item.id}`}
                         type="button"
+                        data-cp-active={active ? 'true' : undefined}
                         onMouseEnter={() => setSelectedIdx(idx)}
                         onClick={() => openHit(item)}
                         className={`w-full text-left px-2.5 py-2 rounded-[var(--radius-sm)] flex items-start justify-between gap-3 transition-colors cursor-pointer ${
@@ -428,6 +469,7 @@ export default function CommandPalette() {
                       <button
                         key={act.id}
                         type="button"
+                        data-cp-active={active ? 'true' : undefined}
                         disabled={submitting}
                         onMouseEnter={() => setSelectedIdx(flatIdx)}
                         onClick={() => void act.run()}

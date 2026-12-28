@@ -26,6 +26,7 @@ import ConfirmDialog from '@/components/ConfirmDialog';
 import NotionTipTapEditor from '@/components/notes/NotionTipTapEditor';
 import NoteExplorerPane from '@/components/notes/NoteExplorerPane';
 import { OPEN_NOTE_EVENT, openCommandPalette } from '@/components/CommandPalette';
+import { isImeComposing } from '@/lib/ime';
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -70,6 +71,10 @@ export default function NotesWorkspace() {
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusTitleIdRef = useRef<string | null>(null);
+  const activeNoteIdRef = useRef<string | null>(null);
+  const detailReqIdRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
 
   // Track the exact latest draft so async save responses never overwrite newer edits
   // and beforeunload/unmount flushes always persist the freshest text.
@@ -120,6 +125,13 @@ export default function NotesWorkspace() {
     typingTimerRef.current = setTimeout(() => setIsTypingFocus(false), 2600);
   }, []);
 
+  const resetEditorActionTokens = useCallback(() => {
+    setEnterTitleToken(0);
+    setFocusStartToken(0);
+    setFocusEndToken(0);
+    setJumpToLine(null);
+  }, []);
+
   const folderPaths = useMemo(() => buildFolderPathMap(folders), [folders]);
   const outline = useMemo(() => extractOutline(draftContent), [draftContent]);
 
@@ -138,6 +150,10 @@ export default function NotesWorkspace() {
   }, [activeDetail, activeNoteId, draftContent, draftTitle]);
 
   useEffect(() => {
+    activeNoteIdRef.current = activeNoteId;
+  }, [activeNoteId]);
+
+  useEffect(() => {
     latestDraftRef.current = {
       id: activeDetail && activeDetail.id === activeNoteId ? activeNoteId : null,
       title: draftTitle,
@@ -148,34 +164,75 @@ export default function NotesWorkspace() {
     };
   }, [activeDetail, activeNoteId, draftContent, draftTitle, isDirty]);
 
-  // Flush unsaved edits on page unload or route unmount via keepalive fetch
+  const editorFlushRef = useRef<(() => string | null) | null>(null);
+
+  const flushPendingEditorContent = useCallback((): string | null => {
+    const flushed = editorFlushRef.current?.() ?? null;
+    if (typeof flushed === 'string' && latestDraftRef.current.id) {
+      latestDraftRef.current.content = flushed;
+      latestDraftRef.current.dirty = true;
+    }
+    return flushed;
+  }, []);
+
+  // Flush unsaved edits on visibilitychange / pagehide / beforeunload / route unmount
   useEffect(() => {
-    const flushUnsaved = () => {
+    const KEEPALIVE_MAX_BYTES = 60 * 1024;
+
+    const flushUnsaved = (preferKeepalive: boolean) => {
+      flushPendingEditorContent();
       const snap = latestDraftRef.current;
-      if (!snap.id || !snap.dirty) return;
+      if (!snap.id || !snap.dirty) return false;
+      const body = JSON.stringify({
+        title: snap.title.trim() || '无标题',
+        content: snap.content,
+        folder_id: snap.folder_id,
+        is_pinned: snap.is_pinned,
+      });
+      const byteSize = new Blob([body]).size;
+      const canKeepalive = byteSize <= KEEPALIVE_MAX_BYTES;
       try {
         void fetch(`/api/notes/${snap.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          keepalive: true,
-          body: JSON.stringify({
-            title: snap.title.trim() || '无标题',
-            content: snap.content,
-            folder_id: snap.folder_id,
-            is_pinned: snap.is_pinned,
-          }),
+          ...(preferKeepalive && canKeepalive ? { keepalive: true } : {}),
+          body,
         });
       } catch {
         // ignore
       }
+      return preferKeepalive && !canKeepalive;
     };
 
-    window.addEventListener('beforeunload', flushUnsaved);
-    return () => {
-      window.removeEventListener('beforeunload', flushUnsaved);
-      flushUnsaved();
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const tooLargeForKeepalive = flushUnsaved(true);
+      if (tooLargeForKeepalive || inFlightSaveRef.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
     };
-  }, []);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushUnsaved(false);
+      }
+    };
+
+    const onPageHide = () => {
+      flushUnsaved(true);
+    };
+
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      detailAbortRef.current?.abort();
+      flushUnsaved(false);
+    };
+  }, [flushPendingEditorContent]);
 
   // Auto-resize Notion-style title textarea
   useEffect(() => {
@@ -231,10 +288,21 @@ export default function NotesWorkspace() {
   }, []);
 
   const fetchNoteDetail = useCallback(async (id: string) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const reqId = ++detailReqIdRef.current;
+
     try {
-      const detailRes = await fetch(`/api/notes/${id}`);
+      const detailRes = await fetch(`/api/notes/${id}`, { signal: controller.signal });
+      if (controller.signal.aborted || detailReqIdRef.current !== reqId) return;
+      if (activeNoteIdRef.current !== id) return;
+
       if (detailRes.ok) {
         const detail = (await detailRes.json()) as NoteDetail;
+        if (controller.signal.aborted || detailReqIdRef.current !== reqId) return;
+        if (activeNoteIdRef.current !== id) return;
+
         setActiveDetail(detail);
         setDraftTitle(
           (detail.title === '无标题' || detail.title === '未命名笔记') && !detail.content.trim()
@@ -242,11 +310,17 @@ export default function NotesWorkspace() {
             : detail.title
         );
         setDraftContent(detail.content);
+      } else {
+        showToast('加载笔记内容失败', 'error');
       }
     } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return;
       console.error(e);
+      if (detailReqIdRef.current === reqId) {
+        showToast('加载笔记内容失败', 'error');
+      }
     }
-  }, []);
+  }, [showToast]);
 
   // Initial bootstrap
   useEffect(() => {
@@ -302,7 +376,10 @@ export default function NotesWorkspace() {
     setIsScrolled(false);
     setIsTypingFocus(false);
     setActiveOutlineIdx(0);
+    resetEditorActionTokens();
     if (!activeNoteId) {
+      detailAbortRef.current?.abort();
+      detailReqIdRef.current += 1;
       setActiveDetail(null);
       setDraftTitle('');
       setDraftContent('');
@@ -311,7 +388,7 @@ export default function NotesWorkspace() {
     // Skip re-fetching if we just created this exact note locally
     if (activeDetail?.id === activeNoteId) return;
     void fetchNoteDetail(activeNoteId);
-  }, [activeDetail?.id, activeNoteId, fetchNoteDetail]);
+  }, [activeDetail?.id, activeNoteId, fetchNoteDetail, resetEditorActionTokens]);
 
   const saveCurrentNote = useCallback(
     async ({
@@ -320,81 +397,98 @@ export default function NotesWorkspace() {
     }: {
       force?: boolean;
       patchOverride?: Partial<Pick<NoteRecord, 'is_pinned' | 'folder_id'>>;
-    } = {}) => {
-      if (!activeNoteId || !activeDetail || activeDetail.id !== activeNoteId) return true;
-      if (!force && !patchOverride && !isDirty) return true;
-
-      const sentId = activeNoteId;
-      const sentTitle = draftTitle.trim() || '无标题';
-      const sentContent = draftContent;
-
-      try {
-        setIsSaving(true);
-        setTransientSaveState('saving');
-        const res = await fetch(`/api/notes/${sentId}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: sentTitle,
-            content: sentContent,
-            folder_id:
-              patchOverride?.folder_id !== undefined
-                ? patchOverride.folder_id
-                : activeDetail.folder_id,
-            is_pinned:
-              patchOverride?.is_pinned !== undefined
-                ? patchOverride.is_pinned
-                : activeDetail.is_pinned,
-          }),
-        });
-        const data = (await res.json()) as NoteDetail & { error?: string };
-        if (!res.ok) throw new Error(data?.error || '保存失败');
-
-        // Only update activeDetail baseline if we're still on the same note;
-        // NEVER overwrite draftTitle / draftContent so mid-flight typing is never clobbered.
-        if (latestDraftRef.current.id === sentId) {
-          setActiveDetail(data);
+    } = {}): Promise<boolean> => {
+      flushPendingEditorContent();
+      if (inFlightSaveRef.current) {
+        const prevOk = await inFlightSaveRef.current;
+        if (!prevOk && !force && !patchOverride) {
+          return false;
         }
+        flushPendingEditorContent();
+      }
 
-        setNotes((prev) =>
-          sortNotes(
-            prev.map((n) =>
-              n.id === data.id
-                ? {
-                    ...n,
-                    title: data.title,
-                    content: data.content,
-                    folder_id: data.folder_id,
-                    is_pinned: data.is_pinned,
-                    word_count: data.word_count,
-                    tags: data.tags,
-                    updated_at: data.updated_at,
-                  }
-                : n
+      const snap = latestDraftRef.current;
+      const sentId = snap.id;
+      if (!sentId || sentId !== activeNoteIdRef.current) return true;
+      if (!force && !patchOverride && !snap.dirty) return true;
+
+      const sentTitle = snap.title.trim() || '无标题';
+      const sentContent = snap.content;
+      const sentFolderId =
+        patchOverride?.folder_id !== undefined ? patchOverride.folder_id : snap.folder_id;
+      const sentPinned =
+        patchOverride?.is_pinned !== undefined ? patchOverride.is_pinned : snap.is_pinned;
+
+      const run = (async (): Promise<boolean> => {
+        try {
+          setIsSaving(true);
+          setTransientSaveState('saving');
+          const res = await fetch(`/api/notes/${sentId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: sentTitle,
+              content: sentContent,
+              folder_id: sentFolderId,
+              is_pinned: sentPinned,
+            }),
+          });
+          const data = (await res.json()) as NoteDetail & { error?: string };
+          if (!res.ok) throw new Error(data?.error || '保存失败');
+
+          // Only update activeDetail baseline if we're still on the same note;
+          // NEVER overwrite draftTitle / draftContent so mid-flight typing is never clobbered.
+          if (latestDraftRef.current.id === sentId) {
+            setActiveDetail(data);
+            const stillSameDraft =
+              (latestDraftRef.current.title.trim() || '无标题') === sentTitle &&
+              latestDraftRef.current.content === sentContent;
+            if (stillSameDraft) {
+              latestDraftRef.current.dirty = false;
+            }
+          }
+
+          setNotes((prev) =>
+            sortNotes(
+              prev.map((n) =>
+                n.id === data.id
+                  ? {
+                      ...n,
+                      title: data.title,
+                      content: data.content,
+                      folder_id: data.folder_id,
+                      is_pinned: data.is_pinned,
+                      word_count: data.word_count,
+                      tags: data.tags,
+                      updated_at: data.updated_at,
+                    }
+                  : n
+              )
             )
-          )
-        );
+          );
 
-        setTransientSaveState('saved');
-        return true;
-      } catch (e) {
-        console.error(e);
-        setTransientSaveState('error');
-        showToast(e instanceof Error ? e.message : '保存失败', 'error');
-        return false;
+          setTransientSaveState('saved');
+          return true;
+        } catch (e) {
+          console.error(e);
+          setTransientSaveState('error');
+          showToast(e instanceof Error ? e.message : '保存失败', 'error');
+          return false;
+        } finally {
+          setIsSaving(false);
+        }
+      })();
+
+      inFlightSaveRef.current = run;
+      try {
+        return await run;
       } finally {
-        setIsSaving(false);
+        if (inFlightSaveRef.current === run) {
+          inFlightSaveRef.current = null;
+        }
       }
     },
-    [
-      activeDetail,
-      activeNoteId,
-      draftContent,
-      draftTitle,
-      isDirty,
-      setTransientSaveState,
-      showToast,
-    ]
+    [flushPendingEditorContent, setTransientSaveState, showToast]
   );
 
   // Debounced auto-save (800ms)
@@ -409,21 +503,26 @@ export default function NotesWorkspace() {
   const openNote = useCallback(
     async (id: string) => {
       if (id === activeNoteId) return;
-      if (activeNoteId && isDirty) {
-        await saveCurrentNote();
+      flushPendingEditorContent();
+      if (activeNoteId && (isDirty || latestDraftRef.current.dirty || inFlightSaveRef.current)) {
+        const saved = await saveCurrentNote();
+        if (!saved) return;
       }
+      resetEditorActionTokens();
       setActiveDetail(null);
       setActiveNoteId(id);
       setSaveState('idle');
       setMoreMenuOpen(false);
     },
-    [activeNoteId, isDirty, saveCurrentNote]
+    [activeNoteId, flushPendingEditorContent, isDirty, resetEditorActionTokens, saveCurrentNote]
   );
 
   const handleCreateNote = useCallback(
     async (folderId?: string | null, customTitle?: string) => {
-      if (activeNoteId && isDirty) {
-        await saveCurrentNote();
+      flushPendingEditorContent();
+      if (activeNoteId && (isDirty || latestDraftRef.current.dirty || inFlightSaveRef.current)) {
+        const saved = await saveCurrentNote();
+        if (!saved) return;
       }
       try {
         const res = await fetch('/api/notes', {
@@ -438,6 +537,9 @@ export default function NotesWorkspace() {
         const created = (await res.json()) as NoteDetail & { error?: string };
         if (!res.ok) throw new Error(created?.error || '创建失败');
 
+        detailAbortRef.current?.abort();
+        detailReqIdRef.current += 1;
+        resetEditorActionTokens();
         pendingFocusTitleIdRef.current = created.id;
         setNotes((prev) => sortNotes([created, ...prev]));
         setActiveNoteId(created.id);
@@ -450,7 +552,14 @@ export default function NotesWorkspace() {
         showToast(e instanceof Error ? e.message : '创建笔记失败', 'error');
       }
     },
-    [activeNoteId, isDirty, saveCurrentNote, showToast]
+    [
+      activeNoteId,
+      flushPendingEditorContent,
+      isDirty,
+      resetEditorActionTokens,
+      saveCurrentNote,
+      showToast,
+    ]
   );
 
   const handleTogglePinNote = useCallback(
@@ -525,8 +634,16 @@ export default function NotesWorkspace() {
       const res = await fetch(`/api/notes/folders/${folderToDelete.id}`, { method: 'DELETE' });
       if (!res.ok && res.status !== 204) throw new Error('删除文件夹失败');
       setFolderToDelete(null);
-      await fetchMeta();
-      if (activeNoteId) void fetchNoteDetail(activeNoteId);
+      const { notes: refreshedNotes } = await fetchMeta();
+      // Preserve unsaved draft by only syncing folder_id on activeDetail instead of re-fetching content
+      if (activeNoteIdRef.current) {
+        const refreshed = refreshedNotes.find((n) => n.id === activeNoteIdRef.current);
+        if (refreshed) {
+          setActiveDetail((prev) =>
+            prev && prev.id === refreshed.id ? { ...prev, folder_id: refreshed.folder_id } : prev
+          );
+        }
+      }
       showToast('已删除文件夹，笔记已保留');
     } catch (e) {
       showToast(e instanceof Error ? e.message : '删除文件夹失败', 'error');
@@ -580,6 +697,9 @@ export default function NotesWorkspace() {
       const remaining = notes.filter((n) => n.id !== deletedId);
       setNotes(remaining);
       if (deletedId === activeNoteId) {
+        detailAbortRef.current?.abort();
+        detailReqIdRef.current += 1;
+        resetEditorActionTokens();
         setActiveDetail(null);
         setActiveNoteId(remaining[0]?.id ?? null);
       }
@@ -994,7 +1114,7 @@ export default function NotesWorkspace() {
                     handleTypingActivity();
                   }}
                   onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
+                    if (isImeComposing(e)) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       setEnterTitleToken((t) => t + 1);
@@ -1026,6 +1146,7 @@ export default function NotesWorkspace() {
                     focusStartRequest={focusStartToken}
                     focusEndRequest={focusEndToken}
                     jumpToLine={jumpToLine}
+                    flushRef={editorFlushRef}
                   />
                 </div>
               </div>
@@ -1042,7 +1163,7 @@ export default function NotesWorkspace() {
                         key={`${item.line}-${idx}`}
                         className={`block h-[2px] rounded-full transition-all ${
                           isCurrent
-                            ? 'bg-gray-800 dark:bg-gray-200'
+                            ? 'bg-gray-800'
                             : 'bg-gray-300/75 group-hover/toc:bg-gray-400'
                         } ${item.level === 1 ? 'w-4' : item.level === 2 ? 'w-3' : 'w-2'}`}
                       />

@@ -131,7 +131,7 @@ export default function KnowledgeDetailHeader({
           <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" />
 
           {/* 知识库下拉切换器 (KBSwitcherDropdown) */}
-          <div className="relative" ref={switcherRef}>
+          <div className="relative min-w-0" ref={switcherRef}>
             <button
               type="button"
               onClick={() => setSwitcherOpen((v) => !v)}

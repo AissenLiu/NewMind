@@ -183,6 +183,7 @@ type DocumentListViewProps = {
   onOpenSourceFile: (doc: EnrichedKnowledge, action?: 'open' | 'reveal') => void;
   onAssignTag: (docId: string, tagId: string) => void;
   onCreateTag: (name: string) => Promise<void>;
+  onDeleteTag?: (tagId: string) => Promise<void>;
   onMoveDoc: (doc: EnrichedKnowledge) => void;
   onReparseDoc: (docId: string) => void;
   onDeleteDoc: (doc: EnrichedKnowledge) => void;
@@ -207,6 +208,7 @@ export default function DocumentListView({
   onOpenSourceFile,
   onAssignTag,
   onCreateTag,
+  onDeleteTag,
   onMoveDoc,
   onReparseDoc,
   onDeleteDoc,
@@ -219,11 +221,12 @@ export default function DocumentListView({
   const someSelected = docs.some((d) => selectedSet.has(d.id)) && !allSelected;
 
   return (
-    <div className="flex w-full flex-col pt-1" role="table" aria-label="文档列表">
+    <div className="w-full overflow-x-auto">
+    <div className="flex min-w-[520px] w-full flex-col pt-1" role="table" aria-label="文档列表">
       {/* WeKnora 风格吸顶表头 */}
       <div
         role="row"
-        className="sticky top-0 z-10 grid h-10 grid-cols-[28px_minmax(0,1fr)_minmax(140px,22%)_104px_34px] items-center gap-x-3 bg-[var(--surface-canvas)] px-2 text-[12px] font-medium text-gray-400"
+        className="sticky top-0 z-10 grid h-10 grid-cols-[28px_minmax(180px,1fr)_minmax(110px,22%)_96px_34px] items-center gap-x-3 bg-[var(--surface-canvas)] px-2 text-[12px] font-medium text-gray-400"
       >
         <div role="columnheader" className="flex items-center justify-center">
           <input
@@ -261,7 +264,7 @@ export default function DocumentListView({
               <div
                 role="row"
                 onClick={() => onOpenPreview(doc)}
-                className={`group grid min-h-[64px] cursor-pointer grid-cols-[28px_minmax(0,1fr)_minmax(140px,22%)_104px_34px] items-center gap-x-3 rounded-xl px-2 py-2.5 transition-colors ${
+                className={`group grid min-h-[64px] cursor-pointer grid-cols-[28px_minmax(180px,1fr)_minmax(110px,22%)_96px_34px] items-center gap-x-3 rounded-xl px-2 py-2.5 transition-colors ${
                   isSelected
                     ? 'bg-[var(--surface-sidebar-active)]'
                     : isChunkOpen || isMenuOpen
@@ -364,6 +367,7 @@ export default function DocumentListView({
                     currentTagId={doc.tag_id}
                     onAssignTag={(tagId) => onAssignTag(doc.id, tagId)}
                     onCreateTag={onCreateTag}
+                    onDeleteTag={onDeleteTag}
                   />
                 </div>
 
@@ -566,7 +570,7 @@ export default function DocumentListView({
                       <button
                         type="button"
                         onClick={() => openSettingsModal('models')}
-                        className="inline-flex items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-800 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-medium text-[#ffffff] hover:bg-red-800 cursor-pointer"
                       >
                         <Settings className="h-3 w-3" />
                         去检查语义搜索模型配置
@@ -579,6 +583,7 @@ export default function DocumentListView({
           );
         })}
       </div>
+    </div>
     </div>
   );
 }

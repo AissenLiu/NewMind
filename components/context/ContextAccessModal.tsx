@@ -22,6 +22,8 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { isImeComposing } from '@/lib/ime';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 import type {
   BrainLayer,
   BrainProjectSummary,
@@ -156,14 +158,9 @@ export default function ContextAccessModal() {
 
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return registerOverlayEscape(() => {
+      close();
+    });
   }, [open, close]);
 
   const patchPolicy = async (
@@ -373,7 +370,7 @@ export default function ContextAccessModal() {
                 className={`flex h-7 w-7 items-center justify-center rounded-lg shrink-0 ${
                   policy && !policy.mcp_enabled
                     ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                    : 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                    : 'bg-gray-900 text-white'
                 }`}
               >
                 {policy && !policy.mcp_enabled ? (
@@ -444,7 +441,7 @@ export default function ContextAccessModal() {
               <Lock className="h-3.5 w-3.5" />
               <span>隐私与屏蔽</span>
               {privacyRuleCount > 0 && (
-                <span className="rounded-full bg-black/6 dark:bg-white/10 px-1.5 py-0 text-[10px] font-mono tabular-nums text-gray-500">
+                <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 py-0 text-[10px] font-mono tabular-nums text-gray-500">
                   {privacyRuleCount}
                 </span>
               )}
@@ -553,11 +550,11 @@ export default function ContextAccessModal() {
                           )
                         }
                         className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                          enabled ? 'bg-gray-900 dark:bg-white' : 'bg-gray-300 dark:bg-gray-700'
+                          enabled ? 'bg-gray-900' : 'bg-gray-300'
                         }`}
                       >
                         <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white dark:bg-gray-900 transition-transform ${
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
                             enabled ? 'translate-x-[18px]' : 'translate-x-[3px]'
                           }`}
                         />
@@ -608,7 +605,7 @@ export default function ContextAccessModal() {
                             }
                             className={`rounded-xl border p-3 text-left transition-all cursor-pointer space-y-1 ${
                               active
-                                ? 'border-gray-900 bg-gray-900/[0.04] dark:border-white dark:bg-white/[0.06]'
+                                ? 'border-gray-900 bg-gray-900/[0.04]'
                                 : 'border-[var(--border-hairline)] bg-[var(--surface-elevated)] hover:border-gray-400/50'
                             }`}
                           >
@@ -617,7 +614,7 @@ export default function ContextAccessModal() {
                                 {m.title}
                               </span>
                               {active && (
-                                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-gray-900 text-white dark:bg-white dark:text-gray-900">
+                                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-gray-900 text-white">
                                   <Check className="h-2.5 w-2.5" />
                                 </span>
                               )}
@@ -695,7 +692,7 @@ export default function ContextAccessModal() {
                                     selected
                                       ? policy.project_scope_mode === 'denylist'
                                         ? 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-400'
-                                        : 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900'
+                                        : 'border-gray-900 bg-gray-900 text-white'
                                       : 'border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-gray-600 hover:text-gray-900'
                                   }`}
                                 >
@@ -757,11 +754,11 @@ export default function ContextAccessModal() {
                     )
                   }
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    redactPii ? 'bg-gray-900 dark:bg-white' : 'bg-gray-300 dark:bg-gray-700'
+                    redactPii ? 'bg-gray-900' : 'bg-gray-300'
                   }`}
                 >
                   <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white dark:bg-gray-900 transition-transform ${
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
                       redactPii ? 'translate-x-[18px]' : 'translate-x-[3px]'
                     }`}
                   />
@@ -788,7 +785,7 @@ export default function ContextAccessModal() {
                         <button
                           type="button"
                           onClick={() => removeBlockedTag(tag)}
-                          className="p-0.5 rounded-full text-gray-400 hover:text-gray-900 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          className="p-0.5 rounded-full text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                           aria-label={`移除标签 ${tag}`}
                         >
                           <X className="h-3 w-3" />
@@ -802,6 +799,7 @@ export default function ContextAccessModal() {
                     value={newTagInput}
                     onChange={(e) => setNewTagInput(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         addBlockedTag();
@@ -841,7 +839,7 @@ export default function ContextAccessModal() {
                         <button
                           type="button"
                           onClick={() => removeCustomTerm(term)}
-                          className="p-0.5 rounded-full text-gray-400 hover:text-gray-900 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          className="p-0.5 rounded-full text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                           aria-label={`移除敏感词 ${term}`}
                         >
                           <X className="h-3 w-3" />
@@ -855,6 +853,7 @@ export default function ContextAccessModal() {
                     value={newTermInput}
                     onChange={(e) => setNewTermInput(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         addCustomTerm();
@@ -913,6 +912,7 @@ export default function ContextAccessModal() {
                     value={newPathInput}
                     onChange={(e) => setNewPathInput(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         addBlockedPath();

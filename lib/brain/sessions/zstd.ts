@@ -134,7 +134,8 @@ export function decompressSingleZstdFrame(
 class ByteLineSplitter {
   private readonly maxLineBytes: number;
   private readonly onLine: (line: string) => boolean | void;
-  private pending: Buffer | null = null;
+  private pendingChunks: Buffer[] = [];
+  private pendingBytes = 0;
   private overflowed = false;
   private stopped = false;
 
@@ -145,6 +146,11 @@ class ByteLineSplitter {
 
   get isStopped(): boolean {
     return this.stopped;
+  }
+
+  private resetPending(): void {
+    this.pendingChunks = [];
+    this.pendingBytes = 0;
   }
 
   push(chunk: Uint8Array): boolean {
@@ -159,12 +165,13 @@ class ByteLineSplitter {
       if (nl === -1) {
         const tail = buf.subarray(start);
         if (!this.overflowed) {
-          const nextLen = (this.pending?.length ?? 0) + tail.length;
+          const nextLen = this.pendingBytes + tail.length;
           if (nextLen > this.maxLineBytes) {
-            this.pending = null;
+            this.resetPending();
             this.overflowed = true;
           } else {
-            this.pending = this.pending ? Buffer.concat([this.pending, tail]) : Buffer.from(tail);
+            this.pendingChunks.push(Buffer.from(tail));
+            this.pendingBytes = nextLen;
           }
         }
         break;
@@ -175,18 +182,19 @@ class ByteLineSplitter {
 
       if (this.overflowed) {
         this.overflowed = false;
-        this.pending = null;
+        this.resetPending();
         continue;
       }
 
       let lineBuf: Buffer;
-      if (this.pending) {
-        if (this.pending.length + segment.length > this.maxLineBytes) {
-          this.pending = null;
+      if (this.pendingBytes > 0) {
+        if (this.pendingBytes + segment.length > this.maxLineBytes) {
+          this.resetPending();
           continue;
         }
-        lineBuf = Buffer.concat([this.pending, segment]);
-        this.pending = null;
+        this.pendingChunks.push(segment);
+        lineBuf = Buffer.concat(this.pendingChunks, this.pendingBytes + segment.length);
+        this.resetPending();
       } else {
         if (segment.length > this.maxLineBytes) continue;
         lineBuf = segment;
@@ -204,12 +212,16 @@ class ByteLineSplitter {
   }
 
   flush(): void {
-    if (this.stopped || this.overflowed || !this.pending || this.pending.length === 0) {
-      this.pending = null;
+    if (this.stopped || this.overflowed || this.pendingBytes === 0) {
+      this.resetPending();
       return;
     }
-    const line = this.pending.toString('utf8').trim();
-    this.pending = null;
+    const lineBuf =
+      this.pendingChunks.length === 1
+        ? this.pendingChunks[0]
+        : Buffer.concat(this.pendingChunks, this.pendingBytes);
+    const line = lineBuf.toString('utf8').trim();
+    this.resetPending();
     if (line) {
       this.onLine(line);
     }
@@ -242,32 +254,48 @@ export async function scanLinesStreaming(
       return;
     }
 
-    let pending: Buffer = Buffer.alloc(0);
+    // 使用指数扩容缓冲区避免大帧读取时重复 Buffer.concat 导致 O(N^2) 拷贝
+    let pending: Buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES * 2);
+    let pendingLen = 0;
     let offset = 0;
     let totalDecompressed = 0;
 
     while (!splitter.isStopped && totalDecompressed < maxDecompressedBytes) {
       const { bytesRead } = await fh.read(chunkBuf, 0, chunkBuf.length, null);
       if (bytesRead > 0) {
-        const fresh = chunkBuf.subarray(0, bytesRead);
-        if (offset === pending.length) {
-          pending = Buffer.from(fresh);
+        const unread = pendingLen - offset;
+        if (unread === 0) {
           offset = 0;
-        } else if (offset > 0) {
-          pending = Buffer.concat([pending.subarray(offset), fresh]);
+          pendingLen = 0;
+        } else if (offset > 0 && pendingLen + bytesRead > pending.length) {
+          pending.copy(pending, 0, offset, pendingLen);
           offset = 0;
-        } else {
-          pending = Buffer.concat([pending, fresh]);
+          pendingLen = unread;
         }
+
+        if (pendingLen + bytesRead > pending.length) {
+          let nextCap = Math.max(pending.length * 2, pendingLen + bytesRead);
+          const nextBuf = Buffer.allocUnsafe(nextCap);
+          if (pendingLen > offset) {
+            pending.copy(nextBuf, 0, offset, pendingLen);
+          }
+          pendingLen -= offset;
+          offset = 0;
+          pending = nextBuf;
+        }
+
+        chunkBuf.copy(pending, pendingLen, 0, bytesRead);
+        pendingLen += bytesRead;
       }
 
+      const activeView = pending.subarray(0, pendingLen);
       let progressed = false;
       while (
-        offset < pending.length &&
+        offset < pendingLen &&
         !splitter.isStopped &&
         totalDecompressed < maxDecompressedBytes
       ) {
-        const info = inspectZstdFrame(pending, offset);
+        const info = inspectZstdFrame(activeView, offset);
         if (info.status === 'incomplete') {
           break;
         }
@@ -277,7 +305,7 @@ export async function scanLinesStreaming(
         }
 
         progressed = true;
-        const frameSlice = pending.subarray(offset, offset + info.length);
+        const frameSlice = activeView.subarray(offset, offset + info.length);
         offset += info.length;
 
         if (info.kind === 'skippable') {
@@ -304,7 +332,7 @@ export async function scanLinesStreaming(
         break;
       }
 
-      if (!progressed && pending.length - offset > DEFAULT_MAX_DECOMPRESSED_BYTES) {
+      if (!progressed && pendingLen - offset > DEFAULT_MAX_DECOMPRESSED_BYTES) {
         break;
       }
     }

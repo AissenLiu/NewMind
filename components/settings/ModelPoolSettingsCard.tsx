@@ -25,6 +25,7 @@ import type {
   RemoteModelItem,
 } from '@/lib/models/registry';
 import type { EngineRuntimeStatus } from '@/lib/weknora/types';
+import ConfirmDialog from '@/components/ConfirmDialog';
 
 type ProviderDto = {
   id: string;
@@ -118,6 +119,11 @@ export default function ModelPoolSettingsCard() {
   const [savingScene, setSavingScene] = useState<AiScene | null>(null);
   const [discoveringOllama, setDiscoveringOllama] = useState(false);
   const [showAdvancedModels, setShowAdvancedModels] = useState(false);
+  const [pendingDeleteProvider, setPendingDeleteProvider] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [deletingProvider, setDeletingProvider] = useState(false);
 
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const notify = (text: string, isError = false) => {
@@ -309,12 +315,30 @@ export default function ModelPoolSettingsCard() {
     }
   };
 
-  const handleDeleteProvider = async (id: string, name: string) => {
-    if (!window.confirm(`确定移除「${name}」吗？相关模型配置会一并清空。`)) return;
-    const res = await fetch(`/api/models?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (res.ok) {
+  const handleDeleteProvider = (id: string, name: string) => {
+    setPendingDeleteProvider({ id, name });
+  };
+
+  const confirmDeleteProvider = async () => {
+    if (!pendingDeleteProvider) return;
+    setDeletingProvider(true);
+    try {
+      const res = await fetch(
+        `/api/models?id=${encodeURIComponent(pendingDeleteProvider.id)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error || '移除服务商失败');
+      }
+      const deletedName = pendingDeleteProvider.name;
+      setPendingDeleteProvider(null);
       await load();
-      notify(`已移除「${name}」`);
+      notify(`已移除「${deletedName}」`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '移除服务商失败', true);
+    } finally {
+      setDeletingProvider(false);
     }
   };
 
@@ -466,7 +490,7 @@ export default function ModelPoolSettingsCard() {
         {editing && (
           <form
             onSubmit={handleSaveProvider}
-            className="rounded-xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-inspector)] p-4 space-y-4"
+            className="rounded-xl border border-gray-900/15 bg-[var(--surface-inspector)] p-4 space-y-4"
           >
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-semibold text-gray-900">
@@ -568,7 +592,7 @@ export default function ModelPoolSettingsCard() {
                   {editing.selectedModels.map((m) => (
                     <span
                       key={m}
-                      className="inline-flex items-center gap-1 rounded-md bg-gray-900 text-white dark:bg-white dark:text-gray-900 px-2 py-0.5 font-mono text-[11px]"
+                      className="inline-flex items-center gap-1 rounded-md bg-gray-900 text-white px-2 py-0.5 font-mono text-[11px]"
                     >
                       {m}
                       <button
@@ -611,7 +635,7 @@ export default function ModelPoolSettingsCard() {
                           onClick={() => setModelCatFilter(cat)}
                           className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
                             modelCatFilter === cat
-                              ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                              ? 'bg-gray-900 text-white'
                               : 'text-gray-500 hover:text-gray-900'
                           }`}
                         >
@@ -645,7 +669,7 @@ export default function ModelPoolSettingsCard() {
                                 onChange={() => toggleModelSelection(m.id)}
                                 className="rounded accent-gray-900 shrink-0"
                               />
-                              <span className="font-mono text-gray-800 dark:text-gray-100 truncate">
+                              <span className="font-mono text-gray-800 truncate">
                                 {m.id}
                               </span>
                             </span>
@@ -668,6 +692,7 @@ export default function ModelPoolSettingsCard() {
                   value={customModelInput}
                   onChange={(e) => setCustomModelInput(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       addCustomModel();
@@ -924,6 +949,19 @@ export default function ModelPoolSettingsCard() {
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteProvider)}
+        title={pendingDeleteProvider ? `移除「${pendingDeleteProvider.name}」？` : '移除服务商？'}
+        description="移除后，绑定到该服务商的对话、语义搜索、排序与视觉模型配置将一并清空。"
+        confirmText="确认移除"
+        destructive
+        busy={deletingProvider}
+        onCancel={() => {
+          if (!deletingProvider) setPendingDeleteProvider(null);
+        }}
+        onConfirm={() => void confirmDeleteProvider()}
+      />
     </div>
   );
 }

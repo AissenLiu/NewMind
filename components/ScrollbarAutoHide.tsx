@@ -11,7 +11,25 @@ const SCROLLING_CLASS = 'is-scrolling';
  */
 export default function ScrollbarAutoHide() {
   useEffect(() => {
-    const timers = new Map<Element, number>();
+    const deadlines = new Map<Element, number>();
+    let sweepTimer: number | null = null;
+
+    const ensureSweeper = () => {
+      if (sweepTimer !== null) return;
+      sweepTimer = window.setInterval(() => {
+        const now = Date.now();
+        for (const [el, expireAt] of deadlines.entries()) {
+          if (now >= expireAt || !el.isConnected) {
+            el.classList.remove(SCROLLING_CLASS);
+            deadlines.delete(el);
+          }
+        }
+        if (deadlines.size === 0 && sweepTimer !== null) {
+          window.clearInterval(sweepTimer);
+          sweepTimer = null;
+        }
+      }, 250);
+    };
 
     const handleScroll = (event: Event) => {
       const target =
@@ -22,17 +40,8 @@ export default function ScrollbarAutoHide() {
         target.classList.add(SCROLLING_CLASS);
       }
 
-      const existingTimer = timers.get(target);
-      if (existingTimer !== undefined) {
-        window.clearTimeout(existingTimer);
-      }
-
-      const nextTimer = window.setTimeout(() => {
-        target.classList.remove(SCROLLING_CLASS);
-        timers.delete(target);
-      }, HIDE_DELAY_MS);
-
-      timers.set(target, nextTimer);
+      deadlines.set(target, Date.now() + HIDE_DELAY_MS);
+      ensureSweeper();
     };
 
     document.addEventListener('scroll', handleScroll, {
@@ -42,11 +51,14 @@ export default function ScrollbarAutoHide() {
 
     return () => {
       document.removeEventListener('scroll', handleScroll, true);
-      timers.forEach((timerId, el) => {
-        window.clearTimeout(timerId);
+      if (sweepTimer !== null) {
+        window.clearInterval(sweepTimer);
+        sweepTimer = null;
+      }
+      deadlines.forEach((_expireAt, el) => {
         el.classList.remove(SCROLLING_CLASS);
       });
-      timers.clear();
+      deadlines.clear();
     };
   }, []);
 

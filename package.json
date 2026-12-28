@@ -8,6 +8,8 @@
     "build:desktop-web": "npm run build && node scripts/prepare-standalone.mjs",
     "start": "next start",
     "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --import ./scripts/test-loader.mjs --test \"lib/brain/sessions/__tests__/*.test.ts\"",
     "clean": "next clean",
     "kb:build-engine": "node scripts/build-weknora-lite.mjs",
     "tauri:dev": "tauri dev",

@@ -12,6 +12,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 import {
   APP_FALLBACK_VERSION,
   OPEN_UPDATER_EVENT,
@@ -196,15 +197,11 @@ export default function AppUpdater() {
 
   // Escape 关闭弹窗（下载/安装阶段禁止误触关闭）
   useEffect(() => {
-    if (!modalOpen || isBusy) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setModalOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    if (!modalOpen) return;
+    return registerOverlayEscape(() => {
+      if (isBusy) return;
+      setModalOpen(false);
+    });
   }, [modalOpen, isBusy]);
 
   const handleSkipVersion = () => {
@@ -222,7 +219,7 @@ export default function AppUpdater() {
         <div className="fixed bottom-4 right-4 z-[90] w-[320px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 shadow-xl animate-apple-sheet">
           <div className="flex items-start justify-between gap-2.5">
             <div className="flex items-start gap-2.5 min-w-0">
-              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gray-900 text-white dark:bg-white dark:text-gray-900">
+              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gray-900 text-white">
                 <Sparkles className="h-3.5 w-3.5" />
               </span>
               <div className="min-w-0">
@@ -283,7 +280,7 @@ export default function AppUpdater() {
           >
             <header className="h-13 px-5 border-b border-[var(--border-hairline)] bg-[var(--surface-elevated)] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white dark:bg-white dark:text-gray-900">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white">
                   <ArrowDownToLine className="h-3.5 w-3.5" />
                 </span>
                 <h2
@@ -356,7 +353,7 @@ export default function AppUpdater() {
                   </div>
 
                   {updateInfo.body && (
-                    <div className="max-h-52 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-3.5 text-[12px] text-gray-600 prose prose-sm dark:prose-invert max-w-none">
+                    <div className="max-h-52 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-inspector)] p-3.5 text-[12px] text-gray-600 prose prose-sm max-w-none">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>
                         {updateInfo.body}
                       </ReactMarkdown>
@@ -384,7 +381,7 @@ export default function AppUpdater() {
                       </div>
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
                         <div
-                          className={`h-full rounded-full bg-gray-900 dark:bg-white transition-all duration-200 ${
+                          className={`h-full rounded-full bg-gray-900 transition-all duration-200 ${
                             progress?.percent == null ? 'w-1/2 animate-pulse' : ''
                           }`}
                           style={

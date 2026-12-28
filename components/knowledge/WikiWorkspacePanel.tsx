@@ -28,9 +28,21 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import { openSettingsModal } from '@/components/settings/SettingsModal';
-import WikiGraphCanvas, { getWikiTypeMeta } from '@/components/knowledge/WikiGraphCanvas';
+import { getWikiTypeMeta } from '@/components/knowledge/WikiGraphCanvas';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
+
+const WikiGraphCanvas = dynamic(() => import('@/components/knowledge/WikiGraphCanvas'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-full w-full items-center justify-center text-[12px] text-gray-400">
+      <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
+      加载知识图谱中...
+    </div>
+  ),
+});
 import type {
   EnrichedKnowledgeBase,
   WeKnoraWikiGraphData,
@@ -156,6 +168,7 @@ export default function WikiWorkspacePanel({
   const [newPageSummary, setNewPageSummary] = useState('');
   const [newPageContent, setNewPageContent] = useState('');
   const [creatingPage, setCreatingPage] = useState(false);
+  const [createPageError, setCreatePageError] = useState<string | null>(null);
 
   // 搜索输入 300ms 防抖
   useEffect(() => {
@@ -275,15 +288,26 @@ export default function WikiWorkspacePanel({
     void loadWikiPagesAndStats({ silent: true, includeGraph: false });
   }, [debouncedQuery, typeFilter, wikiEnabled, loadWikiPagesAndStats]);
 
-  // 后台编译 Wiki 时自动轮询刷新进度、词条与图谱
+  // 后台编译 Wiki 时自动轮询刷新进度、词条与图谱（隐藏页签或编辑词条时暂停）
   const isCompilingActive = Boolean(stats?.is_active || (stats?.pending_tasks ?? 0) > 0);
   useEffect(() => {
     if (!wikiEnabled || !isCompilingActive) return;
     const timer = setInterval(() => {
+      if (document.hidden || isEditing) return;
       void loadWikiPagesAndStats({ silent: true, includeGraph: true });
     }, 4500);
     return () => clearInterval(timer);
-  }, [wikiEnabled, isCompilingActive, loadWikiPagesAndStats]);
+  }, [wikiEnabled, isCompilingActive, isEditing, loadWikiPagesAndStats]);
+
+  useEffect(() => {
+    if (!showCreatePage) return;
+    return registerOverlayEscape(() => {
+      if (!creatingPage) {
+        setShowCreatePage(false);
+        setCreatePageError(null);
+      }
+    });
+  }, [showCreatePage, creatingPage]);
 
   const loadPageDetail = useCallback(
     async (slug: string) => {
@@ -371,7 +395,13 @@ export default function WikiWorkspacePanel({
         ...props
       }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
         if (href && href.startsWith(WIKI_LINK_PREFIX)) {
-          const target = decodeURIComponent(href.slice(WIKI_LINK_PREFIX.length));
+          const rawTarget = href.slice(WIKI_LINK_PREFIX.length);
+          let target = rawTarget;
+          try {
+            target = decodeURIComponent(rawTarget);
+          } catch {
+            // Keep raw target if AI generated an unescaped '%' sequence
+          }
           return (
             <button
               type="button"
@@ -581,6 +611,7 @@ export default function WikiWorkspacePanel({
       const data = (await res.json()) as { page?: WeKnoraWikiPage; error?: string };
       if (!res.ok) throw new Error(data.error || '创建词条失败');
       setShowCreatePage(false);
+      setCreatePageError(null);
       setNewPageTitle('');
       setNewPageSummary('');
       setNewPageContent('');
@@ -588,7 +619,7 @@ export default function WikiWorkspacePanel({
       await loadWikiPagesAndStats({ silent: true, includeGraph: true });
       if (data.page?.slug) setSelectedSlug(data.page.slug);
     } catch (err) {
-      onError(err instanceof Error ? err.message : '创建词条失败');
+      setCreatePageError(err instanceof Error ? err.message : '创建词条失败');
     } finally {
       setCreatingPage(false);
     }
@@ -1106,7 +1137,16 @@ export default function WikiWorkspacePanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setIsEditing((v) => !v)}
+                      onClick={() => {
+                        setIsEditing((prev) => {
+                          if (prev && pageDetail) {
+                            setEditTitle(pageDetail.title);
+                            setEditSummary(pageDetail.summary || '');
+                            setEditContent(pageDetail.content || '');
+                          }
+                          return !prev;
+                        });
+                      }}
                       className="apple-btn-secondary h-7.5 px-2 text-[11.5px]"
                     >
                       <Edit3 className="h-3.5 w-3.5" />
@@ -1167,7 +1207,7 @@ export default function WikiWorkspacePanel({
                         </button>
                       </div>
                     </div>
-                    <div className="prose prose-sm max-w-none text-gray-800 dark:prose-invert">
+                    <div className="prose prose-sm max-w-none text-gray-800">
                       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                         {preprocessWikiLinks(previewRevision.content || '（该版本无正文）')}
                       </ReactMarkdown>
@@ -1226,7 +1266,7 @@ export default function WikiWorkspacePanel({
                       </div>
                     )}
 
-                    <div className="prose prose-sm max-w-none text-gray-800 dark:prose-invert">
+                    <div className="prose prose-sm max-w-none text-gray-800">
                       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                         {renderedMarkdown}
                       </ReactMarkdown>
@@ -1311,13 +1351,14 @@ export default function WikiWorkspacePanel({
 
             {/* 覆盖式版本历史抽屉，不挤压正文阅读宽度 */}
             {showRevisions && pageDetail && (
-              <aside className="absolute inset-y-0 right-0 z-20 flex w-[264px] flex-col border-l border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-xl">
+              <aside className="absolute inset-y-0 right-0 z-20 flex w-[min(264px,100%)] flex-col border-l border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-xl">
                 <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-2.5">
                   <span className="text-[12px] font-semibold text-gray-800">版本历史</span>
                   <button
                     type="button"
                     onClick={() => setShowRevisions(false)}
                     className="text-gray-400 hover:text-gray-800"
+                    aria-label="关闭版本历史"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1383,18 +1424,41 @@ export default function WikiWorkspacePanel({
 
       {/* 手动新建词条弹窗 */}
       {showCreatePage && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4">
-          <div className="apple-card w-full max-w-lg p-6 space-y-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+          onClick={() => {
+            if (!creatingPage) {
+              setShowCreatePage(false);
+              setCreatePageError(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="新建 Wiki 词条"
+            className="apple-sheet animate-apple-sheet w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-gray-900">新建 Wiki 词条</h3>
               <button
                 type="button"
-                onClick={() => setShowCreatePage(false)}
+                onClick={() => {
+                  setShowCreatePage(false);
+                  setCreatePageError(null);
+                }}
                 className="text-gray-400 hover:text-gray-800"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {createPageError && (
+              <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:text-red-400">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span className="flex-1">{createPageError}</span>
+              </div>
+            )}
             <form onSubmit={handleCreatePage} className="space-y-3">
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="col-span-2">

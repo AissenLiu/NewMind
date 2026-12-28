@@ -69,6 +69,7 @@ export default function ReminderCenter() {
       }
 
       for (const task of dueTasks) {
+        const key = `${task.id}:${task.reminder_time}`;
         const reminderTimeStr = task.reminder_time || new Date().toISOString();
         const formattedTime = new Date(reminderTimeStr).toLocaleTimeString('zh-CN', {
           hour: '2-digit',
@@ -76,11 +77,30 @@ export default function ReminderCenter() {
           hour12: false,
         });
 
-        await fetch(`/api/tasks/${task.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ is_reminded: true }),
-        }).catch(console.error);
+        try {
+          const putRes = await fetch(`/api/tasks/${task.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ is_reminded: true }),
+          });
+          if (!putRes.ok) {
+            processingRef.current.delete(key);
+            continue;
+          }
+        } catch (err) {
+          console.error(err);
+          processingRef.current.delete(key);
+          continue;
+        }
+
+        // 防止长驻页面 processingRef 无限增长
+        if (processingRef.current.size > 200) {
+          const iter = processingRef.current.values();
+          for (let i = 0; i < 50; i++) {
+            const oldest = iter.next().value;
+            if (oldest) processingRef.current.delete(oldest);
+          }
+        }
 
         playChime('reminder');
         setAlerts((prev) => [
@@ -113,12 +133,13 @@ export default function ReminderCenter() {
       }
       const nextFutureMs = await checkDueReminders();
       if (disposed) return;
-      if (nextFutureMs !== null) {
-        const delay = Math.max(1000, Math.min(60_000, nextFutureMs - Date.now() + 200));
-        nextTimer = window.setTimeout(() => {
-          void scheduleCheck();
-        }, delay);
-      }
+      const delay =
+        nextFutureMs !== null
+          ? Math.max(1000, Math.min(60_000, nextFutureMs - Date.now() + 200))
+          : 60_000;
+      nextTimer = window.setTimeout(() => {
+        void scheduleCheck();
+      }, delay);
     };
 
     const initialTimer = window.setTimeout(() => {
@@ -132,6 +153,7 @@ export default function ReminderCenter() {
     };
     window.addEventListener(TASKS_CHANGED_EVENT, onWake);
     window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
 
     return () => {
       disposed = true;
@@ -139,6 +161,7 @@ export default function ReminderCenter() {
       if (nextTimer !== null) window.clearTimeout(nextTimer);
       window.removeEventListener(TASKS_CHANGED_EVENT, onWake);
       window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
     };
   }, [checkDueReminders]);
 

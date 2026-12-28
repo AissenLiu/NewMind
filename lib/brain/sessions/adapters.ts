@@ -175,10 +175,11 @@ export interface ExternalSqliteConn {
  */
 async function stageSqliteSnapshotIfWsl(dbPath: string): Promise<{
   targetPath: string;
+  isSnapshot: boolean;
   cleanup: () => Promise<void>;
 }> {
   if (!isOnWslShare(dbPath)) {
-    return { targetPath: dbPath, cleanup: async () => {} };
+    return { targetPath: dbPath, isSnapshot: false, cleanup: async () => {} };
   }
   const snapDir = await fs.mkdtemp(joinRuntimePath(getRuntimeTmpDir(), 'newmind-sqlite-snap-'));
   const baseName = path.basename(dbPath);
@@ -191,13 +192,14 @@ async function stageSqliteSnapshotIfWsl(dbPath: string): Promise<{
     }
     return {
       targetPath: dstDb,
+      isSnapshot: true,
       cleanup: async () => {
         await fs.rm(snapDir, { recursive: true, force: true }).catch(() => {});
       },
     };
   } catch {
     await fs.rm(snapDir, { recursive: true, force: true }).catch(() => {});
-    return { targetPath: dbPath, cleanup: async () => {} };
+    return { targetPath: dbPath, isSnapshot: false, cleanup: async () => {} };
   }
 }
 
@@ -232,7 +234,12 @@ export async function openExternalSqliteReadOnly(dbPath: string): Promise<Extern
       mod = (await import(/* webpackIgnore: true */ sqliteSpec)) as typeof mod;
     }
     if (mod?.DatabaseSync) {
-      const nativeDb = new mod.DatabaseSync(staged.targetPath, { readOnly: true, timeout: 1500 });
+      // 临时复制的 WSL 快照不含 -shm 文件，若以 readOnly 打开 WAL 库会报 SQLITE_CANTOPEN；
+      // 对临时副本以读写打开并立刻启用 PRAGMA query_only = ON，既兼容 WAL 又确保只读
+      const nativeDb = new mod.DatabaseSync(staged.targetPath, {
+        readOnly: !staged.isSnapshot,
+        timeout: 1500,
+      });
       try {
         nativeDb.exec('PRAGMA query_only = ON;');
       } catch {}
@@ -262,13 +269,13 @@ export async function openExternalSqliteReadOnly(dbPath: string): Promise<Extern
     // fallback to sqlite3 below
   }
 
-  const sqlite3 = (await import('sqlite3')).default;
-  const { open } = await import('sqlite');
   try {
+    const sqlite3 = (await import('sqlite3')).default;
+    const { open } = await import('sqlite');
     const conn = await open({
       filename: staged.targetPath,
       driver: sqlite3.Database,
-      mode: sqlite3.OPEN_READONLY,
+      mode: staged.isSnapshot ? sqlite3.OPEN_READWRITE : sqlite3.OPEN_READONLY,
     });
     await conn.exec('PRAGMA busy_timeout = 1500; PRAGMA query_only = ON;').catch(() => {});
     const wrapped: ExternalSqliteConn = {

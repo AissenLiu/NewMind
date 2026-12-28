@@ -47,11 +47,23 @@ import DocumentToolbar, {
   type DocViewMode,
 } from '@/components/knowledge/DocumentToolbar';
 import KnowledgeBaseListView from '@/components/knowledge/KnowledgeBaseListView';
+import dynamic from 'next/dynamic';
 import KnowledgeDetailHeader, {
   type KbDetailTab,
 } from '@/components/knowledge/KnowledgeDetailHeader';
-import WikiWorkspacePanel from '@/components/knowledge/WikiWorkspacePanel';
+const WikiWorkspacePanel = dynamic(() => import('@/components/knowledge/WikiWorkspacePanel'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex flex-1 items-center justify-center text-[12.5px] text-gray-400">
+      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+      加载 Wiki 工作区中...
+    </div>
+  ),
+});
 import { useResizablePane } from '@/hooks/useResizablePane';
+import { formatTaskGroupDate, toDateInputValue } from '@/lib/taskDates';
+import { notifyTasksChanged } from '@/lib/notifications';
+import { getOverlayDepth, registerOverlayEscape } from '@/lib/overlay-stack';
 import type {
   EngineRuntimeStatus,
   EnrichedKnowledge,
@@ -186,8 +198,8 @@ export default function KnowledgeWorkspace() {
   const [editKbName, setEditKbName] = useState('');
   const [editKbDesc, setEditKbDesc] = useState('');
   const [editKbMcpAccess, setEditKbMcpAccess] = useState<KbMcpAccess>('readonly');
-  const [editKbChunkSize, setEditKbChunkSize] = useState(512);
-  const [editKbChunkOverlap, setEditKbChunkOverlap] = useState(100);
+  const [editKbChunkSize, setEditKbChunkSize] = useState('512');
+  const [editKbChunkOverlap, setEditKbChunkOverlap] = useState('100');
   const [savingKb, setSavingKb] = useState(false);
 
   // Confirm dialogs & move modal
@@ -227,6 +239,11 @@ export default function KnowledgeWorkspace() {
   // Modals for URL / Text ingestion & global drag-drop
   const [showUrlModal, setShowUrlModal] = useState(false);
   const [showTextModal, setShowTextModal] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setModalError(null);
+  }, [showCreateModal, editKbTarget, showUrlModal, showTextModal, moveDocTargets.length]);
   const [intakeUrl, setIntakeUrl] = useState('');
   const [intakeTitle, setIntakeTitle] = useState('');
   const [intakeText, setIntakeText] = useState('');
@@ -522,6 +539,7 @@ export default function KnowledgeWorkspace() {
   useEffect(() => {
     if (workspaceView !== 'detail' || !activeKbId || !hasProcessingDoc) return;
     const timer = setInterval(() => {
+      if (document.hidden) return;
       void loadDocumentsAndTags(activeKbId, { silent: true });
       void loadBasesAndStatus(false, { silent: true });
     }, 3500);
@@ -560,15 +578,23 @@ export default function KnowledgeWorkspace() {
     setEditKbName(kb.name);
     setEditKbDesc(kb.description || '');
     setEditKbMcpAccess(kb.mcp_access || 'readonly');
-    setEditKbChunkSize(kb.chunking_config?.chunk_size ?? 512);
-    setEditKbChunkOverlap(kb.chunking_config?.chunk_overlap ?? 100);
+    setEditKbChunkSize(String(kb.chunking_config?.chunk_size ?? 512));
+    setEditKbChunkOverlap(String(kb.chunking_config?.chunk_overlap ?? 100));
   };
 
   const handleSaveEditKb = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editKbTarget || !editKbName.trim()) return;
     setSavingKb(true);
-    setBannerError(null);
+    setModalError(null);
+    const parsedChunkSize = Number.parseInt(editKbChunkSize, 10);
+    const parsedChunkOverlap = Number.parseInt(editKbChunkOverlap, 10);
+    const clampedChunkSize = Number.isFinite(parsedChunkSize)
+      ? Math.max(128, Math.min(4096, parsedChunkSize))
+      : 512;
+    const clampedChunkOverlap = Number.isFinite(parsedChunkOverlap)
+      ? Math.max(0, Math.min(1024, parsedChunkOverlap))
+      : 100;
     try {
       const res = await fetch(`/api/kb/bases/${encodeURIComponent(editKbTarget.id)}`, {
         method: 'PATCH',
@@ -577,8 +603,8 @@ export default function KnowledgeWorkspace() {
           name: editKbName.trim(),
           description: editKbDesc.trim(),
           mcp_access: editKbMcpAccess,
-          chunk_size: Math.max(128, Math.min(4096, Number(editKbChunkSize) || 512)),
-          chunk_overlap: Math.max(0, Math.min(1024, Number(editKbChunkOverlap) || 100)),
+          chunk_size: clampedChunkSize,
+          chunk_overlap: clampedChunkOverlap,
         }),
       });
       const data = (await res.json()) as { base?: EnrichedKnowledgeBase; error?: string };
@@ -587,9 +613,10 @@ export default function KnowledgeWorkspace() {
         setBases((prev) => prev.map((b) => (b.id === data.base!.id ? data.base! : b)));
       }
       setEditKbTarget(null);
+      setModalError(null);
       showToast('知识库设置已更新');
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '保存知识库设置失败');
+      setModalError(err instanceof Error ? err.message : '保存知识库设置失败');
     } finally {
       setSavingKb(false);
     }
@@ -599,7 +626,7 @@ export default function KnowledgeWorkspace() {
     e.preventDefault();
     if (!newKbName.trim()) return;
     setCreatingKb(true);
-    setBannerError(null);
+    setModalError(null);
     try {
       const res = await fetch('/api/kb/bases', {
         method: 'POST',
@@ -618,12 +645,13 @@ export default function KnowledgeWorkspace() {
         enterKbDetail(data.base.id);
       }
       setShowCreateModal(false);
+      setModalError(null);
       setNewKbName('');
       setNewKbDesc('');
       setNewKbMcpAccess('readonly');
       showToast('知识库已创建');
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '创建失败');
+      setModalError(err instanceof Error ? err.message : '创建失败');
     } finally {
       setCreatingKb(false);
     }
@@ -721,7 +749,7 @@ export default function KnowledgeWorkspace() {
     e.preventDefault();
     if (!activeKbId) return;
     setUploading(true);
-    setBannerError(null);
+    setModalError(null);
     try {
       const payload =
         mode === 'url'
@@ -747,12 +775,13 @@ export default function KnowledgeWorkspace() {
       setIntakeTagId('');
       setShowUrlModal(false);
       setShowTextModal(false);
+      setModalError(null);
       showToast(mode === 'url' ? '网页链接已提交，正在后台解析' : '文本文档已添加，正在后台解析');
       setDocsPage(1);
       void loadDocumentsAndTags(activeKbId, { pageOverride: 1 });
       void loadBasesAndStatus(false, { silent: true });
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '导入失败');
+      setModalError(err instanceof Error ? err.message : '导入失败');
     } finally {
       setUploading(false);
     }
@@ -772,6 +801,26 @@ export default function KnowledgeWorkspace() {
       showToast(`标签「${name.trim()}」已创建`);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '创建标签失败');
+    }
+  };
+
+  const handleDeleteTag = async (tagId: string) => {
+    if (!activeKbId || !tagId) return;
+    try {
+      const res = await fetch(
+        `/api/kb/bases/${encodeURIComponent(activeKbId)}/tags?tagId=${encodeURIComponent(tagId)}`,
+        { method: 'DELETE' }
+      );
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || '删除标签失败');
+      setTags((prev) => prev.filter((t) => t.id !== tagId));
+      setDocs((prev) =>
+        prev.map((d) => (d.tag_id === tagId ? { ...d, tag_id: undefined } : d))
+      );
+      if (selectedTagId === tagId) setSelectedTagId('');
+      showToast('标签已删除');
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : '删除标签失败');
     }
   };
 
@@ -866,7 +915,7 @@ export default function KnowledgeWorkspace() {
     e.preventDefault();
     if (moveDocTargets.length === 0 || !moveTargetKbId || !activeKbId) return;
     setMovingDoc(true);
-    setBannerError(null);
+    setModalError(null);
     try {
       const isBatch = moveDocTargets.length > 1;
       const res = isBatch
@@ -903,6 +952,7 @@ export default function KnowledgeWorkspace() {
         bases.find((b) => b.id === moveTargetKbId)?.name ||
         '目标知识库';
       setMoveDocTargets([]);
+      setModalError(null);
       setSelectedDocIds((prev) => prev.filter((id) => !movedSet.has(id)));
       if (chunkDoc && movedSet.has(chunkDoc.id)) setChunkDoc(null);
       if (previewDoc && movedSet.has(previewDoc.id)) setPreviewDoc(null);
@@ -919,7 +969,7 @@ export default function KnowledgeWorkspace() {
       void loadDocumentsAndTags(activeKbId, { silent: true });
       void loadBasesAndStatus(false, { silent: true });
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '移动文档失败');
+      setModalError(err instanceof Error ? err.message : '移动文档失败');
     } finally {
       setMovingDoc(false);
     }
@@ -1098,28 +1148,73 @@ export default function KnowledgeWorkspace() {
   // 深链 (?kbId=&docId=) 自动定位并打开对应文档预览
   useEffect(() => {
     const targetDocId = deepLinkDocIdRef.current;
-    if (!targetDocId || docs.length === 0) return;
+    if (!targetDocId) return;
     const matched = docs.find((d) => d.id === targetDocId);
     if (matched) {
       deepLinkDocIdRef.current = null;
       void openPreviewModal(matched);
+      return;
     }
-  }, [docs, openPreviewModal]);
+    if (docs.length > 0 && !docsLoading) {
+      deepLinkDocIdRef.current = null;
+      void fetch(`/api/kb/documents/${encodeURIComponent(targetDocId)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { document?: EnrichedKnowledge } | null) => {
+          if (data?.document) {
+            void openPreviewModal(data.document);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [docs, docsLoading, openPreviewModal]);
 
-  // 预览弹窗快捷键
+  // 5 个表单弹窗统一接入全局浮层 Escape 栈
+  useEffect(() => {
+    const hasFormModal = Boolean(
+      showUrlModal || showTextModal || showCreateModal || editKbTarget || moveDocTargets
+    );
+    if (!hasFormModal) return;
+    return registerOverlayEscape(() => {
+      if (moveDocTargets) {
+        if (!movingDoc) setMoveDocTargets(null);
+      } else if (editKbTarget) {
+        if (!savingKb) setEditKbTarget(null);
+      } else if (showCreateModal) {
+        if (!creatingKb) setShowCreateModal(false);
+      } else if (showTextModal) {
+        if (!uploading) setShowTextModal(false);
+      } else if (showUrlModal) {
+        if (!uploading) setShowUrlModal(false);
+      }
+    });
+  }, [
+    showUrlModal,
+    showTextModal,
+    showCreateModal,
+    editKbTarget,
+    moveDocTargets,
+    movingDoc,
+    savingKb,
+    creatingKb,
+    uploading,
+  ]);
+
+  // 预览弹窗快捷键（接入全局浮层栈，防止顶层弹窗打开时按键穿透）
   useEffect(() => {
     if (!previewDoc) return;
+    const unregister = registerOverlayEscape(() => {
+      if (previewFullscreen) {
+        setPreviewFullscreen(false);
+      } else {
+        setPreviewDoc(null);
+      }
+    });
+    const myDepth = getOverlayDepth();
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (getOverlayDepth() > myDepth) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.key === 'Escape') {
-        if (previewFullscreen) {
-          setPreviewFullscreen(false);
-        } else {
-          setPreviewDoc(null);
-        }
-        return;
-      }
       if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setPreviewFullscreen((v) => !v);
@@ -1136,7 +1231,10 @@ export default function KnowledgeWorkspace() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      unregister();
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [previewDoc, previewFullscreen, displayedDocs, openPreviewModal]);
 
   // 点击空白处关闭文档操作菜单
@@ -1341,7 +1439,9 @@ export default function KnowledgeWorkspace() {
     if (!askAnswer) return;
     setConvertingAction('todo');
     try {
-      const today = new Date().toISOString().slice(0, 10);
+      const now = new Date();
+      const todayIso = toDateInputValue(now);
+      const todayLabel = formatTaskGroupDate(now);
       let items: Array<{ text: string; date?: string; tag_text?: string }> = [];
       try {
         const aiRes = await fetch('/api/ai/extract-tasks', {
@@ -1349,7 +1449,7 @@ export default function KnowledgeWorkspace() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             rawText: `问题：${searchQuery}\n\n结论：\n${askAnswer}`,
-            todayDate: today,
+            todayDate: todayIso,
           }),
         });
         if (aiRes.ok) {
@@ -1366,7 +1466,7 @@ export default function KnowledgeWorkspace() {
               .filter((t) => t.text && t.text.trim())
               .map((t) => ({
                 text: t.text!.trim(),
-                date: t.dateLabel || t.dateValue || today,
+                date: t.dateLabel || t.dateValue || todayLabel,
                 tag_text: t.tag_text,
               }));
           }
@@ -1374,22 +1474,30 @@ export default function KnowledgeWorkspace() {
       } catch {}
 
       if (items.length === 0) {
-        items = [{ text: `跟进知识库结论：${searchQuery.trim().slice(0, 60)}`, date: today }];
+        items = [{ text: `跟进知识库结论：${searchQuery.trim().slice(0, 60)}`, date: todayLabel }];
       }
 
+      let createdCount = 0;
       for (const item of items.slice(0, 8)) {
-        await fetch('/api/tasks', {
+        const res = await fetch('/api/tasks', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text: item.text,
-            date: item.date || today,
+            date: item.date || todayLabel,
             tag_text: item.tag_text || '知识库',
             notes: askAnswer.slice(0, 500),
           }),
         });
+        if (res.ok) {
+          createdCount += 1;
+        }
       }
-      showToast(`已生成 ${Math.min(items.length, 8)} 条待办至「我的任务」`);
+      if (createdCount === 0) {
+        throw new Error('生成待办失败，请稍后重试');
+      }
+      notifyTasksChanged();
+      showToast(`已生成 ${createdCount} 条待办至「我的任务」`);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '提取待办失败');
     } finally {
@@ -1548,7 +1656,10 @@ export default function KnowledgeWorkspace() {
       ) : workspaceView === 'search' ? (
         /* ================= 全局跨库搜索与 AI 引用问答 ================= */
         <div className="flex flex-1 flex-col overflow-hidden">
-          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-7 py-4">
+          <header
+            data-tauri-drag-region
+            className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-7 py-4"
+          >
             <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
@@ -1736,7 +1847,7 @@ export default function KnowledgeWorkspace() {
                     </div>
                   </div>
 
-                  <div className="prose prose-sm max-w-none text-gray-800 dark:prose-invert">
+                  <div className="prose prose-sm max-w-none text-gray-800">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{askAnswer}</ReactMarkdown>
                   </div>
 
@@ -2067,6 +2178,7 @@ export default function KnowledgeWorkspace() {
                       onOpenSourceFile={(doc, action) => void handleOpenSourceFile(doc, action)}
                       onAssignTag={(docId, tagId) => void handleAssignDocTag(docId, tagId)}
                       onCreateTag={handleCreateTagByName}
+                      onDeleteTag={handleDeleteTag}
                       onMoveDoc={(doc) => openMoveDocModal([doc])}
                       onReparseDoc={(docId) => void handleReparseDoc(docId)}
                       onDeleteDoc={(doc) => setDeleteDocTarget(doc)}
@@ -2090,6 +2202,7 @@ export default function KnowledgeWorkspace() {
                       onOpenSourceFile={(doc, action) => void handleOpenSourceFile(doc, action)}
                       onAssignTag={(docId, tagId) => void handleAssignDocTag(docId, tagId)}
                       onCreateTag={handleCreateTagByName}
+                      onDeleteTag={handleDeleteTag}
                       onMoveDoc={(doc) => openMoveDocModal([doc])}
                       onReparseDoc={(docId) => void handleReparseDoc(docId)}
                       onDeleteDoc={(doc) => setDeleteDocTarget(doc)}
@@ -2305,8 +2418,10 @@ export default function KnowledgeWorkspace() {
           onClick={() => !uploading && setShowUrlModal(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
+            className="apple-sheet animate-apple-sheet w-full max-w-md max-h-[90vh] overflow-y-auto space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-gray-900">导入网页链接</h3>
@@ -2323,6 +2438,11 @@ export default function KnowledgeWorkspace() {
               onSubmit={(e) => void handleIngestUrlOrText('url', e)}
               className="space-y-3.5"
             >
+              {modalError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-[12px] font-medium text-gray-600">
                   网页链接
@@ -2398,8 +2518,10 @@ export default function KnowledgeWorkspace() {
           onClick={() => !uploading && setShowTextModal(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="apple-sheet animate-apple-sheet w-full max-w-xl space-y-4 p-6"
+            className="apple-sheet animate-apple-sheet w-full max-w-xl max-h-[90vh] overflow-y-auto space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-gray-900">新建文本文档</h3>
@@ -2416,6 +2538,11 @@ export default function KnowledgeWorkspace() {
               onSubmit={(e) => void handleIngestUrlOrText('text', e)}
               className="space-y-3.5"
             >
+              {modalError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-[12px] font-medium text-gray-600">
                   文档标题（可选）
@@ -2491,8 +2618,10 @@ export default function KnowledgeWorkspace() {
           onClick={() => !creatingKb && setShowCreateModal(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
+            className="apple-sheet animate-apple-sheet w-full max-w-md max-h-[90vh] overflow-y-auto space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-gray-900">创建知识库</h3>
@@ -2505,6 +2634,11 @@ export default function KnowledgeWorkspace() {
               </button>
             </div>
             <form onSubmit={handleCreateKb} className="space-y-3.5">
+              {modalError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-[12px] font-medium text-gray-600">
                   知识库名称
@@ -2544,7 +2678,7 @@ export default function KnowledgeWorkspace() {
                     setNewKbMcpAccess((prev) => (prev === 'private' ? 'readonly' : 'private'))
                   }
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                    newKbMcpAccess !== 'private' ? 'bg-gray-900' : 'bg-gray-300 dark:bg-gray-700'
+                    newKbMcpAccess !== 'private' ? 'bg-gray-900' : 'bg-gray-300'
                   }`}
                 >
                   <span
@@ -2583,8 +2717,10 @@ export default function KnowledgeWorkspace() {
           onClick={() => !savingKb && setEditKbTarget(null)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
+            className="apple-sheet animate-apple-sheet w-full max-w-md max-h-[90vh] overflow-y-auto space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-gray-900">知识库设置</h3>
@@ -2597,6 +2733,11 @@ export default function KnowledgeWorkspace() {
               </button>
             </div>
             <form onSubmit={handleSaveEditKb} className="space-y-3.5">
+              {modalError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-[12px] font-medium text-gray-600">
                   知识库名称
@@ -2633,7 +2774,7 @@ export default function KnowledgeWorkspace() {
                     setEditKbMcpAccess((prev) => (prev === 'private' ? 'readonly' : 'private'))
                   }
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                    editKbMcpAccess !== 'private' ? 'bg-gray-900' : 'bg-gray-300 dark:bg-gray-700'
+                    editKbMcpAccess !== 'private' ? 'bg-gray-900' : 'bg-gray-300'
                   }`}
                 >
                   <span
@@ -2653,7 +2794,13 @@ export default function KnowledgeWorkspace() {
                     min={128}
                     max={4096}
                     value={editKbChunkSize}
-                    onChange={(e) => setEditKbChunkSize(Number(e.target.value) || 512)}
+                    onChange={(e) => setEditKbChunkSize(e.target.value)}
+                    onBlur={() => {
+                      const n = Number.parseInt(editKbChunkSize, 10);
+                      setEditKbChunkSize(
+                        String(Number.isFinite(n) ? Math.max(128, Math.min(4096, n)) : 512)
+                      );
+                    }}
                     className="apple-input h-9 text-[12.5px]"
                   />
                 </div>
@@ -2666,7 +2813,13 @@ export default function KnowledgeWorkspace() {
                     min={0}
                     max={1024}
                     value={editKbChunkOverlap}
-                    onChange={(e) => setEditKbChunkOverlap(Number(e.target.value) || 0)}
+                    onChange={(e) => setEditKbChunkOverlap(e.target.value)}
+                    onBlur={() => {
+                      const n = Number.parseInt(editKbChunkOverlap, 10);
+                      setEditKbChunkOverlap(
+                        String(Number.isFinite(n) ? Math.max(0, Math.min(1024, n)) : 100)
+                      );
+                    }}
                     className="apple-input h-9 text-[12.5px]"
                   />
                 </div>
@@ -2950,7 +3103,7 @@ export default function KnowledgeWorkspace() {
                             正在读取原文...
                           </div>
                         ) : kind === 'markdown' && !previewRawMode ? (
-                          <div className="prose prose-sm mx-auto max-w-3xl text-gray-800 dark:prose-invert">
+                          <div className="prose prose-sm mx-auto max-w-3xl text-gray-800">
                             <ReactMarkdown remarkPlugins={[remarkGfm]}>
                               {previewText || '（暂无正文内容）'}
                             </ReactMarkdown>
@@ -2976,8 +3129,10 @@ export default function KnowledgeWorkspace() {
           onClick={() => !movingDoc && setMoveDocTargets([])}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="apple-sheet animate-apple-sheet w-full max-w-md space-y-4 p-6"
+            className="apple-sheet animate-apple-sheet w-full max-w-md max-h-[90vh] overflow-y-auto space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-gray-900">
@@ -3012,6 +3167,11 @@ export default function KnowledgeWorkspace() {
             </div>
 
             <form onSubmit={handleConfirmMoveDoc} className="space-y-3.5">
+              {modalError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+                  {modalError}
+                </div>
+              )}
               <div className="space-y-1.5">
                 <label className="block text-[12px] font-medium text-gray-600">
                   选择目标知识库

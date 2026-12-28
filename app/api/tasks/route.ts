@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { bumpDomainVersion } from '@/lib/cache';
-import { upsertFtsTask } from '@/lib/brain/fts';
+import { createTask } from '@/lib/services/tasks';
 import { compareTaskGroupDateDesc } from '@/lib/taskDates';
-import { parseSubtasks, serializeSubtasks } from '@/lib/taskTypes';
+import { parseSubtasks } from '@/lib/taskTypes';
 
 function compareTaskOrder(
   a: { sort_order?: number; created_at?: string },
@@ -23,7 +22,7 @@ export async function GET() {
   try {
     const db = await getDb();
     const rows = await db.all(
-      'SELECT * FROM tasks ORDER BY is_pinned DESC, date DESC, sort_order ASC, created_at DESC'
+      "SELECT * FROM tasks WHERE id IS NOT NULL AND TRIM(id) != '' ORDER BY is_pinned DESC, date DESC, sort_order ASC, created_at DESC"
     );
 
     const groupsMap = new Map();
@@ -45,6 +44,7 @@ export async function GET() {
         is_pinned: Boolean(row.is_pinned),
         tag_text: row.tag_text || null,
         tag_color: row.tag_color || null,
+        notes: typeof row.notes === 'string' ? row.notes : '',
       };
 
       if (row.is_pinned) {
@@ -79,82 +79,30 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const {
-      id,
+    const body = (await req.json()) as Record<string, unknown>;
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text) {
+      return NextResponse.json({ error: '待办内容不能为空' }, { status: 400 });
+    }
+
+    const created = await createTask({
+      id: typeof body.id === 'string' ? body.id : undefined,
       text,
-      completed,
-      date,
-      sort_order,
-      created_at,
-      completed_at,
-      subtasks,
-      reminder_time,
-      reminder_type,
-      is_pinned,
-      tag_text,
-      tag_color,
-    } = body;
+      completed: Boolean(body.completed),
+      date: typeof body.date === 'string' ? body.date : undefined,
+      sort_order: typeof body.sort_order === 'number' ? body.sort_order : undefined,
+      created_at: typeof body.created_at === 'string' ? body.created_at : undefined,
+      completed_at: typeof body.completed_at === 'string' ? body.completed_at : null,
+      subtasks: parseSubtasks(body.subtasks),
+      reminder_time: typeof body.reminder_time === 'string' ? body.reminder_time : null,
+      reminder_type: typeof body.reminder_type === 'string' ? body.reminder_type : null,
+      is_pinned: Boolean(body.is_pinned),
+      tag_text: typeof body.tag_text === 'string' ? body.tag_text : null,
+      tag_color: typeof body.tag_color === 'string' ? body.tag_color : null,
+      notes: typeof body.notes === 'string' ? body.notes : '',
+    });
 
-    const db = await getDb();
-    const createdAt = created_at || new Date().toISOString();
-    const isCompleted = Boolean(completed);
-    const resolvedCompletedAt = isCompleted ? completed_at || new Date().toISOString() : null;
-    const parsedSubtasks = parseSubtasks(subtasks);
-
-    await db.run(
-      `INSERT INTO tasks (
-        id, text, completed, date, sort_order, created_at, completed_at, subtasks,
-        reminder_time, reminder_type, is_reminded,
-        is_pinned, tag_text, tag_color
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        text,
-        isCompleted ? 1 : 0,
-        date,
-        sort_order || 0,
-        createdAt,
-        resolvedCompletedAt,
-        serializeSubtasks(parsedSubtasks),
-        reminder_time || null,
-        reminder_type || null,
-        0,
-        is_pinned ? 1 : 0,
-        tag_text || null,
-        tag_color || null,
-      ]
-    );
-
-    await upsertFtsTask({
-      id,
-      text,
-      completed: isCompleted,
-      date,
-      tag_text: tag_text || null,
-      subtasks: parsedSubtasks,
-    }).catch(() => {});
-    bumpDomainVersion('tasks');
-
-    return NextResponse.json(
-      {
-        id,
-        text,
-        completed: isCompleted,
-        date,
-        sort_order: sort_order || 0,
-        created_at: createdAt,
-        completed_at: resolvedCompletedAt,
-        subtasks: parsedSubtasks,
-        reminder_time: reminder_time || null,
-        reminder_type: reminder_type || null,
-        is_reminded: false,
-        is_pinned: Boolean(is_pinned),
-        tag_text: tag_text || null,
-        tag_color: tag_color || null,
-      },
-      { status: 201 }
-    );
+    return NextResponse.json(created, { status: 201 });
   } catch (error) {
     console.error('Failed to create task:', error);
     return NextResponse.json({ error: '添加待办失败，请稍后重试' }, { status: 500 });

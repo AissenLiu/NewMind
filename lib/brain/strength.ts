@@ -3,6 +3,7 @@
  */
 
 import type { BrainLayer, FreshnessInfo } from '@/lib/brain/types';
+import { parseTaskGroupDate, toDateInputValue } from '@/lib/taskDates';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -38,7 +39,9 @@ export function evaluateLayerFreshness(params: {
         warning: '该待办已完成，仅作历史参考',
       };
     }
-    if (params.taskDate && params.taskDate < today) {
+    const parsedTaskDate = params.taskDate ? parseTaskGroupDate(params.taskDate, now) : null;
+    const normalizedTaskDate = parsedTaskDate ? toDateInputValue(parsedTaskDate) : null;
+    if (normalizedTaskDate && normalizedTaskDate < today) {
       return {
         status: 'aging',
         age_days: ageDays,

@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { Check, Minimize2, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { formatTimerSeconds, getSessionLabel, getSessionMinutes } from '@/lib/pomodoro';
-import { notifyTasksChanged, playChime } from '@/lib/notifications';
+import { isMacDesktop, notifyTasksChanged, playChime } from '@/lib/notifications';
+import { getOverlayDepth, registerOverlayEscape } from '@/lib/overlay-stack';
 import type { PomodoroSessionType, PomodoroSettings, PomodoroTimerStatus } from '@/lib/pomodoro';
 
 export type FocusedTaskInfo = {
@@ -45,21 +46,39 @@ export default function FocusOverlay({
   onStop,
 }: FocusOverlayProps) {
   const [completing, setCompleting] = useState(false);
+  const [isMac, setIsMac] = useState(false);
+
+  useEffect(() => {
+    setIsMac(isMacDesktop());
+  }, []);
 
   useEffect(() => {
     if (!open) return;
+    const unregister = registerOverlayEscape(() => {
+      onMinimize();
+    });
+    const myDepth = getOverlayDepth();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onMinimize();
-      } else if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLButtonElement)) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (getOverlayDepth() > myDepth) return;
+      if (
+        e.code === 'Space' &&
+        !(
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement ||
+          e.target instanceof HTMLButtonElement
+        )
+      ) {
         e.preventDefault();
         if (timerStatus === 'running') onPause();
         else onStartOrResume();
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      unregister();
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [open, timerStatus, onMinimize, onPause, onStartOrResume]);
 
   if (!open) return null;
@@ -78,7 +97,7 @@ export default function FocusOverlay({
     if (!task || completing) return;
     try {
       setCompleting(true);
-      await fetch(`/api/tasks/${task.id}`, {
+      const res = await fetch(`/api/tasks/${task.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -86,6 +105,9 @@ export default function FocusOverlay({
           completed_at: new Date().toISOString(),
         }),
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       playChime('pomodoro');
       notifyTasksChanged();
       onStop();
@@ -106,7 +128,9 @@ export default function FocusOverlay({
       {/* 极简顶栏 */}
       <header
         data-tauri-drag-region
-        className="flex h-[52px] shrink-0 items-center justify-between px-6"
+        className={`flex h-[52px] shrink-0 items-center justify-between pr-6 ${
+          isMac ? 'pl-20' : 'pl-6'
+        }`}
       >
         <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3 py-1 text-[12px] font-medium text-gray-500">
           <span
@@ -144,9 +168,10 @@ export default function FocusOverlay({
       </header>
 
       {/* 居中沉浸画布 */}
-      <div className="flex flex-1 flex-col items-center justify-center px-6 pb-14">
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-4 pb-8">
+        <div className="my-auto flex flex-col items-center">
         {/* 进度环 + 倒计时 */}
-        <div className="relative flex h-[288px] w-[288px] items-center justify-center">
+        <div className="relative flex h-[min(288px,40vh)] w-[min(288px,40vh)] min-h-[200px] min-w-[200px] items-center justify-center">
           <svg className="h-full w-full -rotate-90" viewBox="0 0 288 288">
             <circle
               cx="144"
@@ -171,7 +196,7 @@ export default function FocusOverlay({
           </svg>
 
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6">
-            <div className="text-[60px] font-light leading-none tracking-[-0.04em] text-gray-900 tabular-nums">
+            <div className="text-[clamp(42px,8vh,60px)] font-light leading-none tracking-[-0.04em] text-gray-900 tabular-nums">
               {formatTimerSeconds(remainingSeconds)}
             </div>
             <div className="mt-3 text-[12px] text-gray-400">
@@ -185,7 +210,7 @@ export default function FocusOverlay({
         </div>
 
         {/* 当前专注任务 */}
-        <div className="mt-7 max-w-lg text-center">
+        <div className="mt-6 max-w-lg text-center">
           <p className="text-[12px] font-medium text-gray-400">正在专注</p>
           <h2 className="mt-1.5 text-[22px] font-semibold tracking-[-0.022em] text-gray-900 leading-snug break-words">
             {task?.text || '自由专注'}
@@ -194,7 +219,7 @@ export default function FocusOverlay({
 
         {/* 快捷时长切换 */}
         {currentType === 'work' && (
-          <div className="apple-segment mt-6">
+          <div className="apple-segment mt-5">
             {QUICK_DURATIONS.map((mins) => {
               const active = activeDurationMinutes === mins;
               return (
@@ -216,7 +241,7 @@ export default function FocusOverlay({
         )}
 
         {/* 主控制区 */}
-        <div className="mt-8 flex items-center gap-3">
+        <div className="mt-6 flex items-center gap-3">
           <button
             type="button"
             onClick={onReset}
@@ -258,10 +283,11 @@ export default function FocusOverlay({
             </button>
           )}
         </div>
+        </div>
       </div>
 
       {/* 极淡快捷键提示 */}
-      <footer className="pb-6 text-center text-[11px] text-gray-400/80">
+      <footer className="pb-5 shrink-0 text-center text-[11px] text-gray-400/80">
         空格 暂停 / 继续 · Esc 收起
       </footer>
     </div>

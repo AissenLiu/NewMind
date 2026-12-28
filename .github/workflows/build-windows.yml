@@ -72,9 +72,6 @@ jobs:
       # ── 6. 构建 Next.js standalone 资源与 WeKnora Lite 引擎 ────────────
       - name: 构建 Next.js standalone 资源
         run: npm run build:desktop-web
-        env:
-          # 如需内网 AI API，在 GitHub Secrets 中配置这些变量
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
       - name: 构建 WeKnora Lite 无头知识库引擎
         run: npm run kb:build-engine
@@ -197,9 +194,6 @@ jobs:
           Copy-Item -Recurse -Force "src-tauri/win-resources/runtime" "$OutputDir/runtime"
           if (Test-Path "src-tauri/win-resources/weknora") {
             Copy-Item -Recurse -Force "src-tauri/win-resources/weknora" "$OutputDir/weknora"
-          }
-          if (Test-Path "启动.bat") {
-            Copy-Item 启动.bat $OutputDir/
           }
 
           Compress-Archive -Path $OutputDir -DestinationPath NewMind-windows-x64.zip -Force

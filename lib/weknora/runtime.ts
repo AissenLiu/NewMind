@@ -37,6 +37,7 @@ type RuntimeState = {
     baseUrl: string;
     apiKey: string;
     ssrfWhitelist: string;
+    ownedByProcess: boolean;
     checkedAt: number;
   } | null;
   // 空闲自动休眠状态（仅内嵌引擎）
@@ -333,9 +334,14 @@ export async function stopEmbeddedEngine(): Promise<void> {
   if (child && !child.killed) {
     await new Promise<void>((resolve) => {
       let settled = false;
+      let killTimer: ReturnType<typeof setTimeout> | null = null;
       const done = () => {
         if (settled) return;
         settled = true;
+        if (killTimer) {
+          clearTimeout(killTimer);
+          killTimer = null;
+        }
         resolve();
       };
       child.once('exit', done);
@@ -345,7 +351,7 @@ export async function stopEmbeddedEngine(): Promise<void> {
         done();
         return;
       }
-      setTimeout(() => {
+      killTimer = setTimeout(() => {
         if (!settled) {
           try {
             child.kill('SIGKILL');
@@ -353,6 +359,7 @@ export async function stopEmbeddedEngine(): Promise<void> {
           done();
         }
       }, 3000);
+      killTimer.unref?.();
     });
   }
 }
@@ -371,7 +378,9 @@ export async function ensureEngineRunning(): Promise<{
   if (
     cached &&
     now - cached.checkedAt < HEALTH_CACHE_TTL_MS &&
-    (cached.mode === 'external' || !state.child || !state.child.killed)
+    (cached.mode === 'external' ||
+      !cached.ownedByProcess ||
+      (Boolean(state.child) && !state.child.killed))
   ) {
     return {
       mode: cached.mode,
@@ -398,6 +407,7 @@ export async function ensureEngineRunning(): Promise<{
       baseUrl: kbSettings.externalBaseUrl,
       apiKey: kbSettings.externalApiKey,
       ssrfWhitelist: '',
+      ownedByProcess: false,
       checkedAt: Date.now(),
     };
     return {
@@ -411,7 +421,7 @@ export async function ensureEngineRunning(): Promise<{
   const desiredSsrfWhitelist = await buildSsrfWhitelist();
 
   // 如果已有健康实例在监听：若是由本进程拉起且 SSRF 白名单未变化，则直接复用；
-  // 若白名单已变更（如新增了本机/局域网模型地址），重启使其生效
+  // 若白名单已变更（如新增了本机/局域网模型地址），等待其他在途请求短暂排空后重启使其生效
   if (await checkHealth(baseUrl, 1200)) {
     if (!state.child || state.ssrfWhitelist === desiredSsrfWhitelist) {
       state.lastError = null;
@@ -420,10 +430,16 @@ export async function ensureEngineRunning(): Promise<{
         baseUrl,
         apiKey: '',
         ssrfWhitelist: desiredSsrfWhitelist,
+        ownedByProcess: Boolean(state.child),
         checkedAt: Date.now(),
       };
       ensureIdleWatcher();
       return { mode: 'embedded', baseUrl, apiKey: '' };
+    }
+    // 等待其他并发请求自然排空（最多 3 秒），避免热重启瞬间直接 SIGTERM 掐断在途请求
+    const drainDeadline = Date.now() + 3000;
+    while (state.inFlightRequests > 1 && Date.now() < drainDeadline) {
+      await new Promise((r) => setTimeout(r, 100));
     }
     await stopEmbeddedEngine();
     await new Promise((r) => setTimeout(r, 300));
@@ -524,12 +540,17 @@ export async function ensureEngineRunning(): Promise<{
       child.once('exit', (code, signal) => {
         if (state.child === child) {
           state.child = null;
+          state.healthCache = null;
         }
         console.error(`[weknora] process exited early (code=${code ?? 'null'}, signal=${signal ?? 'null'})`);
         exitedEarly = '本地知识库服务意外中断，请尝试重新启动';
       });
 
       child.once('error', (err) => {
+        if (state.child === child) {
+          state.child = null;
+          state.healthCache = null;
+        }
         console.error('[weknora] failed to spawn process:', err);
         exitedEarly = '本地知识库服务启动失败，请重试';
       });
@@ -550,6 +571,7 @@ export async function ensureEngineRunning(): Promise<{
             baseUrl: activeBaseUrl,
             apiKey: '',
             ssrfWhitelist: desiredSsrfWhitelist,
+            ownedByProcess: true,
             checkedAt: Date.now(),
           };
           state.lastActivityAt = Date.now();

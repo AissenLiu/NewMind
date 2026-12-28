@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import {
   deleteKnowledgeBaseWithMeta,
   getEnrichedKnowledgeBase,
@@ -27,6 +28,10 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const { id } = await params;
     const body = (await req.json()) as {
       name?: string;
@@ -58,6 +63,10 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const { id } = await params;
     await deleteKnowledgeBaseWithMeta(id);
     return NextResponse.json({ success: true });

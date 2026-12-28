@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import { getWikiPageRevision, revertWikiPageVersion } from '@/lib/weknora/service';
 
 export async function GET(
@@ -28,6 +29,10 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const { id } = await params;
     const body = (await req.json()) as { slug?: string; version?: number };
     const slug = typeof body.slug === 'string' ? body.slug.trim() : '';

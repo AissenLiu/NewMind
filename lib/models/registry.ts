@@ -261,13 +261,37 @@ export async function upsertAiProvider(input: {
     string,
     unknown
   >;
+
+  // 若该服务商已绑定到 embedding/rerank/vlm 场景，密钥或接口地址变更后立即同步到 kb_settings
+  const boundRows = (await db.all(
+    `SELECT scene FROM ai_scene_bindings WHERE provider_id = ?`,
+    [id]
+  )) as Array<{ scene?: string }>;
+  const boundScenes = boundRows
+    .map((r) => String(r.scene || '') as AiScene)
+    .filter((s) => VALID_SCENES.has(s));
+  if (boundScenes.length > 0) {
+    await mirrorBindingsToLegacySettings(boundScenes);
+  }
+
   return hydrateProvider(row);
 }
 
 export async function deleteAiProvider(id: string): Promise<boolean> {
   const db = await getDb();
+  const boundRows = (await db.all(
+    `SELECT scene FROM ai_scene_bindings WHERE provider_id = ?`,
+    [id]
+  )) as Array<{ scene?: string }>;
+  const affectedScenes = boundRows
+    .map((r) => String(r.scene || '') as AiScene)
+    .filter((s) => VALID_SCENES.has(s));
+
   await db.run(`DELETE FROM ai_scene_bindings WHERE provider_id = ?`, [id]);
   const res = await db.run(`DELETE FROM ai_providers WHERE id = ?`, [id]);
+  if (affectedScenes.length > 0) {
+    await mirrorBindingsToLegacySettings(affectedScenes);
+  }
   return (res.changes ?? 0) > 0;
 }
 
@@ -305,7 +329,7 @@ export async function setSceneBinding(input: {
 
   if (!providerId || !modelName) {
     await db.run(`DELETE FROM ai_scene_bindings WHERE scene = ?`, [input.scene]);
-    await mirrorBindingsToLegacySettings();
+    await mirrorBindingsToLegacySettings([input.scene]);
     return null;
   }
 
@@ -323,7 +347,7 @@ export async function setSceneBinding(input: {
   );
 
   // 同步镜像到 settings / kb_settings，保持全系统单一真相
-  await mirrorBindingsToLegacySettings();
+  await mirrorBindingsToLegacySettings([input.scene]);
 
   const row = (await db.get(`SELECT * FROM ai_scene_bindings WHERE scene = ?`, [
     input.scene,
@@ -333,43 +357,76 @@ export async function setSceneBinding(input: {
 
 /**
  * 将模型池中的绑定单向同步到 `kb_settings`，供 WeKnora 引擎唤醒时读取最新凭据。
+ * 当指定场景已解除绑定或所属服务商已被删除/清空密钥时，显式清空对应的 legacy 凭据以防回退复活。
  */
-export async function mirrorBindingsToLegacySettings(): Promise<void> {
+export async function mirrorBindingsToLegacySettings(
+  targetScenes?: AiScene[]
+): Promise<void> {
+  const sceneSet = new Set<AiScene>(
+    targetScenes && targetScenes.length > 0 ? targetScenes : ['embedding', 'rerank', 'vlm']
+  );
+
   const [embedding, rerank, vlm] = await Promise.all([
-    resolveModelForScene('embedding', { allowFallbackToLegacy: false }),
-    resolveModelForScene('rerank', { allowFallbackToLegacy: false }),
-    resolveModelForScene('vlm', { allowFallbackToLegacy: false }),
+    sceneSet.has('embedding')
+      ? resolveModelForScene('embedding', { allowFallbackToLegacy: false })
+      : Promise.resolve(undefined),
+    sceneSet.has('rerank')
+      ? resolveModelForScene('rerank', { allowFallbackToLegacy: false })
+      : Promise.resolve(undefined),
+    sceneSet.has('vlm')
+      ? resolveModelForScene('vlm', { allowFallbackToLegacy: false })
+      : Promise.resolve(undefined),
   ]);
 
   const kbPatch: Parameters<typeof updateKbSettings>[0] = {};
-  if (embedding) {
-    kbPatch.embeddingSource = embedding.isLocal ? 'local' : 'remote';
-    kbPatch.embeddingModel = embedding.model;
-    if (embedding.isLocal) {
-      kbPatch.ollamaBaseUrl = toOllamaNativeBaseUrl(embedding.apiBase);
+  if (sceneSet.has('embedding')) {
+    if (embedding) {
+      kbPatch.embeddingSource = embedding.isLocal ? 'local' : 'remote';
+      kbPatch.embeddingModel = embedding.model;
+      if (embedding.isLocal) {
+        kbPatch.ollamaBaseUrl = toOllamaNativeBaseUrl(embedding.apiBase);
+        kbPatch.embeddingApiBase = '';
+        kbPatch.embeddingApiKey = '';
+      } else {
+        kbPatch.embeddingApiBase = embedding.apiBase;
+        kbPatch.embeddingApiKey = embedding.apiKey;
+      }
+      const dims = Number(embedding.extra?.dimensions);
+      if (Number.isFinite(dims) && dims > 0) {
+        kbPatch.embeddingDimensions = dims;
+      }
+    } else {
+      kbPatch.embeddingModel = '';
       kbPatch.embeddingApiBase = '';
       kbPatch.embeddingApiKey = '';
+    }
+  }
+  if (sceneSet.has('rerank')) {
+    if (rerank) {
+      kbPatch.rerankEnabled = true;
+      kbPatch.rerankSource = rerank.isLocal ? 'local' : 'remote';
+      kbPatch.rerankModel = rerank.model;
+      kbPatch.rerankApiBase = rerank.isLocal ? '' : rerank.apiBase;
+      kbPatch.rerankApiKey = rerank.isLocal ? '' : rerank.apiKey;
     } else {
-      kbPatch.embeddingApiBase = embedding.apiBase;
-      kbPatch.embeddingApiKey = embedding.apiKey;
-    }
-    const dims = Number(embedding.extra?.dimensions);
-    if (Number.isFinite(dims) && dims > 0) {
-      kbPatch.embeddingDimensions = dims;
+      kbPatch.rerankEnabled = false;
+      kbPatch.rerankModel = '';
+      kbPatch.rerankApiBase = '';
+      kbPatch.rerankApiKey = '';
     }
   }
-  if (rerank) {
-    kbPatch.rerankEnabled = true;
-    kbPatch.rerankSource = rerank.isLocal ? 'local' : 'remote';
-    kbPatch.rerankModel = rerank.model;
-    kbPatch.rerankApiBase = rerank.isLocal ? '' : rerank.apiBase;
-    kbPatch.rerankApiKey = rerank.isLocal ? '' : rerank.apiKey;
-  }
-  if (vlm) {
-    kbPatch.vlmEnabled = true;
-    kbPatch.vlmModel = vlm.model;
-    kbPatch.vlmApiBase = vlm.apiBase;
-    kbPatch.vlmApiKey = vlm.apiKey;
+  if (sceneSet.has('vlm')) {
+    if (vlm) {
+      kbPatch.vlmEnabled = true;
+      kbPatch.vlmModel = vlm.model;
+      kbPatch.vlmApiBase = vlm.apiBase;
+      kbPatch.vlmApiKey = vlm.apiKey;
+    } else {
+      kbPatch.vlmEnabled = false;
+      kbPatch.vlmModel = '';
+      kbPatch.vlmApiBase = '';
+      kbPatch.vlmApiKey = '';
+    }
   }
 
   if (Object.keys(kbPatch).length > 0) {

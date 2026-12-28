@@ -207,9 +207,13 @@ export function registerBrainCoreTools(
           getBrainSettings(),
         ]);
         const policy = settings.access_policy;
+        if (!policy.mcp_enabled) {
+          return failure('已暂停外部 AI 访问，请先在「AI 连接 → 访问权限」中恢复开启');
+        }
+        const sessionsAllowed = license.active && isLayerAllowed('sessions', policy);
         const [projects, syncStatus, embedModel] = license.active
           ? await Promise.all([
-              listBrainProjects(),
+              sessionsAllowed ? listBrainProjects() : Promise.resolve([]),
               getLakeSyncStatus().catch(() => null),
               resolveModelForScene('embedding').catch(() => null),
             ])
@@ -217,7 +221,9 @@ export function registerBrainCoreTools(
 
         const baseLayers: BrainLayer[] = license.active ? ACTIVE_SOURCE_LAYERS : ['tasks'];
         const allowedLayers = baseLayers.filter((l) => isLayerAllowed(l, policy));
-        const visibleProjects = projects.filter((p) => isProjectAllowed(p.project_key, policy));
+        const visibleProjects = sessionsAllowed
+          ? projects.filter((p) => isProjectAllowed(p.project_key, policy))
+          : [];
 
         return jsonResult({
           pro_active: license.active,
@@ -338,17 +344,26 @@ export function registerBrainCoreTools(
         if (!isLayerAllowed('tasks', policy)) {
           return failure(`你已关闭「${LAYER_DISPLAY_NAME.tasks}」的外部 AI 访问权限`);
         }
+        const redactOut = (text: string) =>
+          redactForMcpEgress(text, {
+            policy,
+            privacyRules: settings.privacy_rules,
+            privacyRedactEnabled: settings.privacy_redact_enabled,
+          }).text;
+        const sanitizeTask = (t: Awaited<ReturnType<typeof createTask>>) => ({
+          ...t,
+          text: redactOut(t.text),
+          notes: t.notes ? redactOut(t.notes) : '',
+          subtasks: t.subtasks.map((s) => ({ ...s, text: redactOut(s.text) })),
+        });
+
         if (args.action === 'list') {
           const tasks = await listTasks({ completed: false, limit: 25 });
           return jsonResult({
             total: tasks.length,
             tasks: tasks.map((t) => ({
               id: t.id,
-              text: redactForMcpEgress(t.text, {
-                policy,
-                privacyRules: settings.privacy_rules,
-                privacyRedactEnabled: settings.privacy_redact_enabled,
-              }).text,
+              text: redactOut(t.text),
               date: t.date,
               is_pinned: t.is_pinned,
               tag: t.tag_text,
@@ -367,14 +382,14 @@ export function registerBrainCoreTools(
             date: args.date ? normalizeTaskDate(args.date) : undefined,
             tag_text: args.tag?.trim() || null,
           });
-          return jsonResult({ created });
+          return jsonResult({ created: sanitizeTask(created) });
         }
         if (!args.task_id) {
           return failure('未指定要更新的待办');
         }
         const updated = await setTaskCompleted(args.task_id, args.action === 'complete');
         if (!updated) return failure('未找到对应待办');
-        return jsonResult({ updated });
+        return jsonResult({ updated: sanitizeTask(updated) });
       } catch (err) {
         return failure(err instanceof Error ? err.message : '操作待办失败');
       }

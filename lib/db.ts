@@ -1,6 +1,7 @@
 import sqlite3 from 'sqlite3';
 import { open, type Database } from 'sqlite';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 /**
  * 统一兼容异步与同步底层驱动的最小 DB 接口：
@@ -25,6 +26,7 @@ export interface NewMindDb {
   transaction<T>(fn: (db: NewMindDb) => Promise<T> | T): Promise<T>;
   /** 底层驱动标识，便于观测与基准对比 */
   readonly driverKind: 'node:sqlite' | 'sqlite3';
+  close(): Promise<void>;
 }
 
 interface NodeSqliteStatement {
@@ -55,6 +57,85 @@ function normalizeParams(rawArgs: unknown[]): unknown[] {
   return out;
 }
 
+/**
+ * 单连接 SQLite 事务与写入串行管理器：
+ * - 外层并发 `db.transaction()` 通过 FIFO 异步互斥队列串行化，避免并发交错破坏原子性；
+ * - 同一异步调用链内的嵌套 `db.transaction()` 通过 AsyncLocalStorage 自动使用 SAVEPOINT，
+ *   且回滚后补发 `RELEASE SAVEPOINT` 防止事务栈泄漏；
+ * - 事务外的独立 `run()`/`exec()` 在活跃事务期间排队等待，防止被静默吸收进他人的未提交事务。
+ */
+function createTransactionRunner(
+  execRaw: (sql: string) => Promise<void> | void,
+  getAdapter: () => NewMindDb
+) {
+  const txStorage = new AsyncLocalStorage<{ depth: number }>();
+  let txQueueTail: Promise<void> = Promise.resolve();
+
+  const acquireWriteLock = async (): Promise<() => void> => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = txQueueTail;
+    txQueueTail = prev.then(() => gate);
+    await prev;
+    return release;
+  };
+
+  const transaction = async <T>(fn: (db: NewMindDb) => Promise<T> | T): Promise<T> => {
+    const current = txStorage.getStore();
+    const adapter = getAdapter();
+
+    if (current) {
+      const nextDepth = current.depth + 1;
+      const savepoint = `sp_${nextDepth}`;
+      await execRaw(`SAVEPOINT ${savepoint}`);
+      try {
+        const result = await txStorage.run({ depth: nextDepth }, () => fn(adapter));
+        await execRaw(`RELEASE SAVEPOINT ${savepoint}`);
+        return result;
+      } catch (err) {
+        try {
+          await execRaw(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          await execRaw(`RELEASE SAVEPOINT ${savepoint}`);
+        } catch {}
+        throw err;
+      }
+    }
+
+    const release = await acquireWriteLock();
+    try {
+      await execRaw('BEGIN IMMEDIATE');
+      try {
+        const result = await txStorage.run({ depth: 1 }, () => fn(adapter));
+        await execRaw('COMMIT');
+        return result;
+      } catch (err) {
+        try {
+          await execRaw('ROLLBACK');
+        } catch {}
+        throw err;
+      }
+    } finally {
+      release();
+    }
+  };
+
+  const runSerializedWrite = async <T>(fn: () => Promise<T> | T): Promise<T> => {
+    if (txStorage.getStore()) {
+      return await fn();
+    }
+    const release = await acquireWriteLock();
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+
+  return { transaction, runSerializedWrite };
+}
+
 function tryCreateNodeSqliteAdapter(dbPath: string): NewMindDb | null {
   try {
     // 动态 require 防止 Webpack 静态打包报错，并在旧 Node 版本下优雅回退
@@ -70,6 +151,8 @@ function tryCreateNodeSqliteAdapter(dbPath: string): NewMindDb | null {
     const getStmt = (sql: string): NodeSqliteStatement => {
       let stmt = stmtCache.get(sql);
       if (stmt) {
+        stmtCache.delete(sql);
+        stmtCache.set(sql, stmt);
         return stmt;
       }
       stmt = nativeDb.prepare(sql);
@@ -81,7 +164,12 @@ function tryCreateNodeSqliteAdapter(dbPath: string): NewMindDb | null {
       return stmt;
     };
 
-    let txDepth = 0;
+    const { transaction, runSerializedWrite } = createTransactionRunner(
+      (sql) => {
+        nativeDb.exec(sql);
+      },
+      () => adapter
+    );
 
     const adapter: NewMindDb = {
       driverKind: 'node:sqlite',
@@ -98,36 +186,30 @@ function tryCreateNodeSqliteAdapter(dbPath: string): NewMindDb | null {
         return rows as unknown as T;
       },
       async run(sql: string, ...params: unknown[]) {
-        const stmt = getStmt(sql);
-        const args = normalizeParams(params);
-        const res = args.length > 0 ? stmt.run(...args) : stmt.run();
-        return {
-          changes: Number(res.changes ?? 0),
-          lastID: typeof res.lastInsertRowid === 'bigint'
-            ? Number(res.lastInsertRowid)
-            : res.lastInsertRowid,
-        };
+        return runSerializedWrite(() => {
+          const stmt = getStmt(sql);
+          const args = normalizeParams(params);
+          const res = args.length > 0 ? stmt.run(...args) : stmt.run();
+          return {
+            changes: Number(res.changes ?? 0),
+            lastID:
+              typeof res.lastInsertRowid === 'bigint'
+                ? Number(res.lastInsertRowid)
+                : res.lastInsertRowid,
+          };
+        });
       },
       async exec(sql: string) {
-        nativeDb.exec(sql);
+        await runSerializedWrite(() => {
+          nativeDb.exec(sql);
+        });
       },
-      async transaction<T>(fn: (db: NewMindDb) => Promise<T> | T): Promise<T> {
-        const isOuter = txDepth === 0;
-        const savepoint = `sp_${txDepth}`;
-        txDepth++;
-        try {
-          nativeDb.exec(isOuter ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`);
-          const result = await fn(adapter);
-          nativeDb.exec(isOuter ? 'COMMIT' : `RELEASE SAVEPOINT ${savepoint}`);
-          return result;
-        } catch (err) {
-          try {
-            nativeDb.exec(isOuter ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${savepoint}`);
-          } catch {}
-          throw err;
-        } finally {
-          txDepth--;
-        }
+      transaction,
+      async close() {
+        await runSerializedWrite(() => {
+          stmtCache.clear();
+          nativeDb.close();
+        });
       },
     };
 
@@ -143,7 +225,12 @@ async function createFallbackSqlite3Adapter(dbPath: string): Promise<NewMindDb> 
     driver: sqlite3.Database,
   });
 
-  let txDepth = 0;
+  const { transaction, runSerializedWrite } = createTransactionRunner(
+    async (sql) => {
+      await rawDb.exec(sql);
+    },
+    () => adapter
+  );
 
   const adapter: NewMindDb = {
     driverKind: 'sqlite3',
@@ -156,35 +243,27 @@ async function createFallbackSqlite3Adapter(dbPath: string): Promise<NewMindDb> 
       return (await rawDb.all(sql, ...(params as [unknown]))) as unknown as T;
     },
     async run(sql: string, ...params: unknown[]) {
-      const res =
-        params.length === 0
-          ? await rawDb.run(sql)
-          : await rawDb.run(sql, ...(params as [unknown]));
-      return {
-        changes: res.changes,
-        lastID: res.lastID,
-      };
+      return runSerializedWrite(async () => {
+        const res =
+          params.length === 0
+            ? await rawDb.run(sql)
+            : await rawDb.run(sql, ...(params as [unknown]));
+        return {
+          changes: res.changes,
+          lastID: res.lastID,
+        };
+      });
     },
     async exec(sql: string) {
-      await rawDb.exec(sql);
+      await runSerializedWrite(async () => {
+        await rawDb.exec(sql);
+      });
     },
-    async transaction<T>(fn: (db: NewMindDb) => Promise<T> | T): Promise<T> {
-      const isOuter = txDepth === 0;
-      const savepoint = `sp_${txDepth}`;
-      txDepth++;
-      try {
-        await rawDb.exec(isOuter ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`);
-        const result = await fn(adapter);
-        await rawDb.exec(isOuter ? 'COMMIT' : `RELEASE SAVEPOINT ${savepoint}`);
-        return result;
-      } catch (err) {
-        try {
-          await rawDb.exec(isOuter ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${savepoint}`);
-        } catch {}
-        throw err;
-      } finally {
-        txDepth--;
-      }
+    transaction,
+    async close() {
+      await runSerializedWrite(async () => {
+        await rawDb.close();
+      });
     },
   };
 
@@ -193,7 +272,9 @@ async function createFallbackSqlite3Adapter(dbPath: string): Promise<NewMindDb> 
 
 const globalForDb = globalThis as unknown as {
   __newmindDb?: NewMindDb | null;
+  __newmindDbPromise?: Promise<NewMindDb> | null;
   __newmindSchemaReady?: Promise<void> | null;
+  __newmindSeeded?: boolean;
 };
 
 export function getDbPath(): string {
@@ -210,7 +291,7 @@ export function getWeKnoraDataDir(): string {
   return path.join(path.dirname(getDbPath()), 'weknora-data');
 }
 
-const SCHEMA_VERSION_KEY = 'schema_v7_clean_v3';
+const SCHEMA_VERSION_KEY = 'schema_v9_fts_rowids_and_indexes';
 
 async function ensureColumns(
   currentDb: NewMindDb,
@@ -274,7 +355,7 @@ async function ensureSchema(currentDb: NewMindDb) {
     -- ==================== 今日待办与日常工具 ====================
 
     CREATE TABLE IF NOT EXISTS tasks (
-      id TEXT PRIMARY KEY,
+      id TEXT PRIMARY KEY NOT NULL,
       text TEXT NOT NULL,
       completed BOOLEAN NOT NULL DEFAULT 0,
       date TEXT NOT NULL,
@@ -560,6 +641,13 @@ async function ensureSchema(currentDb: NewMindDb) {
       search_tokens,
       tokenize = 'unicode61 remove_diacritics 2'
     );
+
+    CREATE TABLE IF NOT EXISTS fts_rowids (
+      layer TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      fts_rowid INTEGER NOT NULL,
+      PRIMARY KEY (layer, entity_id)
+    );
   `);
 
   // 基于 PRAGMA table_info 的按需补列
@@ -616,6 +704,7 @@ async function ensureSchema(currentDb: NewMindDb) {
     CREATE INDEX IF NOT EXISTS idx_countdowns_active ON countdowns(is_active, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_pomodoro_sessions_started_at ON pomodoro_sessions(started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_created_at ON mcp_audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(date);
     CREATE INDEX IF NOT EXISTS idx_tasks_completed_at ON tasks(completed, completed_at DESC);
     CREATE INDEX IF NOT EXISTS idx_tasks_due_reminders ON tasks(completed, is_reminded, reminder_time);
     CREATE INDEX IF NOT EXISTS idx_tasks_pinned_date_order ON tasks(is_pinned DESC, date DESC, sort_order ASC, created_at DESC);
@@ -626,13 +715,19 @@ async function ensureSchema(currentDb: NewMindDb) {
     CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);
     CREATE INDEX IF NOT EXISTS idx_kb_permissions_role ON kb_permissions(kb_role, is_hidden_in_ui);
     CREATE INDEX IF NOT EXISTS idx_kb_document_meta_kb_updated ON kb_document_meta(kb_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_kb_doc_meta_updated ON kb_document_meta(updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_agent_sessions_agent_updated ON agent_sessions(agent_type, session_updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_agent_sessions_project ON agent_sessions(project_key, session_updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_agent_sessions_updated ON agent_sessions(session_updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_agent_sessions_status_updated ON agent_sessions(status, session_updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_brain_index_bindings_wk ON brain_index_bindings(weknora_knowledge_id);
     CREATE INDEX IF NOT EXISTS idx_brain_index_bindings_soft_del ON brain_index_bindings(sync_state, soft_deleted_at);
     CREATE INDEX IF NOT EXISTS idx_brain_sync_queue_sched ON brain_sync_queue(status, priority ASC, debounce_until ASC);
   `);
+
+  // 清理历史版本因缺少 id 产生的幽灵任务与对应 FTS 脏行
+  await currentDb.run(`DELETE FROM tasks WHERE id IS NULL OR TRIM(id) = ''`);
+  await currentDb.run(`DELETE FROM fts_tasks WHERE entity_id IS NULL OR TRIM(entity_id) = ''`);
 
   await currentDb.run(
     `INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, datetime('now'))`,
@@ -640,11 +735,34 @@ async function ensureSchema(currentDb: NewMindDb) {
   );
 }
 
+export async function closeDbConnection(): Promise<void> {
+  const existing = globalForDb.__newmindDb;
+  globalForDb.__newmindDb = null;
+  globalForDb.__newmindDbPromise = null;
+  globalForDb.__newmindSchemaReady = null;
+  globalForDb.__newmindSeeded = false;
+  if (existing) {
+    try {
+      await existing.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
 export async function getDb(): Promise<NewMindDb> {
   if (!globalForDb.__newmindDb) {
-    const dbPath = getDbPath();
-    const fastNative = tryCreateNodeSqliteAdapter(dbPath);
-    globalForDb.__newmindDb = fastNative ?? (await createFallbackSqlite3Adapter(dbPath));
+    if (!globalForDb.__newmindDbPromise) {
+      const dbPath = getDbPath();
+      const fastNative = tryCreateNodeSqliteAdapter(dbPath);
+      globalForDb.__newmindDbPromise = (
+        fastNative ? Promise.resolve(fastNative) : createFallbackSqlite3Adapter(dbPath)
+      ).catch((err) => {
+        globalForDb.__newmindDbPromise = null;
+        throw err;
+      });
+    }
+    globalForDb.__newmindDb = await globalForDb.__newmindDbPromise;
   }
 
   if (!globalForDb.__newmindSchemaReady) {
@@ -657,8 +775,11 @@ export async function getDb(): Promise<NewMindDb> {
 
   await globalForDb.__newmindSchemaReady;
 
-  const { ensureStarterWorkspaceSeeded } = await import('@/lib/starter-seed');
-  await ensureStarterWorkspaceSeeded(globalForDb.__newmindDb);
+  if (!globalForDb.__newmindSeeded) {
+    const { ensureStarterWorkspaceSeeded } = await import('@/lib/starter-seed');
+    await ensureStarterWorkspaceSeeded(globalForDb.__newmindDb);
+    globalForDb.__newmindSeeded = true;
+  }
 
   return globalForDb.__newmindDb;
 }

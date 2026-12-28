@@ -31,10 +31,16 @@ export async function GET(
     const fullPath = path.join(getNoteAssetsDir(), filename);
     const data = await fs.readFile(fullPath);
 
+    const isSvg = ext === '.svg';
     return new NextResponse(data, {
       status: 200,
       headers: {
         'Content-Type': contentType,
+        'Content-Disposition': isSvg
+          ? `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`
+          : 'inline',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'public, max-age=31536000, immutable',
       },
     });

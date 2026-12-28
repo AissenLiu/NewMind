@@ -1,9 +1,10 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react';
 import AppleCheckbox from '@/components/AppleCheckbox';
 import { openSettingsModal } from '@/components/settings/SettingsModal';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 import { formatTaskGroupDate, parseTaskGroupDate } from '@/lib/taskDates';
 
 export type DraftExtractedTask = {
@@ -100,6 +101,19 @@ export default function AiExtractModal({
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    return registerOverlayEscape(() => {
+      if (previewImage) {
+        setPreviewImage(null);
+        return;
+      }
+      if (!isExtracting && !isSaving) {
+        onClose();
+      }
+    });
+  }, [isOpen, previewImage, isExtracting, isSaving, onClose]);
 
   if (!isOpen) return null;
 
@@ -232,7 +246,7 @@ export default function AiExtractModal({
         const dateLabel = formatTaskGroupDate(parsedDate);
         const tag = item.tag_text.trim();
 
-        await fetch('/api/tasks', {
+        const res = await fetch('/api/tasks', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -251,6 +265,10 @@ export default function AiExtractModal({
             })),
           }),
         });
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(errData?.error || `第 ${i + 1} 条待办保存失败`);
+        }
       }
       await onImported();
       setRawText('');
@@ -273,12 +291,19 @@ export default function AiExtractModal({
     setDrafts((prev) => prev.filter((d) => d.id !== id));
   };
 
+  const isBusy = isExtracting || isSaving;
+
   return (
     <div
       className="fixed inset-0 bg-black/28 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-apple-backdrop"
-      onClick={onClose}
+      onClick={() => {
+        if (!isBusy) onClose();
+      }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="AI 智能提取待办"
         className="apple-sheet animate-apple-sheet w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onPaste={(e) => void handlePaste(e)}
@@ -292,8 +317,12 @@ export default function AiExtractModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)]"
+            disabled={isBusy}
+            onClick={() => {
+              if (!isBusy) onClose();
+            }}
+            aria-label="关闭"
+            className="p-1 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)] disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>

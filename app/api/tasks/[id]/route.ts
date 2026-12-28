@@ -89,11 +89,19 @@ export async function PUT(
 
     if (sets.length > 0) {
       values.push(id);
-      await db.run(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`, values);
+      const res = await db.run(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`, values);
+      if ((res.changes ?? 0) === 0) {
+        return NextResponse.json({ error: '待办不存在' }, { status: 404 });
+      }
       bumpDomainVersion('tasks');
       const updated = await getTask(id).catch(() => null);
       if (updated) {
         await upsertFtsTask(updated).catch(() => {});
+      }
+    } else {
+      const existing = await db.get<{ id: string }>('SELECT id FROM tasks WHERE id = ?', [id]);
+      if (!existing) {
+        return NextResponse.json({ error: '待办不存在' }, { status: 404 });
       }
     }
 
@@ -111,7 +119,10 @@ export async function DELETE(
   try {
     const { id } = await params;
     const db = await getDb();
-    await db.run('DELETE FROM tasks WHERE id = ?', [id]);
+    const res = await db.run('DELETE FROM tasks WHERE id = ?', [id]);
+    if ((res.changes ?? 0) === 0) {
+      return NextResponse.json({ error: '待办不存在' }, { status: 404 });
+    }
     await deleteFtsTask(id).catch(() => {});
     bumpDomainVersion('tasks');
     return new NextResponse(null, { status: 204 });

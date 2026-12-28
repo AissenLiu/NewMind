@@ -8,10 +8,37 @@ export type LlmSettings = {
   providerName: string;
 };
 
+export type LlmErrorCode =
+  | 'UNCONFIGURED'
+  | 'TIMEOUT'
+  | 'NETWORK'
+  | 'UNSUPPORTED_VISION'
+  | 'AUTH'
+  | 'NOT_FOUND'
+  | 'RATE_LIMIT'
+  | 'UPSTREAM'
+  | 'EMPTY_RESPONSE'
+  | 'INVALID_JSON';
+
+export class LlmError extends Error {
+  readonly code: LlmErrorCode;
+  readonly upstreamStatus?: number;
+
+  constructor(code: LlmErrorCode, message: string, upstreamStatus?: number) {
+    super(message);
+    this.name = 'LlmError';
+    this.code = code;
+    this.upstreamStatus = upstreamStatus;
+  }
+}
+
 export async function loadLlmSettings(scene: AiScene = 'chat_main'): Promise<LlmSettings> {
   const resolved = await resolveModelForScene(scene);
   if (!resolved) {
-    throw new Error('请先在「设置 → AI 模型」中配置 AI 服务商或本地 Ollama');
+    throw new LlmError(
+      'UNCONFIGURED',
+      '请先在「设置 → AI 模型」中配置 AI 服务商或本地 Ollama'
+    );
   }
   return {
     apiBase: resolved.apiBase,
@@ -121,9 +148,9 @@ export async function callLlmJson<T>({
     } catch (err) {
       console.error('[LLM] Network request failed:', { apiBase, model, err });
       if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error('AI 服务响应超时，请稍后重试');
+        throw new LlmError('TIMEOUT', 'AI 服务响应超时，请稍后重试');
       }
-      throw new Error('无法连接到 AI 服务，请检查网络或接口地址');
+      throw new LlmError('NETWORK', '无法连接到 AI 服务，请检查网络或接口地址');
     }
 
     if (!response.ok) {
@@ -135,23 +162,41 @@ export async function callLlmJson<T>({
         body: errText.slice(0, 500),
       });
       if (hasImages && (response.status === 400 || response.status === 422)) {
-        throw new Error(
-          `当前模型「${model}」暂不支持图片识别，请在「设置 → AI 模型」中切换为支持视觉的模型`
+        throw new LlmError(
+          'UNSUPPORTED_VISION',
+          `当前模型「${model}」暂不支持图片识别，请在「设置 → AI 模型」中切换或配置视觉模型`,
+          response.status
         );
       }
       if (response.status === 401 || response.status === 403) {
-        throw new Error('AI 服务认证失败，请检查 API 密钥是否正确或已过期');
+        throw new LlmError(
+          'AUTH',
+          'AI 服务认证失败，请检查 API 密钥是否正确或已过期',
+          response.status
+        );
       }
       if (response.status === 404) {
-        throw new Error(`未找到模型「${model}」或接口地址有误，请检查「设置 → AI 模型」配置`);
+        throw new LlmError(
+          'NOT_FOUND',
+          `未找到模型「${model}」或接口地址有误，请检查「设置 → AI 模型」配置`,
+          response.status
+        );
       }
       if (response.status === 429) {
-        throw new Error('AI 服务请求过于频繁或额度不足，请稍后重试');
+        throw new LlmError(
+          'RATE_LIMIT',
+          'AI 服务请求过于频繁或额度不足，请稍后重试',
+          response.status
+        );
       }
       if (response.status >= 500) {
-        throw new Error('AI 服务暂时不可用，请稍后重试');
+        throw new LlmError('UPSTREAM', 'AI 服务暂时不可用，请稍后重试', response.status);
       }
-      throw new Error(`AI 服务请求失败（状态码 ${response.status}），请检查模型配置后重试`);
+      throw new LlmError(
+        'UPSTREAM',
+        `AI 服务请求失败（状态码 ${response.status}），请检查模型配置后重试`,
+        response.status
+      );
     }
 
     let data: {
@@ -161,12 +206,12 @@ export async function callLlmJson<T>({
       data = await response.json();
     } catch (err) {
       console.error('[LLM] Failed to decode response body:', { apiBase, model, err });
-      throw new Error('AI 服务返回了无法识别的响应，请检查接口地址');
+      throw new LlmError('INVALID_JSON', 'AI 服务返回了无法识别的响应，请检查接口地址');
     }
 
     const content = extractMessageText(data?.choices?.[0]?.message?.content);
     if (!content.trim()) {
-      throw new Error('AI 未返回有效内容，请稍后重试');
+      throw new LlmError('EMPTY_RESPONSE', 'AI 未返回有效内容，请稍后重试');
     }
 
     const jsonStr = extractJsonText(content);
@@ -174,7 +219,7 @@ export async function callLlmJson<T>({
       return JSON.parse(jsonStr) as T;
     } catch (err) {
       console.error('[LLM] Failed to parse structured output:', { model, err });
-      throw new Error('AI 返回内容格式异常，请稍后重试');
+      throw new LlmError('INVALID_JSON', 'AI 返回内容格式异常，请稍后重试');
     }
   } finally {
     clearTimeout(timeout);

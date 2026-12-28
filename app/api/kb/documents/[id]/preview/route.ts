@@ -30,6 +30,14 @@ function inferContentType(upstreamType: string, fileName?: string, fileType?: st
   return EXT_MIME_MAP[ext] || 'application/octet-stream';
 }
 
+const ACTIVE_SCRIPT_TYPES = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'text/xml',
+  'application/xml',
+]);
+
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -42,17 +50,33 @@ export async function GET(
     ]);
 
     const fileName = doc?.file_name || doc?.title || 'document';
-    const contentType = inferContentType(fileData.contentType, doc?.file_name, doc?.file_type);
+    const rawContentType = inferContentType(fileData.contentType, doc?.file_name, doc?.file_type);
+    const mimeBase = rawContentType.split(';')[0].trim().toLowerCase();
+    const isActiveType = ACTIVE_SCRIPT_TYPES.has(mimeBase);
+    const isHtmlOrXml =
+      mimeBase === 'text/html' ||
+      mimeBase === 'application/xhtml+xml' ||
+      mimeBase === 'text/xml' ||
+      mimeBase === 'application/xml';
+
+    const safeContentType = isHtmlOrXml ? 'text/plain; charset=utf-8' : rawContentType;
     const encodedName = encodeURIComponent(fileName);
+    const headers: Record<string, string> = {
+      'Content-Type': safeContentType,
+      'Content-Disposition': `${isActiveType ? 'attachment' : 'inline'}; filename*=UTF-8''${encodedName}`,
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    };
+
+    if (isActiveType) {
+      headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+    } else if (mimeBase !== 'application/pdf') {
+      headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+    }
 
     return new NextResponse(fileData.buffer, {
       status: 200,
-      headers: {
-        'Content-Type': contentType,
-        'Content-Disposition': `inline; filename*=UTF-8''${encodedName}`,
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-      },
+      headers,
     });
   } catch (error) {
     return NextResponse.json(

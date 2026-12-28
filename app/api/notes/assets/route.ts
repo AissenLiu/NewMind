@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { getNoteAssetsDir } from '@/lib/db';
+import { checkProWriteAccess } from '@/lib/license';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
@@ -17,6 +18,10 @@ const MIME_TO_EXT: Record<string, string> = {
 
 export async function POST(req: NextRequest) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const formData = await req.formData();
     const file = formData.get('file');
     if (!(file instanceof File)) {

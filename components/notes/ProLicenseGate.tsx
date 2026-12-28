@@ -125,7 +125,10 @@ export default function ProLicenseGate({
   const canStartTrial = !currentStatus || currentStatus.trialState === 'not_started';
 
   return (
-    <div className="flex h-full w-full flex-col items-center overflow-y-auto bg-[var(--surface-canvas)] p-6">
+    <div
+      data-tauri-drag-region
+      className="flex h-full w-full flex-col items-center overflow-y-auto bg-[var(--surface-canvas)] p-6"
+    >
       <div className="apple-card my-auto w-full max-w-[780px] shrink-0 overflow-hidden p-7 sm:p-9">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-hairline)] pb-6">
           <div>
@@ -153,7 +156,7 @@ export default function ProLicenseGate({
 
         {/* 主动触发式 14 天免费试用横幅（未开启时高亮呈现） */}
         {canStartTrial && (
-          <div className="mt-5 rounded-xl border border-gray-900/15 dark:border-white/15 bg-[var(--surface-inspector)] p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="mt-5 rounded-xl border border-gray-900/15 bg-[var(--surface-inspector)] p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0">
               <div className="flex items-center gap-1.5 text-[13px] font-semibold text-gray-900">
                 <Clock className="h-3.5 w-3.5 text-gray-500" />

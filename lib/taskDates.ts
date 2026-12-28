@@ -1,5 +1,15 @@
-function toLocalDate(year: number, month: number, day: number) {
-  return new Date(year, month - 1, day);
+function toLocalDate(year: number, month: number, day: number): Date | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const d = new Date(year, month - 1, day);
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day
+  ) {
+    return null;
+  }
+  return d;
 }
 
 function pad2(value: number) {

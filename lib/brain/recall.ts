@@ -10,7 +10,7 @@ import {
   searchKnowledgeBases,
 } from '@/lib/weknora/service';
 import { wkHybridSearch, wkListKnowledge } from '@/lib/weknora/client';
-import { getKbSettings } from '@/lib/weknora/settings';
+import { getKbPermission, getKbSettings } from '@/lib/weknora/settings';
 import { isEngineWarm, resolveWeKnoraRuntimeDir, warmEngineInBackground } from '@/lib/weknora/runtime';
 import { resolveModelForScene } from '@/lib/models/registry';
 import { mapWeKnoraKnowledgeToEntities } from '@/lib/brain/lake-sync';
@@ -1221,10 +1221,23 @@ export async function readContextItem(params: {
     const page = params.page && params.page > 0 ? params.page : Math.max(1, Math.floor(chunkIndex / 8) + 1);
     const win = await readDocumentWindow({ knowledgeId, page, pageSize: 8 });
     const kbId = win.document?.knowledge_base_id || '';
-    if (enforcePolicy && kbId) {
-      const allKbs = await listEnrichedKnowledgeBases().catch(() => []);
-      const kb = allKbs.find((k) => k.id === kbId);
-      if (kb?.mcp_access === 'private') {
+    if (enforcePolicy) {
+      if (!kbId) {
+        throw new Error('无法校验该文档所属知识库权限，已拒绝外部 AI 查看');
+      }
+      const [perm, kbSettings] = await Promise.all([
+        getKbPermission(kbId),
+        getKbSettings(),
+      ]);
+      const isSystemKb =
+        perm.kbRole !== 'user' ||
+        perm.isHiddenInUi ||
+        (kbSettings.sysNotesKbId && kbId === kbSettings.sysNotesKbId) ||
+        (kbSettings.sysSessionsKbId && kbId === kbSettings.sysSessionsKbId);
+      if (isSystemKb) {
+        throw new Error('系统内部索引库不允许外部 AI 直接读取');
+      }
+      if (perm.mcpAccess === 'private') {
         throw new Error('该知识库未开放给外部 AI，无法查看');
       }
     }
@@ -1237,6 +1250,19 @@ export async function readContextItem(params: {
       item: enforcePolicy
         ? {
             ...win,
+            document: win.document
+              ? {
+                  ...win.document,
+                  title: win.document.title ? redactOut(win.document.title) : win.document.title,
+                  description: win.document.description
+                    ? redactOut(win.document.description)
+                    : win.document.description,
+                  source: win.document.source ? redactOut(win.document.source) : win.document.source,
+                  file_name: win.document.file_name
+                    ? redactOut(win.document.file_name)
+                    : win.document.file_name,
+                }
+              : win.document,
             chunks: (win.chunks || []).map((c) => ({
               ...c,
               content: redactOut(c.content),

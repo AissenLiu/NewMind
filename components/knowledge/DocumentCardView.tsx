@@ -39,6 +39,7 @@ type DocumentCardViewProps = {
   onOpenSourceFile: (doc: EnrichedKnowledge, action?: 'open' | 'reveal') => void;
   onAssignTag: (docId: string, tagId: string) => void;
   onCreateTag: (name: string) => Promise<void>;
+  onDeleteTag?: (tagId: string) => Promise<void>;
   onMoveDoc: (doc: EnrichedKnowledge) => void;
   onReparseDoc: (docId: string) => void;
   onDeleteDoc: (doc: EnrichedKnowledge) => void;
@@ -60,6 +61,7 @@ export default function DocumentCardView({
   onOpenSourceFile,
   onAssignTag,
   onCreateTag,
+  onDeleteTag,
   onMoveDoc,
   onReparseDoc,
   onDeleteDoc,
@@ -321,6 +323,7 @@ export default function DocumentCardView({
                   currentTagId={doc.tag_id}
                   onAssignTag={(tagId) => onAssignTag(doc.id, tagId)}
                   onCreateTag={onCreateTag}
+                  onDeleteTag={onDeleteTag}
                 />
               </div>
               <span className="shrink-0 tabular-nums" title="更新时间">

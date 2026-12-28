@@ -64,45 +64,96 @@ export async function GET(request: Request) {
     const todayStartMs = localMidnight.getTime();
     const nowMs = Date.now();
 
-    const auditRows = await (startUtc
-      ? db.all<
-          Array<{
-            id: string;
-            tool_name: string;
-            args_json: string | null;
-            result_summary_json: string | null;
-            ok: number;
-            error: string | null;
-            duration_ms: number | null;
-            client_origin: string | null;
-            created_at: string;
-          }>
-        >(
-          `SELECT id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin, created_at
-           FROM mcp_audit_logs
-           WHERE created_at >= ?
-           ORDER BY created_at DESC
-           LIMIT 400`,
-          [startUtc]
-        )
-      : db.all<
-          Array<{
-            id: string;
-            tool_name: string;
-            args_json: string | null;
-            result_summary_json: string | null;
-            ok: number;
-            error: string | null;
-            duration_ms: number | null;
-            client_origin: string | null;
-            created_at: string;
-          }>
-        >(
-          `SELECT id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin, created_at
-           FROM mcp_audit_logs
-           ORDER BY created_at DESC
-           LIMIT 400`
-        ));
+    const whereClause = startUtc ? 'WHERE created_at >= ?' : '';
+    const whereParams = startUtc ? [startUtc] : [];
+
+    const [sqlTotals, sqlByClientRows, sqlByToolRows, auditRows] = await Promise.all([
+      db.get<{
+        total_calls: number;
+        error_count: number;
+        avg_ms: number | null;
+        hits: number | null;
+      }>(
+        `SELECT
+           COUNT(*) AS total_calls,
+           SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS error_count,
+           AVG(duration_ms) AS avg_ms,
+           SUM(CASE WHEN result_summary_json IS NOT NULL AND json_valid(result_summary_json)
+                    THEN COALESCE(CAST(json_extract(result_summary_json, '$.hit_count') AS INTEGER), 0)
+                    ELSE 0 END) AS hits
+         FROM mcp_audit_logs
+         ${whereClause}`,
+        whereParams
+      ),
+      db.all<
+        Array<{
+          client: string;
+          calls: number;
+          errors: number;
+          avg_ms: number | null;
+          hits: number | null;
+          last_called_at: string;
+        }>
+      >(
+        `SELECT
+           COALESCE(NULLIF(TRIM(client_origin), ''), '外部 AI') AS client,
+           COUNT(*) AS calls,
+           SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS errors,
+           AVG(duration_ms) AS avg_ms,
+           SUM(CASE WHEN result_summary_json IS NOT NULL AND json_valid(result_summary_json)
+                    THEN COALESCE(CAST(json_extract(result_summary_json, '$.hit_count') AS INTEGER), 0)
+                    ELSE 0 END) AS hits,
+           MAX(created_at) AS last_called_at
+         FROM mcp_audit_logs
+         ${whereClause}
+         GROUP BY client`,
+        whereParams
+      ),
+      db.all<
+        Array<{
+          name: string;
+          calls: number;
+          errors: number;
+          avg_ms: number | null;
+          hits: number | null;
+        }>
+      >(
+        `SELECT
+           tool_name AS name,
+           COUNT(*) AS calls,
+           SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS errors,
+           AVG(duration_ms) AS avg_ms,
+           SUM(CASE WHEN result_summary_json IS NOT NULL AND json_valid(result_summary_json)
+                    THEN COALESCE(CAST(json_extract(result_summary_json, '$.hit_count') AS INTEGER), 0)
+                    ELSE 0 END) AS hits
+         FROM mcp_audit_logs
+         ${whereClause}
+         GROUP BY tool_name
+         ORDER BY calls DESC
+         LIMIT 8`,
+        whereParams
+      ),
+      db.all<
+        Array<{
+          id: string;
+          tool_name: string;
+          args_json: string | null;
+          result_summary_json: string | null;
+          ok: number;
+          error: string | null;
+          duration_ms: number | null;
+          client_origin: string | null;
+          created_at: string;
+        }>
+      >(
+        `SELECT id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin, created_at
+         FROM mcp_audit_logs
+         ${whereClause}
+         ORDER BY created_at DESC
+         LIMIT 400`,
+        whereParams
+      ),
+    ]);
 
     // Build timeline buckets (hourly for 'today', daily for 7d/30d, recent 14 days for 'all')
     const timelineMap = new Map<string, { label: string; calls: number; hits: number; errors: number }>();
@@ -122,9 +173,9 @@ export async function GET(request: Request) {
     }
 
     const durations: number[] = [];
-    let totalCalls = 0;
-    let errorCount = 0;
-    let knowledgeHits = 0;
+    let sampledCalls = 0;
+    let sampledErrors = 0;
+    let sampledHits = 0;
 
     const layerTotals: Record<McpTraceLayer, number> = {
       sessions: 0,
@@ -168,9 +219,9 @@ export async function GET(request: Request) {
     }> = [];
 
     for (const row of auditRows) {
-      totalCalls += 1;
+      sampledCalls += 1;
       const ok = Boolean(row.ok);
-      if (!ok) errorCount += 1;
+      if (!ok) sampledErrors += 1;
       const durationMs = row.duration_ms ?? 0;
       durations.push(durationMs);
 
@@ -187,7 +238,7 @@ export async function GET(request: Request) {
         row.result_summary_json,
         ok
       );
-      knowledgeHits += summary.hit_count;
+      sampledHits += summary.hit_count;
 
       // Timeline bucket
       if (!Number.isNaN(parsedMs)) {
@@ -264,9 +315,15 @@ export async function GET(request: Request) {
       }
     }
 
+    const totalCalls = Math.max(Number(sqlTotals?.total_calls || 0), sampledCalls);
+    const errorCount = Math.max(Number(sqlTotals?.error_count || 0), sampledErrors);
+    const knowledgeHits = Math.max(Number(sqlTotals?.hits || 0), sampledHits);
+
     durations.sort((a, b) => a - b);
     const avgDurationMs =
-      durations.length > 0
+      sqlTotals?.avg_ms !== null && sqlTotals?.avg_ms !== undefined
+        ? Math.round(Number(sqlTotals.avg_ms))
+        : durations.length > 0
         ? Math.round(durations.reduce((s, v) => s + v, 0) / durations.length)
         : 0;
     const p95DurationMs =
@@ -276,33 +333,76 @@ export async function GET(request: Request) {
     const successRate =
       totalCalls > 0 ? Math.round(((totalCalls - errorCount) / totalCalls) * 1000) / 10 : 100;
 
+    const sqlClientMap = new Map(sqlByClientRows.map((r) => [r.client, r]));
+    for (const sqlRow of sqlByClientRows) {
+      if (!clientMap.has(sqlRow.client)) {
+        const iso = sqliteUtcToIso(sqlRow.last_called_at);
+        const parsedMs = Date.parse(iso);
+        clientMap.set(sqlRow.client, {
+          client: sqlRow.client,
+          calls: Number(sqlRow.calls || 0),
+          hits: Number(sqlRow.hits || 0),
+          errors: Number(sqlRow.errors || 0),
+          durationSum: Number(sqlRow.avg_ms || 0),
+          lastCalledAt: iso,
+          isLive: !Number.isNaN(parsedMs) && nowMs - parsedMs < 5 * 60 * 1000,
+          layersHit: {},
+          toolCounts: new Map<string, number>(),
+        });
+      }
+    }
+
     const byClient = Array.from(clientMap.values())
-      .map((c) => ({
-        client: c.client,
-        calls: c.calls,
-        hits: c.hits,
-        errors: c.errors,
-        avgDurationMs: c.calls > 0 ? Math.round(c.durationSum / c.calls) : 0,
-        lastCalledAt: c.lastCalledAt,
-        isLive: c.isLive,
-        layersHit: c.layersHit,
-        topTools: Array.from(c.toolCounts.entries())
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 3)
-          .map(([name, count]) => ({ name, count })),
-      }))
+      .map((c) => {
+        const sqlRow = sqlClientMap.get(c.client);
+        return {
+          client: c.client,
+          calls: sqlRow ? Math.max(Number(sqlRow.calls || 0), c.calls) : c.calls,
+          hits: sqlRow ? Math.max(Number(sqlRow.hits || 0), c.hits) : c.hits,
+          errors: sqlRow ? Math.max(Number(sqlRow.errors || 0), c.errors) : c.errors,
+          avgDurationMs:
+            sqlRow?.avg_ms !== null && sqlRow?.avg_ms !== undefined
+              ? Math.round(Number(sqlRow.avg_ms))
+              : c.calls > 0
+              ? Math.round(c.durationSum / c.calls)
+              : 0,
+          lastCalledAt: c.lastCalledAt,
+          isLive: c.isLive,
+          layersHit: c.layersHit,
+          topTools: Array.from(c.toolCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([name, count]) => ({ name, count })),
+        };
+      })
       .sort((a, b) => Number(b.isLive) - Number(a.isLive) || b.calls - a.calls);
 
-    const byTool = Array.from(toolMap.values())
-      .map((t) => ({
-        name: t.name,
-        calls: t.calls,
-        hits: t.hits,
-        errors: t.errors,
-        avgDurationMs: t.calls > 0 ? Math.round(t.durationSum / t.calls) : 0,
-      }))
-      .sort((a, b) => b.calls - a.calls)
-      .slice(0, 8);
+    const byTool = (sqlByToolRows.length > 0
+      ? sqlByToolRows.map((sqlTool) => {
+          const sampled = toolMap.get(sqlTool.name);
+          return {
+            name: sqlTool.name,
+            calls: Math.max(Number(sqlTool.calls || 0), sampled?.calls ?? 0),
+            hits: Math.max(Number(sqlTool.hits || 0), sampled?.hits ?? 0),
+            errors: Math.max(Number(sqlTool.errors || 0), sampled?.errors ?? 0),
+            avgDurationMs:
+              sqlTool.avg_ms !== null && sqlTool.avg_ms !== undefined
+                ? Math.round(Number(sqlTool.avg_ms))
+                : sampled && sampled.calls > 0
+                ? Math.round(sampled.durationSum / sampled.calls)
+                : 0,
+          };
+        })
+      : Array.from(toolMap.values())
+          .map((t) => ({
+            name: t.name,
+            calls: t.calls,
+            hits: t.hits,
+            errors: t.errors,
+            avgDurationMs: t.calls > 0 ? Math.round(t.durationSum / t.calls) : 0,
+          }))
+          .sort((a, b) => b.calls - a.calls)
+          .slice(0, 8));
 
     const layerTotalSum = Object.values(layerTotals).reduce((s, v) => s + v, 0);
     const byLayer = (Object.entries(layerTotals) as Array<[McpTraceLayer, number]>)

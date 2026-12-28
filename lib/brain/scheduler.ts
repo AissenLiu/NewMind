@@ -1,4 +1,7 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { getDb } from '@/lib/db';
+import { getRuntimeTmpDir } from '@/lib/runtime-paths';
 import { getLicenseStatus } from '@/lib/license';
 import { getBrainSettings } from '@/lib/brain/settings';
 import {
@@ -30,6 +33,9 @@ interface DaemonGlobalState {
   slowTimer: ReturnType<typeof setInterval> | null;
   runningJobs: Set<DaemonJobKey>;
   lastGcAt: number;
+  lastWrittenState: Partial<
+    Record<DaemonJobKey, { status: string; summary: string; error: string | null }>
+  >;
 }
 
 const g = globalThis as unknown as { __newmindBrainDaemon?: DaemonGlobalState };
@@ -42,6 +48,7 @@ function getDaemonState(): DaemonGlobalState {
       slowTimer: null,
       runningJobs: new Set(),
       lastGcAt: 0,
+      lastWrittenState: {},
     };
   }
   return g.__newmindBrainDaemon;
@@ -58,6 +65,21 @@ async function updateJobState(
   }
 ): Promise<void> {
   try {
+    const state = getDaemonState();
+    const summaryVal = patch.summary ?? '';
+    const errorVal = patch.error ?? null;
+    const prev = state.lastWrittenState[jobKey];
+    if (
+      !patch.markRunNow &&
+      !patch.nextRunAt &&
+      prev &&
+      prev.status === patch.status &&
+      prev.summary === summaryVal &&
+      prev.error === errorVal
+    ) {
+      return;
+    }
+
     const db = await getDb();
     const now = new Date().toISOString();
     await db.run(
@@ -76,11 +98,16 @@ async function updateJobState(
         patch.markRunNow ? now : null,
         patch.nextRunAt ?? null,
         patch.status,
-        patch.summary ?? '',
-        patch.error ?? null,
+        summaryVal,
+        errorVal,
         now,
       ]
     );
+    state.lastWrittenState[jobKey] = {
+      status: patch.status,
+      summary: summaryVal,
+      error: errorVal,
+    };
   } catch (err) {
     console.error(`[BrainDaemon] 更新任务状态 ${jobKey} 失败:`, err);
   }
@@ -110,6 +137,67 @@ async function isDaemonAuthorized(): Promise<boolean> {
   }
 }
 
+/**
+ * 定期运维清理：
+ * 1. 裁剪超过 30 天或超出最新 10,000 条的 MCP 审计日志；
+ * 2. 清理超过 14 天的永久失败同步队列行；
+ * 3. 清扫进程异常退出遗留在系统临时目录的 `newmind-sqlite-snap-*` 快照目录。
+ */
+export async function runMaintenanceCleanup(): Promise<{
+  prunedAuditLogs: number;
+  prunedQueueRows: number;
+  removedTempDirs: number;
+}> {
+  let prunedAuditLogs = 0;
+  let prunedQueueRows = 0;
+  let removedTempDirs = 0;
+
+  try {
+    const db = await getDb();
+    const resAge = await db.run(
+      `DELETE FROM mcp_audit_logs WHERE created_at < datetime('now', '-30 days')`
+    );
+    prunedAuditLogs += Number(resAge.changes ?? 0);
+
+    const resCap = await db.run(
+      `DELETE FROM mcp_audit_logs
+       WHERE id NOT IN (
+         SELECT id FROM mcp_audit_logs ORDER BY created_at DESC LIMIT 10000
+       )`
+    );
+    prunedAuditLogs += Number(resCap.changes ?? 0);
+
+    const resQueue = await db.run(
+      `DELETE FROM brain_sync_queue
+       WHERE status = 'failed' AND updated_at < datetime('now', '-14 days')`
+    );
+    prunedQueueRows += Number(resQueue.changes ?? 0);
+  } catch {
+    // non-fatal maintenance error
+  }
+
+  try {
+    const tmpRoot = getRuntimeTmpDir();
+    const entries = await fs.readdir(tmpRoot);
+    const cutoffMs = Date.now() - 60 * 60 * 1000;
+    for (const name of entries) {
+      if (!name.startsWith('newmind-sqlite-snap-')) continue;
+      const full = path.join(tmpRoot, name);
+      try {
+        const st = await fs.stat(full);
+        if (st.isDirectory() && st.mtimeMs < cutoffMs) {
+          await fs.rm(full, { recursive: true, force: true });
+          removedTempDirs += 1;
+        }
+      } catch {}
+    }
+  } catch {
+    // ignore tmp sweep errors
+  }
+
+  return { prunedAuditLogs, prunedQueueRows, removedTempDirs };
+}
+
 export async function runDaemonJob(
   jobKey: DaemonJobKey,
   options?: { force?: boolean }
@@ -130,7 +218,9 @@ export async function runDaemonJob(
   }
 
   state.runningJobs.add(jobKey);
-  await updateJobState(jobKey, { status: 'running', error: null });
+  if (jobKey !== 'sync_worker' || options?.force) {
+    await updateJobState(jobKey, { status: 'running', error: null });
+  }
 
   try {
     if (jobKey === 'sync_worker') {
@@ -140,11 +230,12 @@ export async function runDaemonJob(
         isManual: Boolean(options?.force),
       });
 
-      // 每 6 小时顺带执行一次 72h 软删 GC
+      // 每 6 小时顺带执行一次 72h 软删 GC 与运维裁剪
       let gcCount = 0;
       if (options?.force || Date.now() - state.lastGcAt > 6 * 60 * 60 * 1000) {
         state.lastGcAt = Date.now();
         gcCount = await gcSoftDeletedBindings(20).catch(() => 0);
+        void runMaintenanceCleanup().catch(() => {});
       }
 
       const pausedText =
@@ -155,11 +246,14 @@ export async function runDaemonJob(
         ? `暂停：${pausedText}`
         : `已同步 ${res.processed} 条，跳过 ${res.skipped} 条${res.failed > 0 ? `，失败 ${res.failed} 条` : ''}${gcCount > 0 ? `，已清理 ${gcCount} 条过期记录` : ''}`;
 
+      const didWork =
+        res.processed > 0 || res.skipped > 0 || res.failed > 0 || gcCount > 0 || Boolean(options?.force);
+
       await updateJobState(jobKey, {
         status: res.failed > 0 ? 'error' : 'ok',
         summary,
         error: res.failed > 0 ? `${res.failed} 条同步待重试` : null,
-        markRunNow: res.processed > 0 || res.skipped > 0 || gcCount > 0 || Boolean(options?.force),
+        markRunNow: didWork,
       });
       return { ok: res.failed === 0, summary };
     }
@@ -224,6 +318,9 @@ export function startBrainDaemon(): void {
   const state = getDaemonState();
   if (state.started) return;
   state.started = true;
+
+  // 启动时异步清扫上次崩溃残留的临时目录与过期日志
+  void runMaintenanceCleanup().catch(() => {});
 
   // 1. Outbox 轻量消费心跳（每 15 秒检查一次，无任务时仅一次毫秒级 SQLite 查询）
   const syncTimer = setInterval(() => {

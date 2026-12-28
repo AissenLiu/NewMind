@@ -88,6 +88,23 @@ function parseDateLike(value: unknown): Date | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
+  // 纯日期字符串 YYYY-MM-DD 按本地时区零点解析，避免 UTC 零点在西半球偏移到前一天
+  const dateOnlyMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+  if (dateOnlyMatch) {
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]);
+    const day = Number(dateOnlyMatch[3]);
+    const localDate = new Date(year, month - 1, day, 0, 0, 0, 0);
+    if (
+      isValidDate(localDate) &&
+      localDate.getFullYear() === year &&
+      localDate.getMonth() === month - 1 &&
+      localDate.getDate() === day
+    ) {
+      return localDate;
+    }
+    return null;
+  }
   const date = new Date(trimmed);
   return isValidDate(date) ? date : null;
 }

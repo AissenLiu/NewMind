@@ -69,7 +69,7 @@ function getOfficialHolidaysForYear(year: number, baseYear: number): UpcomingHol
   return results;
 }
 
-function getFallbackHolidaysForYear(year: number, baseYear: number): UpcomingHoliday[] {
+export function getFallbackHolidaysForYear(year: number, baseYear: number): UpcomingHoliday[] {
   const springYmd = Lunar.fromYmd(year, 1, 1).getSolar().toYmd();
   const jieQiTable = Lunar.fromYmd(year, 1, 1).getJieQiTable();
   const qingmingSolar = jieQiTable['清明'];
@@ -108,7 +108,7 @@ function getFallbackHolidaysForYear(year: number, baseYear: number): UpcomingHol
 }
 
 /**
- * 获取当前日期之后的接下来若干个中国法定节假日：
+ * 获取当前日期及之后的接下来若干个中国法定节假日：
  * 优先使用国务院公布放假首日（HolidayUtil），尚未公布的未来年份自动按公历/农历与节气精确推算。
  */
 export function getUpcomingHolidays(baseDate: Date = new Date(), limit = 4): UpcomingHoliday[] {
@@ -132,7 +132,7 @@ export function getUpcomingHolidays(baseDate: Date = new Date(), limit = 4): Upc
   }
 
   return candidates
-    .filter((item) => item.targetAt.getTime() > baseStartOfToday)
+    .filter((item) => item.targetAt.getTime() >= baseStartOfToday)
     .sort((a, b) => a.targetAt.getTime() - b.targetAt.getTime())
     .slice(0, limit);
 }

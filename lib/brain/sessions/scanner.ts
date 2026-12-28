@@ -105,7 +105,39 @@ export async function previewLocalAgentSessions(
   });
 }
 
+const globalForScanner = globalThis as unknown as {
+  __newmindLocalScanPromise?: Promise<{
+    scannedAgents: AgentSourceType[];
+    discovered: number;
+    created: number;
+    updated: number;
+    blocked: number;
+  }> | null;
+};
+
 export async function scanLocalAgentSessions(options: {
+  enabledAgents: Record<AgentSourceType, boolean>;
+  lookbackDays?: number;
+  maxPerAgent?: number;
+}): Promise<{
+  scannedAgents: AgentSourceType[];
+  discovered: number;
+  created: number;
+  updated: number;
+  blocked: number;
+}> {
+  if (globalForScanner.__newmindLocalScanPromise) {
+    return globalForScanner.__newmindLocalScanPromise;
+  }
+
+  const task = runScanLocalAgentSessions(options).finally(() => {
+    globalForScanner.__newmindLocalScanPromise = null;
+  });
+  globalForScanner.__newmindLocalScanPromise = task;
+  return task;
+}
+
+async function runScanLocalAgentSessions(options: {
   enabledAgents: Record<AgentSourceType, boolean>;
   lookbackDays?: number;
   maxPerAgent?: number;
@@ -172,6 +204,7 @@ export async function scanLocalAgentSessions(options: {
   let discovered = 0;
   let created = 0;
   let updated = 0;
+  let metadataUpdated = 0;
   let blocked = 0;
 
   const allowedItems: DiscoveredSession[] = [];
@@ -222,14 +255,23 @@ export async function scanLocalAgentSessions(options: {
       const existing = existingMap.get(`${item.agentType}::${item.externalId}`);
 
       if (!existing) {
-        const id = randomUUID();
+        const candidateId = randomUUID();
         await tx.run(
           `INSERT INTO agent_sessions
            (id, agent_type, external_id, file_path, project_cwd, project_key, project_name, title,
             message_count, session_updated_at, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?, ?)
+           ON CONFLICT(agent_type, external_id) DO UPDATE SET
+             file_path = excluded.file_path,
+             project_cwd = COALESCE(NULLIF(excluded.project_cwd, ''), agent_sessions.project_cwd),
+             project_key = excluded.project_key,
+             project_name = excluded.project_name,
+             title = excluded.title,
+             message_count = MAX(agent_sessions.message_count, excluded.message_count),
+             session_updated_at = MAX(agent_sessions.session_updated_at, excluded.session_updated_at),
+             updated_at = excluded.updated_at`,
           [
-            id,
+            candidateId,
             item.agentType,
             item.externalId,
             item.filePath,
@@ -243,8 +285,13 @@ export async function scanLocalAgentSessions(options: {
             now,
           ]
         );
+        const persisted = await tx.get<{ id: string }>(
+          `SELECT id FROM agent_sessions WHERE agent_type = ? AND external_id = ?`,
+          [item.agentType, item.externalId]
+        );
+        const realId = persisted?.id || candidateId;
         ftsUpdates.push({
-          id,
+          id: realId,
           project_key: projectKey,
           project_name: projectName,
           agent_type: item.agentType,
@@ -289,18 +336,20 @@ export async function scanLocalAgentSessions(options: {
         );
         if (hasNewContent) {
           updated++;
-          ftsUpdates.push({
-            id: existing.id,
-            project_key: projectKey,
-            project_name: projectName,
-            agent_type: item.agentType,
-            external_id: item.externalId,
-            file_path: item.filePath,
-            title: item.title,
-            summary_text: existing.summary_text || '',
-            project_cwd: item.projectCwd,
-          });
+        } else {
+          metadataUpdated++;
         }
+        ftsUpdates.push({
+          id: existing.id,
+          project_key: projectKey,
+          project_name: projectName,
+          agent_type: item.agentType,
+          external_id: item.externalId,
+          file_path: item.filePath,
+          title: item.title,
+          summary_text: existing.summary_text || '',
+          project_cwd: item.projectCwd || existing.project_cwd,
+        });
       }
     }
   });
@@ -342,7 +391,7 @@ export async function scanLocalAgentSessions(options: {
     });
   }
 
-  if (created > 0 || updated > 0) {
+  if (created > 0 || updated > 0 || metadataUpdated > 0) {
     bumpDomainVersion('sessions');
   }
 
@@ -464,7 +513,7 @@ export async function importWebConversations(params: {
 
   for (const conv of parsed.slice(0, 50)) {
     const id = randomUUID();
-    await db.run(
+    const res = await db.run(
       `INSERT OR IGNORE INTO agent_sessions
        (id, agent_type, external_id, file_path, project_cwd, project_key, project_name, title,
         message_count, session_updated_at, status, raw_transcript, created_at, updated_at)
@@ -482,6 +531,9 @@ export async function importWebConversations(params: {
         now,
       ]
     );
+    if ((res.changes ?? 0) === 0) {
+      continue;
+    }
     await upsertFtsSession({
       id,
       project_key: projectKey,
@@ -492,7 +544,9 @@ export async function importWebConversations(params: {
     }).catch(() => {});
     sessionIds.push(id);
   }
-  bumpDomainVersion('sessions');
+  if (sessionIds.length > 0) {
+    bumpDomainVersion('sessions');
+  }
 
   return { imported: sessionIds.length, sessionIds };
 }

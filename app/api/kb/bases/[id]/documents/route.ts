@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import {
   assignDocumentsTagBatch,
   ingestFileDocument,
@@ -9,6 +10,8 @@ import {
   removeDocumentsBatchWithMeta,
   reparseFailedDocumentsInKb,
 } from '@/lib/weknora/service';
+
+const MAX_KB_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 export async function GET(
   req: NextRequest,
@@ -37,6 +40,11 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
+
     const { id } = await params;
     const contentType = req.headers.get('content-type') || '';
 
@@ -48,6 +56,12 @@ export async function POST(
 
       if (!file || !(file instanceof File)) {
         return NextResponse.json({ error: '请选择要上传的文件' }, { status: 400 });
+      }
+      if (file.size > MAX_KB_UPLOAD_BYTES) {
+        return NextResponse.json(
+          { error: '单个文档体积不能超过 100MB' },
+          { status: 413 }
+        );
       }
 
       const arrayBuf = await file.arrayBuffer();

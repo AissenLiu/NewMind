@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -18,6 +18,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { isImeComposing } from '@/lib/ime';
 import type { NoteFolder, NoteRecord } from '@/lib/notes';
 
 type NoteExplorerPaneProps = {
@@ -41,7 +42,7 @@ type NoteExplorerPaneProps = {
   isImporting: boolean;
 };
 
-export default function NoteExplorerPane({
+function NoteExplorerPane({
   folders,
   notes,
   activeNoteId,
@@ -115,6 +116,19 @@ export default function NoteExplorerPane({
     await onRenameFolder(id, trimmed);
   };
 
+  const isDescendantFolder = (ancestorId: string, candidateId: string | null): boolean => {
+    let cursor = candidateId;
+    const visited = new Set<string>();
+    while (cursor) {
+      if (cursor === ancestorId) return true;
+      if (visited.has(cursor)) break;
+      visited.add(cursor);
+      const found = folders.find((f) => f.id === cursor);
+      cursor = found?.parent_id ?? null;
+    }
+    return false;
+  };
+
   const handleDropOnFolder = async (e: React.DragEvent, targetFolderId: string | null) => {
     e.preventDefault();
     e.stopPropagation();
@@ -123,7 +137,7 @@ export default function NoteExplorerPane({
     const folderId = e.dataTransfer.getData('application/x-newmind-folder');
     if (noteId) {
       await onMoveNoteToFolder(noteId, targetFolderId);
-    } else if (folderId && folderId !== targetFolderId) {
+    } else if (folderId && folderId !== targetFolderId && !isDescendantFolder(folderId, targetFolderId)) {
       await onMoveFolderToParent(folderId, targetFolderId);
     }
   };
@@ -135,7 +149,7 @@ export default function NoteExplorerPane({
     const displayTitle =
       isActive && activeTitleDraft !== undefined
         ? activeTitleDraft.trim() || '无标题'
-        : note.title === '未命名笔记' && !note.content.trim()
+        : note.title === '未命名笔记' && note.word_count === 0 && !note.content.trim()
           ? '无标题'
           : note.title || '无标题';
 
@@ -177,8 +191,11 @@ export default function NoteExplorerPane({
             setNoteMenuKey(isMenuOpen ? null : rowKey);
           }}
           title="更多操作"
-          className={`h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 cursor-pointer ${
-            isMenuOpen ? 'flex' : 'hidden group-hover:flex'
+          aria-label="更多操作"
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 transition-opacity cursor-pointer ${
+            isMenuOpen
+              ? 'opacity-100'
+              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
           }`}
         >
           <MoreHorizontal className="h-3.5 w-3.5" />
@@ -286,7 +303,7 @@ export default function NoteExplorerPane({
               onChange={(e) => setRenameDraft(e.target.value)}
               onBlur={() => void submitRenameFolder(folder.id)}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return;
+                if (isImeComposing(e)) return;
                 if (e.key === 'Enter') void submitRenameFolder(folder.id);
                 if (e.key === 'Escape') setRenamingFolderId(null);
               }}
@@ -395,7 +412,7 @@ export default function NoteExplorerPane({
               onChange={(e) => setNewFolderName(e.target.value)}
               onBlur={() => void submitNewFolder()}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return;
+                if (isImeComposing(e)) return;
                 if (e.key === 'Enter') void submitNewFolder();
                 if (e.key === 'Escape') setCreatingFolderParent(undefined);
               }}
@@ -545,7 +562,7 @@ export default function NoteExplorerPane({
                 onChange={(e) => setNewFolderName(e.target.value)}
                 onBlur={() => void submitNewFolder()}
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
+                  if (isImeComposing(e)) return;
                   if (e.key === 'Enter') void submitNewFolder();
                   if (e.key === 'Escape') setCreatingFolderParent(undefined);
                 }}
@@ -604,3 +621,5 @@ export default function NoteExplorerPane({
     </div>
   );
 }
+
+export default memo(NoteExplorerPane);

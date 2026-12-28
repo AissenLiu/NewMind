@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { bumpDomainVersion } from '@/lib/cache';
+import { upsertFtsTask } from '@/lib/brain/fts';
 import { formatTaskGroupDate, parseTaskGroupDate } from '@/lib/taskDates';
+import { parseSubtasks } from '@/lib/taskTypes';
 
 export async function POST(req: NextRequest) {
   try {
@@ -17,31 +20,49 @@ export async function POST(req: NextRequest) {
     const targetDateLabel = formatTaskGroupDate(parsedDate ?? new Date());
 
     const db = await getDb();
-    const sibling = (await db.get(
-      'SELECT MAX(sort_order) AS max_order FROM tasks WHERE date = ? AND is_pinned = 0',
-      [targetDateLabel]
-    )) as { max_order: number | null } | undefined;
+    let movedCount = 0;
 
-    let nextOrder = (sibling?.max_order ?? -1) + 1;
+    await db.transaction(async (tx) => {
+      const sibling = (await tx.get(
+        'SELECT MAX(sort_order) AS max_order FROM tasks WHERE date = ? AND is_pinned = 0',
+        [targetDateLabel]
+      )) as { max_order: number | null } | undefined;
 
-    await db.run('BEGIN TRANSACTION');
-    try {
+      let nextOrder = (sibling?.max_order ?? -1) + 1;
+
       for (const taskId of taskIds) {
-        await db.run(
+        const res = await tx.run(
           'UPDATE tasks SET date = ?, sort_order = ? WHERE id = ? AND completed = 0',
           [targetDateLabel, nextOrder, taskId]
         );
-        nextOrder += 1;
+        if ((res.changes ?? 0) > 0) {
+          movedCount += 1;
+          nextOrder += 1;
+        }
       }
-      await db.run('COMMIT');
-    } catch (err) {
-      await db.run('ROLLBACK');
-      throw err;
+    });
+
+    for (const taskId of taskIds) {
+      const row = (await db.get('SELECT * FROM tasks WHERE id = ?', [taskId])) as
+        | Record<string, unknown>
+        | undefined;
+      if (row) {
+        await upsertFtsTask({
+          id: String(row.id),
+          text: String(row.text ?? ''),
+          completed: Boolean(row.completed),
+          date: String(row.date ?? ''),
+          tag_text: (row.tag_text as string | null) ?? null,
+          notes: String(row.notes ?? ''),
+          subtasks: parseSubtasks(row.subtasks),
+        }).catch(() => {});
+      }
     }
+    bumpDomainVersion('tasks');
 
     return NextResponse.json({
       ok: true,
-      movedCount: taskIds.length,
+      movedCount,
       targetDate: targetDateLabel,
     });
   } catch (error) {

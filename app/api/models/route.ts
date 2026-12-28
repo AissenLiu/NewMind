@@ -138,6 +138,9 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: '未指定要删除的服务商' }, { status: 400 });
     }
     const deleted = await deleteAiProvider(id);
+    if (deleted) {
+      void syncWeKnoraIfRunning();
+    }
     return NextResponse.json({ deleted });
   } catch (err) {
     console.error('[models DELETE] failed:', err);

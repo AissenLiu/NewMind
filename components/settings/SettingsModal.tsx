@@ -6,6 +6,7 @@ import SettingsContent, {
   SETTINGS_TABS,
   type SettingsTab,
 } from '@/components/settings/SettingsContent';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 
 export const OPEN_SETTINGS_MODAL_EVENT = 'newmind:open-settings-modal';
 
@@ -34,14 +35,9 @@ export default function SettingsModal() {
 
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return registerOverlayEscape(() => {
+      close();
+    });
   }, [open, close]);
 
   if (!open) return null;

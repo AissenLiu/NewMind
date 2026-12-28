@@ -75,6 +75,20 @@ async function readGitRemoteKey(dirPath: string): Promise<string | null> {
   return null;
 }
 
+function normalizeCwdPath(raw: string): { resolvedPath: string; folderName: string; isForeignOsPath: boolean } {
+  const cleaned = raw.trim().replace(/[\\/]+$/, '');
+  const isWinDrive = /^[A-Za-z]:[\\/]/.test(cleaned);
+  const isUnc = cleaned.startsWith('\\\\') || cleaned.startsWith('//');
+  const isForeignOsPath =
+    (process.platform !== 'win32' && (isWinDrive || isUnc)) ||
+    (process.platform === 'win32' && cleaned.startsWith('/') && !cleaned.startsWith('//'));
+
+  const resolvedPath = isForeignOsPath || isUnc ? cleaned : path.resolve(cleaned);
+  const segments = resolvedPath.split(/[\\/]+/).filter(Boolean);
+  const folderName = segments[segments.length - 1] || 'workspace';
+  return { resolvedPath, folderName, isForeignOsPath };
+}
+
 /**
  * 轻量推导来源项目标识（不写任何独立容器表，仅返回用于软加权和筛选的轻量元数据）。
  */
@@ -84,27 +98,28 @@ export async function resolveProjectFromCwd(
   const cleaned = (cwd || '').trim();
   if (!cleaned) return null;
 
-  const resolvedPath = path.resolve(cleaned);
+  const { resolvedPath, folderName, isForeignOsPath } = normalizeCwdPath(cleaned);
   return getOrComputeCached({
     key: `project:cwd:${resolvedPath}`,
     ttlMs: 5 * 60 * 1000,
     loader: async () => {
-      const folderName = path.basename(resolvedPath) || 'workspace';
-      try {
-        const stat = await fs.stat(resolvedPath);
-        if (stat.isDirectory()) {
-          const remoteKey = await readGitRemoteKey(resolvedPath);
-          if (remoteKey) {
-            const repoName = remoteKey.split('/').pop() || folderName;
-            return {
-              projectKey: remoteKey,
-              projectName: repoName,
-              projectRoot: resolvedPath,
-            };
+      if (!isForeignOsPath) {
+        try {
+          const stat = await fs.stat(resolvedPath);
+          if (stat.isDirectory()) {
+            const remoteKey = await readGitRemoteKey(resolvedPath);
+            if (remoteKey) {
+              const repoName = remoteKey.split('/').pop() || folderName;
+              return {
+                projectKey: remoteKey,
+                projectName: repoName,
+                projectRoot: resolvedPath,
+              };
+            }
           }
+        } catch {
+          // Directory may not exist locally; still derive deterministic fallback key
         }
-      } catch {
-        // Directory may not exist locally; still derive deterministic fallback key
       }
 
       return {

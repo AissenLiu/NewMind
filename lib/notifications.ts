@@ -18,18 +18,32 @@ export function isMacDesktop() {
   return isTauriDesktop() && /Mac|Darwin/i.test(window.navigator.platform || window.navigator.userAgent);
 }
 
+let sharedAudioCtx: AudioContext | null = null;
+let lastChimeAt = 0;
+
 /**
- * 无需外部音频文件的轻柔提示音（基于 Web Audio API）
+ * 无需外部音频文件的轻柔提示音（基于 Web Audio API，复用单例 AudioContext 并做防抖）
  */
 export function playChime(kind: 'reminder' | 'pomodoro' = 'reminder') {
   if (typeof window === 'undefined') return;
+  const nowMs = Date.now();
+  if (nowMs - lastChimeAt < 300) return;
+  lastChimeAt = nowMs;
+
   try {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    const ctx = new AudioCtx();
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
     const notes = kind === 'pomodoro' ? [523.25, 659.25, 783.99] : [587.33, 880.0];
     const now = ctx.currentTime;
 
@@ -48,10 +62,6 @@ export function playChime(kind: 'reminder' | 'pomodoro' = 'reminder') {
       osc.start(now + idx * 0.14);
       osc.stop(now + idx * 0.14 + 0.45);
     });
-
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 1500);
   } catch {
     // 忽略浏览器自动播放策略限制
   }

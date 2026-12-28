@@ -297,7 +297,7 @@ export default function ContextSessionsModal({
           >
             <header className="h-14 px-6 border-b border-[var(--border-hairline)] bg-[var(--surface-elevated)] flex items-center justify-between gap-4 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white dark:bg-white dark:text-gray-900 shrink-0">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gray-900 text-white shrink-0">
                   <MessageSquare className="h-3.5 w-3.5" />
                 </span>
                 <h2
@@ -366,8 +366,8 @@ export default function ContextSessionsModal({
               </div>
             </header>
 
-            <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)]">
-              <div className="lg:col-span-5 flex flex-col min-h-0 overflow-hidden">
+            <div className="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-0 overflow-y-auto md:overflow-hidden divide-y md:divide-y-0 md:divide-x divide-[var(--border-hairline)]">
+              <div className="md:col-span-5 flex flex-col min-h-0 overflow-hidden">
                 <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-inspector)]/40 space-y-2 shrink-0">
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
@@ -385,7 +385,7 @@ export default function ContextSessionsModal({
                       onClick={() => setAgentFilter('all')}
                       className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
                         agentFilter === 'all'
-                          ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                          ? 'bg-gray-900 text-white'
                           : 'text-gray-500 hover:text-gray-900'
                       }`}
                     >
@@ -404,7 +404,7 @@ export default function ContextSessionsModal({
                             }
                             className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
                               active
-                                ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                                ? 'bg-gray-900 text-white'
                                 : 'text-gray-500 hover:text-gray-900'
                             }`}
                           >
@@ -475,7 +475,7 @@ export default function ContextSessionsModal({
                 </div>
               </div>
 
-              <div className="lg:col-span-7 flex flex-col min-h-0 overflow-y-auto bg-[var(--surface-inspector)]/40 p-5 space-y-4">
+              <div className="md:col-span-7 flex flex-col min-h-0 overflow-y-auto bg-[var(--surface-inspector)]/40 p-5 space-y-4">
                 {!selectedSessionId ? (
                   <div className="flex h-full flex-col items-center justify-center text-center px-6 space-y-2 text-gray-400">
                     <MessageSquare className="h-6 w-6 opacity-40" />
@@ -527,14 +527,14 @@ export default function ContextSessionsModal({
                               key={`${turn.index ?? idx}-${idx}`}
                               className={`rounded-xl border px-3.5 py-2.5 space-y-1 ${
                                 isUser
-                                  ? 'border-gray-900/15 dark:border-white/15 bg-[var(--surface-canvas)]'
+                                  ? 'border-gray-900/15 bg-[var(--surface-canvas)]'
                                   : 'border-[var(--border-hairline)] bg-[var(--surface-elevated)]'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-gray-400">
                                 <span
                                   className={
-                                    isUser ? 'font-semibold text-gray-700 dark:text-gray-200' : ''
+                                    isUser ? 'font-semibold text-gray-700' : ''
                                   }
                                 >
                                   {isUser ? '我' : 'AI'} · 第 {(turn.index ?? idx) + 1} 条
@@ -549,7 +549,7 @@ export default function ContextSessionsModal({
                                 )}
                               </div>
                               <p
-                                className={`text-[12.5px] text-gray-700 dark:text-gray-200 whitespace-pre-wrap break-words leading-relaxed ${
+                                className={`text-[12.5px] text-gray-700 whitespace-pre-wrap break-words leading-relaxed ${
                                   !expanded && isLong ? 'line-clamp-6' : ''
                                 }`}
                               >
@@ -730,12 +730,12 @@ export default function ContextSessionsModal({
                           onClick={() => void toggleAgentEnabled(agent)}
                           className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
                             enabled
-                              ? 'bg-gray-900 dark:bg-white'
-                              : 'bg-gray-300 dark:bg-gray-700'
+                              ? 'bg-gray-900'
+                              : 'bg-gray-300'
                           }`}
                         >
                           <span
-                            className={`inline-block h-3 w-3 transform rounded-full bg-white dark:bg-gray-900 transition-transform ${
+                            className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
                               enabled ? 'translate-x-[17px]' : 'translate-x-[3px]'
                             }`}
                           />
@@ -754,7 +754,7 @@ export default function ContextSessionsModal({
                       onClose();
                       openContextAccessModal('privacy');
                     }}
-                    className="text-gray-800 dark:text-gray-200 font-medium hover:underline cursor-pointer"
+                    className="text-gray-800 font-medium hover:underline cursor-pointer"
                   >
                     访问权限 → 隐私与屏蔽
                   </button>

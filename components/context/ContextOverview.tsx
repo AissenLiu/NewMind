@@ -19,6 +19,7 @@ import {
   openContextAccessModal,
 } from '@/components/context/ContextAccessModal';
 import type { ContextOverlayMode } from '@/components/context/ContextSessionsModal';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 
 const ContextSessionsModal = dynamic(
   () => import('@/components/context/ContextSessionsModal'),
@@ -94,6 +95,13 @@ export default function ContextOverview() {
   const [observeOpen, setObserveOpen] = useState(false);
   const [observeClient, setObserveClient] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const clearContextQueryParams = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
 
   const openObserveModal = useCallback((client?: string | null) => {
     setObserveClient(client ?? null);
@@ -103,7 +111,15 @@ export default function ContextOverview() {
   const closeObserveModal = useCallback(() => {
     setObserveOpen(false);
     setObserveClient(null);
-  }, []);
+    clearContextQueryParams();
+  }, [clearContextQueryParams]);
+
+  useEffect(() => {
+    if (!observeOpen) return;
+    return registerOverlayEscape(() => {
+      closeObserveModal();
+    });
+  }, [observeOpen, closeObserveModal]);
 
   useEffect(() => {
     const sessId = searchParams.get('sessionId')?.trim();
@@ -126,7 +142,13 @@ export default function ContextOverview() {
       const ovRes = await fetch('/api/brain/overview');
       if (ovRes.ok) {
         setData((await ovRes.json()) as OverviewPayload);
+        setLoadError(null);
+      } else {
+        const body = (await ovRes.json().catch(() => null)) as { error?: string } | null;
+        setLoadError(body?.error || '加载 AI 连接状态失败');
       }
+    } catch {
+      setLoadError('无法连接本地服务，请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -236,10 +258,29 @@ export default function ContextOverview() {
     };
   }, [data]);
 
-  if (loading || !data) {
+  if (loading) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[var(--surface-canvas)] text-gray-400">
         <Loader2 className="h-5 w-5 animate-spin" />
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--surface-canvas)] p-6 text-center">
+        <p className="text-[13px] text-red-600">{loadError || '加载 AI 连接状态失败'}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            setLoadError(null);
+            void load();
+          }}
+          className="apple-btn-secondary h-8.5 px-3.5 text-[12.5px]"
+        >
+          重新加载
+        </button>
       </div>
     );
   }
@@ -338,7 +379,7 @@ export default function ContextOverview() {
                 ? latestTrace.ok
                   ? 'bg-[var(--apple-green)]'
                   : 'bg-[var(--apple-red)]'
-                : 'bg-gray-300 dark:bg-gray-700'
+                : 'bg-gray-300'
             }`}
           />
           {latestTrace ? (

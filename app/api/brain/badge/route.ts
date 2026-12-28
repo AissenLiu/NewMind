@@ -19,7 +19,7 @@ export async function GET() {
       loader: async () => {
         const license = await getLicenseStatus();
         if (!license.active) {
-          return { proActive: false, pendingInboxCount: 0, hasLiveMcp: false };
+          return { proActive: false, hasLiveMcp: false };
         }
         const db = await getDb();
         const fiveMinAgoUtc = new Date(Date.now() - 5 * 60 * 1000)
@@ -34,7 +34,6 @@ export async function GET() {
 
         return {
           proActive: true,
-          pendingInboxCount: 0,
           hasLiveMcp: Boolean(liveRow?.hit),
         };
       },

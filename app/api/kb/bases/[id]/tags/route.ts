@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import { createKbTag, deleteKbTag, listKbTags } from '@/lib/weknora/service';
 
 export async function GET(
@@ -22,6 +23,10 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const { id } = await params;
     const body = (await req.json()) as { name?: string; color?: string };
     const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -43,6 +48,10 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const { id } = await params;
     const { searchParams } = new URL(req.url);
     const tagId = searchParams.get('tagId') || '';

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { callLlmJson } from '@/lib/llm';
+import { callLlmJson, LlmError } from '@/lib/llm';
+import { resolveModelForScene } from '@/lib/models/registry';
 import { formatTaskGroupDate, parseTaskGroupDate, toDateInputValue } from '@/lib/taskDates';
 
 type ExtractedTaskItem = {
@@ -74,11 +75,15 @@ export async function POST(req: NextRequest) {
           : `请仔细识别上传的 ${images.length} 张图片中的文字、聊天记录、清单或日程信息，并提取所有可执行的待办任务。`
         : `请从以下文本中提取待办任务：\n\n${rawText}`;
 
+    const targetScene =
+      images.length > 0 && (await resolveModelForScene('vlm')) ? 'vlm' : 'chat_main';
+
     const parsed = await callLlmJson<{ tasks?: unknown[] }>({
       systemPrompt,
       userPrompt,
       images,
       temperature: 0.2,
+      scene: targetScene,
     });
 
     const rawList = Array.isArray(parsed?.tasks) ? parsed.tasks : [];
@@ -112,24 +117,26 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ tasks });
   } catch (error) {
     console.error('Failed to extract tasks with AI:', error);
-    const rawMsg = error instanceof Error ? error.message : '';
+    if (error instanceof LlmError) {
+      switch (error.code) {
+        case 'UNCONFIGURED':
+        case 'UNSUPPORTED_VISION':
+        case 'AUTH':
+        case 'NOT_FOUND':
+          return NextResponse.json({ error: error.message }, { status: 400 });
+        case 'RATE_LIMIT':
+          return NextResponse.json({ error: error.message }, { status: 429 });
+        case 'TIMEOUT':
+          return NextResponse.json({ error: error.message }, { status: 504 });
+        case 'NETWORK':
+        case 'UPSTREAM':
+        case 'EMPTY_RESPONSE':
+        case 'INVALID_JSON':
+          return NextResponse.json({ error: error.message }, { status: 502 });
+      }
+    }
     if (error instanceof Error && error.name === 'AbortError') {
       return NextResponse.json({ error: 'AI 识别超时，请稍后重试' }, { status: 504 });
-    }
-    if (rawMsg.includes('API 密钥') || rawMsg.includes('模型供应商')) {
-      return NextResponse.json({ error: '请先在设置中完成 AI 模型设置' }, { status: 400 });
-    }
-    if (rawMsg.includes('不支持图片识别')) {
-      return NextResponse.json(
-        { error: '当前模型不支持识图，请在设置中切换支持识图的模型' },
-        { status: 400 }
-      );
-    }
-    if (rawMsg.includes('预算')) {
-      return NextResponse.json({ error: '已达今日 AI 使用额度上限，请稍后再试' }, { status: 429 });
-    }
-    if (rawMsg.includes('大模型返回内容为空') || rawMsg.includes('非有效 JSON')) {
-      return NextResponse.json({ error: 'AI 返回结果异常，请稍后重试' }, { status: 500 });
     }
     return NextResponse.json({ error: 'AI 识别失败，请稍后重试' }, { status: 500 });
   }

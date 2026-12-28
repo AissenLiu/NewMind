@@ -8,10 +8,24 @@ import { syncModelsToWeKnora } from '@/lib/weknora/service';
 import { getKbSettings, updateKbSettings } from '@/lib/weknora/settings';
 import type { KbSettings } from '@/lib/weknora/types';
 
+function sanitizeKbSettings(settings: KbSettings) {
+  return {
+    ...settings,
+    externalApiKey: '',
+    embeddingApiKey: '',
+    rerankApiKey: '',
+    vlmApiKey: '',
+    hasExternalApiKey: Boolean(settings.externalApiKey),
+    hasEmbeddingApiKey: Boolean(settings.embeddingApiKey),
+    hasRerankApiKey: Boolean(settings.rerankApiKey),
+    hasVlmApiKey: Boolean(settings.vlmApiKey),
+  };
+}
+
 export async function GET() {
   try {
     const [settings, status] = await Promise.all([getKbSettings(), getEngineStatus()]);
-    return NextResponse.json({ settings, status });
+    return NextResponse.json({ settings: sanitizeKbSettings(settings), status });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : '读取知识库设置失败' },
@@ -64,7 +78,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      settings: await getKbSettings(),
+      settings: sanitizeKbSettings(await getKbSettings()),
       status: await getEngineStatus(),
       modelSyncWarning,
     });

@@ -4,6 +4,7 @@ import {
   exportBackupToDirectory,
   getBackupEnvironmentInfo,
   inspectBackupZip,
+  restoreBackupZip,
 } from '@/lib/backup';
 
 export const runtime = 'nodejs';
@@ -42,10 +43,15 @@ export async function POST(request: Request) {
     if (contentType.includes('multipart/form-data')) {
       const form = await request.formData();
       const file = form.get('file');
+      const mode = String(form.get('mode') || 'inspect').trim().toLowerCase();
       if (!(file instanceof File)) {
         return NextResponse.json({ error: '请选择有效的 NewMind 备份文件（.zip）' }, { status: 400 });
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
+      if (mode === 'restore') {
+        const restored = await restoreBackupZip(bytes);
+        return NextResponse.json(restored, { status: restored.ok ? 200 : 400 });
+      }
       const inspected = inspectBackupZip(bytes);
       return NextResponse.json(inspected, { status: inspected.valid ? 200 : 400 });
     }

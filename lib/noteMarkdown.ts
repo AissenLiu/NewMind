@@ -1,15 +1,36 @@
 import { Marked, type Tokens, type TokenizerAndRendererExtension } from 'marked';
 import type { JSONContent } from '@tiptap/core';
 
-const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
+const FRONTMATTER_BLOCK_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+const YAML_KEY_LINE_RE = /^[A-Za-z0-9_\u4e00-\u9fff.-]+\s*:/;
+const YAML_ALLOWED_LINE_RE = /^(?:#.*|[A-Za-z0-9_\u4e00-\u9fff.-]+\s*:|\s+.*|-\s+.*)$/;
+
+function isLikelyYamlFrontmatter(block: string): boolean {
+  const lines = block.split(/\r?\n/);
+  let hasKeyValue = false;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    if (YAML_KEY_LINE_RE.test(line)) {
+      hasKeyValue = true;
+      continue;
+    }
+    if (!YAML_ALLOWED_LINE_RE.test(line)) {
+      return false;
+    }
+  }
+  return hasKeyValue;
+}
 
 /**
  * Splits optional YAML frontmatter from Markdown body so WYSIWYG editing
- * preserves imported .md frontmatter untouched.
+ * preserves imported .md frontmatter untouched without swallowing prose
+ * wrapped in `---` horizontal rules.
  */
 export function splitFrontmatter(raw: string): { frontmatter: string; body: string } {
-  const match = raw.match(FRONTMATTER_RE);
-  if (!match) return { frontmatter: '', body: raw };
+  const match = raw.match(FRONTMATTER_BLOCK_RE);
+  if (!match || !isLikelyYamlFrontmatter(match[1])) {
+    return { frontmatter: '', body: raw };
+  }
   return {
     frontmatter: match[0],
     body: raw.slice(match[0].length),
@@ -60,15 +81,47 @@ function createMarkedInstance(): Marked {
     extensions: [highlightExtension],
     renderer: {
       list(token: Tokens.List): string {
-        const isTaskList = token.items.some((item) => item.task);
-        if (isTaskList) {
+        const hasTask = token.items.some((item) => item.task);
+        if (!hasTask) {
+          const tag = token.ordered ? 'ol' : 'ul';
+          const startAttr = token.ordered && token.start !== 1 ? ` start="${token.start}"` : '';
+          const body = token.items.map((item) => this.listitem(item)).join('');
+          return `<${tag}${startAttr}>${body}</${tag}>\n`;
+        }
+
+        // TipTap 的 taskList 仅允许 taskItem 子节点：若同一列表混排任务项与普通列表项，按连续分组拆分输出
+        const allTask = token.items.every((item) => item.task);
+        if (allTask) {
           const body = token.items.map((item) => this.listitem(item)).join('');
           return `<ul data-type="taskList">${body}</ul>\n`;
         }
+
         const tag = token.ordered ? 'ol' : 'ul';
-        const startAttr = token.ordered && token.start !== 1 ? ` start="${token.start}"` : '';
-        const body = token.items.map((item) => this.listitem(item)).join('');
-        return `<${tag}${startAttr}>${body}</${tag}>\n`;
+        const parts: string[] = [];
+        let runIsTask: boolean | null = null;
+        let runItems: Tokens.ListItem[] = [];
+
+        const flushRun = () => {
+          if (runItems.length === 0) return;
+          const body = runItems.map((item) => this.listitem(item)).join('');
+          if (runIsTask) {
+            parts.push(`<ul data-type="taskList">${body}</ul>\n`);
+          } else {
+            parts.push(`<${tag}>${body}</${tag}>\n`);
+          }
+          runItems = [];
+        };
+
+        for (const item of token.items) {
+          const isTask = Boolean(item.task);
+          if (runIsTask !== null && runIsTask !== isTask) {
+            flushRun();
+          }
+          runIsTask = isTask;
+          runItems.push(item);
+        }
+        flushRun();
+        return parts.join('');
       },
       listitem(item: Tokens.ListItem): string {
         if (item.task) {
@@ -117,7 +170,9 @@ function serializeMarks(text: string, marks?: NonNullable<JSONContent['marks']>)
 
   const codeMark = marks.find((m) => m.type === 'code');
   if (codeMark) {
-    const fence = out.includes('`') ? '``' : '`';
+    const backtickRuns = out.match(/`+/g);
+    const maxRun = backtickRuns ? Math.max(...backtickRuns.map((m) => m.length)) : 0;
+    const fence = '`'.repeat(maxRun + 1);
     const pad = out.startsWith('`') || out.endsWith('`') ? ' ' : '';
     out = `${fence}${pad}${out}${pad}${fence}`;
   }
@@ -311,7 +366,9 @@ function serializeBlock(node: JSONContent): string {
     case 'codeBlock': {
       const lang = typeof node.attrs?.language === 'string' ? node.attrs.language.trim() : '';
       const code = (node.content ?? []).map((c) => c.text ?? '').join('');
-      const fence = code.includes('```') ? '~~~~' : '```';
+      const backtickRuns = code.match(/`+/g);
+      const maxRun = backtickRuns ? Math.max(...backtickRuns.map((m) => m.length)) : 0;
+      const fence = '`'.repeat(Math.max(3, maxRun + 1));
       return `${fence}${lang}\n${code}\n${fence}`;
     }
 

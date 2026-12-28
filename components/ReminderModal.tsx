@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X, Check } from 'lucide-react';
 import { toLocalInputDateTime } from '@/lib/countdowns';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 
 export type ReminderType = 'popup' | 'none';
 
@@ -31,6 +32,13 @@ export default function ReminderModal({ isOpen, onClose, onSave, initialData }: 
     toLocalInputDateTime(initialData?.reminder_time ?? null)
   );
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    return registerOverlayEscape(() => {
+      onClose();
+    });
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -64,7 +72,10 @@ export default function ReminderModal({ isOpen, onClose, onSave, initialData }: 
       onClick={onClose}
     >
       <div
-        className="apple-sheet animate-apple-sheet w-full max-w-sm p-5 flex flex-col gap-5"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置提醒"
+        className="apple-sheet animate-apple-sheet w-full max-w-sm max-h-[90vh] overflow-y-auto p-5 flex flex-col gap-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">

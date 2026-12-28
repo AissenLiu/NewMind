@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkProWriteAccess } from '@/lib/license';
 import { createNoteFolder, listNoteFolders } from '@/lib/services/notes';
 
 export async function GET() {
@@ -13,6 +14,10 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const access = await checkProWriteAccess();
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.error }, { status: 403 });
+    }
     const body = (await req.json()) as Record<string, unknown>;
     const name = typeof body.name === 'string' && body.name.trim() ? body.name : '新建文件夹';
     const parentId = typeof body.parent_id === 'string' ? body.parent_id : null;

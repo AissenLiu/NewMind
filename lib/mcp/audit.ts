@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
 import { bumpDomainVersion } from '@/lib/cache';
+import { redactHardSecrets } from '@/lib/brain/privacy';
 
 export type McpTraceLayer = 'tasks' | 'notes' | 'kb' | 'sessions';
 
@@ -419,6 +420,12 @@ export function parseOrInferTraceSummary(
 export async function recordToolCall(entry: AuditEntry): Promise<void> {
   try {
     const db = await getDb();
+    const rawArgs = safeStringify(entry.args, MAX_ARG_CHARS);
+    const rawSummary = safeStringify(entry.result_summary, MAX_SUMMARY_CHARS);
+    const safeArgs = rawArgs ? redactHardSecrets(rawArgs).text : null;
+    const safeSummary = rawSummary ? redactHardSecrets(rawSummary).text : null;
+    const safeError = entry.error ? redactHardSecrets(entry.error).text : null;
+
     await db.run(
       `INSERT INTO mcp_audit_logs
         (id, tool_name, args_json, result_summary_json, ok, error, duration_ms, client_origin)
@@ -426,10 +433,10 @@ export async function recordToolCall(entry: AuditEntry): Promise<void> {
       [
         randomUUID(),
         entry.tool_name,
-        safeStringify(entry.args, MAX_ARG_CHARS),
-        safeStringify(entry.result_summary, MAX_SUMMARY_CHARS),
+        safeArgs,
+        safeSummary,
         entry.ok ? 1 : 0,
-        entry.error ?? null,
+        safeError,
         entry.duration_ms ?? null,
         entry.client_origin ?? null,
       ]

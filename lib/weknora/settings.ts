@@ -246,20 +246,23 @@ export async function reorderKnowledgeBasePermissions(orderedIds: string[]): Pro
   const db = await getDb();
   const seen = new Set<string>();
   let order = 1;
-  for (const rawId of orderedIds) {
-    const kbId = String(rawId || '').trim();
-    if (!kbId || seen.has(kbId)) continue;
-    seen.add(kbId);
-    await db.run(
-      `INSERT INTO kb_permissions (kb_id, mcp_access, kb_role, is_hidden_in_ui, sort_order, updated_at)
-       VALUES (?, 'readonly', 'user', 0, ?, datetime('now'))
-       ON CONFLICT(kb_id) DO UPDATE SET
-         sort_order = excluded.sort_order,
-         updated_at = datetime('now')`,
-      [kbId, order]
-    );
-    order += 1;
-  }
+  await db.transaction(async (tx) => {
+    for (const rawId of orderedIds) {
+      const kbId = String(rawId || '').trim();
+      if (!kbId || seen.has(kbId)) continue;
+      seen.add(kbId);
+      await tx.run(
+        `INSERT INTO kb_permissions (kb_id, mcp_access, kb_role, is_hidden_in_ui, sort_order, updated_at)
+         VALUES (?, 'readonly', 'user', 0, ?, datetime('now'))
+         ON CONFLICT(kb_id) DO UPDATE SET
+           sort_order = excluded.sort_order,
+           updated_at = datetime('now')`,
+        [kbId, order]
+      );
+      order += 1;
+    }
+  });
+  bumpDomainVersion('kb', 'kb_settings');
 }
 
 export async function getKbPermission(kbId: string): Promise<KbPermissionInfo> {

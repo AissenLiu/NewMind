@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import AppleCheckbox from '@/components/AppleCheckbox';
+import { isImeComposing } from '@/lib/ime';
 import type { SubtaskItem, TaskItem } from '@/lib/taskTypes';
 
 type TaskAccordionDetailProps = {
@@ -229,6 +230,7 @@ export default function TaskAccordionDetail({
           value={newSubtaskText}
           onChange={(e) => setNewSubtaskText(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               handleAddSubtask();

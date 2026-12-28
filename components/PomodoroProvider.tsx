@@ -25,19 +25,21 @@ import {
 import { playChime, sendDesktopNotification } from '@/lib/notifications';
 import FocusOverlay, { type FocusedTaskInfo } from '@/components/FocusOverlay';
 
-type PomodoroContextValue = {
+type PomodoroStatusValue = {
   settings: PomodoroSettings;
   isLoading: boolean;
   isSavingSettings: boolean;
   currentType: PomodoroSessionType;
   timerStatus: PomodoroTimerStatus;
-  remainingSeconds: number;
   completedWorkCount: number;
   recentSessions: PomodoroSessionRecord[];
   error: string;
   focusedTask: FocusedTaskInfo | null;
   isFocusOverlayOpen: boolean;
   activeDurationMinutes: number;
+};
+
+type PomodoroActionsValue = {
   startOrResume: () => void;
   pause: () => void;
   resetCurrentStage: () => void;
@@ -50,7 +52,14 @@ type PomodoroContextValue = {
   stopFocus: () => void;
 };
 
-const PomodoroContext = createContext<PomodoroContextValue | null>(null);
+type PomodoroContextValue = PomodoroStatusValue &
+  PomodoroActionsValue & {
+    remainingSeconds: number;
+  };
+
+const PomodoroStatusContext = createContext<PomodoroStatusValue | null>(null);
+const PomodoroActionsContext = createContext<PomodoroActionsValue | null>(null);
+const PomodoroTickContext = createContext<number | null>(null);
 
 export function PomodoroProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<PomodoroSettings>(DEFAULT_POMODORO_SETTINGS);
@@ -77,6 +86,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
   const currentTypeRef = useRef<PomodoroSessionType>('work');
   const settingsRef = useRef<PomodoroSettings>(DEFAULT_POMODORO_SETTINGS);
   const activeDurationRef = useRef<number>(DEFAULT_POMODORO_SETTINGS.work_minutes);
+  const remainingSecondsRef = useRef<number>(DEFAULT_POMODORO_SETTINGS.work_minutes * 60);
   const completedWorkCountRef = useRef(0);
   const focusedTaskRef = useRef<FocusedTaskInfo | null>(null);
   const targetEndAtRef = useRef<number | null>(null);
@@ -99,6 +109,10 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     activeDurationRef.current = activeDurationMinutes;
   }, [activeDurationMinutes]);
+
+  useEffect(() => {
+    remainingSecondsRef.current = remainingSeconds;
+  }, [remainingSeconds]);
 
   useEffect(() => {
     completedWorkCountRef.current = completedWorkCount;
@@ -134,7 +148,9 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         if (timerStatusRef.current === 'idle') {
           setActiveDurationMinutes(settingsData.work_minutes);
           activeDurationRef.current = settingsData.work_minutes;
-          setRemainingSeconds(settingsData.work_minutes * 60);
+          const secs = settingsData.work_minutes * 60;
+          remainingSecondsRef.current = secs;
+          setRemainingSeconds(secs);
         }
       } catch (e) {
         console.error(e);
@@ -162,7 +178,9 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       currentTypeRef.current === 'work'
         ? activeDurationRef.current
         : getSessionMinutes(currentTypeRef.current, settingsRef.current);
-    setRemainingSeconds(mins * 60);
+    const secs = mins * 60;
+    remainingSecondsRef.current = secs;
+    setRemainingSeconds(secs);
   }, []);
 
   const switchStage = useCallback((type: PomodoroSessionType) => {
@@ -175,7 +193,9 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     setTimerStatus('idle');
     const mins =
       type === 'work' ? activeDurationRef.current : getSessionMinutes(type, settingsRef.current);
-    setRemainingSeconds(mins * 60);
+    const secs = mins * 60;
+    remainingSecondsRef.current = secs;
+    setRemainingSeconds(secs);
   }, []);
 
   const completeCurrentStage = useCallback(async () => {
@@ -239,11 +259,12 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     currentTypeRef.current = nextType;
     setCurrentType(nextType);
     setTimerStatus('idle');
-    setRemainingSeconds(
+    const nextSecs =
       (nextType === 'work'
         ? activeDurationRef.current
-        : getSessionMinutes(nextType, settingsRef.current)) * 60
-    );
+        : getSessionMinutes(nextType, settingsRef.current)) * 60;
+    remainingSecondsRef.current = nextSecs;
+    setRemainingSeconds(nextSecs);
     targetEndAtRef.current = null;
     sessionStartedAtRef.current = null;
     plannedMinutesRef.current = null;
@@ -265,6 +286,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       const nextSeconds = Math.ceil(diff / 1000);
 
       if (nextSeconds <= 0) {
+        remainingSecondsRef.current = 0;
         setRemainingSeconds(0);
         targetEndAtRef.current = null;
         setTimerStatus('idle');
@@ -272,7 +294,10 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      setRemainingSeconds((prev) => (prev === nextSeconds ? prev : nextSeconds));
+      if (remainingSecondsRef.current !== nextSeconds) {
+        remainingSecondsRef.current = nextSeconds;
+        setRemainingSeconds(nextSeconds);
+      }
     };
 
     tick();
@@ -282,7 +307,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
 
   const startOrResume = useCallback(() => {
     if (timerStatusRef.current === 'running') return;
-    let seconds = remainingSeconds;
+    let seconds = remainingSecondsRef.current;
     if (timerStatusRef.current === 'idle') {
       if (seconds <= 0) {
         const mins =
@@ -290,6 +315,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
             ? activeDurationRef.current
             : getSessionMinutes(currentTypeRef.current, settingsRef.current);
         seconds = mins * 60;
+        remainingSecondsRef.current = seconds;
         setRemainingSeconds(seconds);
       }
       sessionStartedAtRef.current = new Date().toISOString();
@@ -298,13 +324,15 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
 
     targetEndAtRef.current = Date.now() + Math.max(1, seconds) * 1000;
     setTimerStatus('running');
-  }, [remainingSeconds]);
+  }, []);
 
   const pause = useCallback(() => {
     if (timerStatusRef.current !== 'running') return;
     if (targetEndAtRef.current !== null) {
       const diff = targetEndAtRef.current - Date.now();
-      setRemainingSeconds(Math.max(0, Math.ceil(diff / 1000)));
+      const clamped = Math.max(0, Math.ceil(diff / 1000));
+      remainingSecondsRef.current = clamped;
+      setRemainingSeconds(clamped);
     }
     targetEndAtRef.current = null;
     setTimerStatus('paused');
@@ -329,6 +357,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     setCurrentType('work');
 
     const seconds = duration * 60;
+    remainingSecondsRef.current = seconds;
     setRemainingSeconds(seconds);
     sessionStartedAtRef.current = new Date().toISOString();
     plannedMinutesRef.current = duration;
@@ -352,6 +381,7 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     currentTypeRef.current = 'work';
     setCurrentType('work');
     const seconds = safe * 60;
+    remainingSecondsRef.current = seconds;
     setRemainingSeconds(seconds);
     if (timerStatusRef.current === 'running') {
       sessionStartedAtRef.current = new Date().toISOString();
@@ -370,7 +400,9 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     setTimerStatus('idle');
     currentTypeRef.current = 'work';
     setCurrentType('work');
-    setRemainingSeconds(activeDurationRef.current * 60);
+    const secs = activeDurationRef.current * 60;
+    remainingSecondsRef.current = secs;
+    setRemainingSeconds(secs);
     setFocusedTask(null);
     focusedTaskRef.current = null;
     setIsFocusOverlayOpen(false);
@@ -396,7 +428,9 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       if (timerStatusRef.current === 'idle') {
         setActiveDurationMinutes(data.work_minutes);
         activeDurationRef.current = data.work_minutes;
-        setRemainingSeconds(getSessionMinutes(currentTypeRef.current, data) * 60);
+        const secs = getSessionMinutes(currentTypeRef.current, data) * 60;
+        remainingSecondsRef.current = secs;
+        setRemainingSeconds(secs);
       }
       return true;
     } catch (e) {
@@ -408,20 +442,8 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const contextValue = useMemo<PomodoroContextValue>(
+  const actionsValue = useMemo<PomodoroActionsValue>(
     () => ({
-      settings,
-      isLoading,
-      isSavingSettings,
-      currentType,
-      timerStatus,
-      remainingSeconds,
-      completedWorkCount,
-      recentSessions,
-      error,
-      focusedTask,
-      isFocusOverlayOpen,
-      activeDurationMinutes,
       startOrResume,
       pause,
       resetCurrentStage,
@@ -434,18 +456,6 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
       stopFocus,
     }),
     [
-      settings,
-      isLoading,
-      isSavingSettings,
-      currentType,
-      timerStatus,
-      remainingSeconds,
-      completedWorkCount,
-      recentSessions,
-      error,
-      focusedTask,
-      isFocusOverlayOpen,
-      activeDurationMinutes,
       startOrResume,
       pause,
       resetCurrentStage,
@@ -459,49 +469,112 @@ export function PomodoroProvider({ children }: { children: ReactNode }) {
     ]
   );
 
+  const statusValue = useMemo<PomodoroStatusValue>(
+    () => ({
+      settings,
+      isLoading,
+      isSavingSettings,
+      currentType,
+      timerStatus,
+      completedWorkCount,
+      recentSessions,
+      error,
+      focusedTask,
+      isFocusOverlayOpen,
+      activeDurationMinutes,
+    }),
+    [
+      settings,
+      isLoading,
+      isSavingSettings,
+      currentType,
+      timerStatus,
+      completedWorkCount,
+      recentSessions,
+      error,
+      focusedTask,
+      isFocusOverlayOpen,
+      activeDurationMinutes,
+    ]
+  );
+
   return (
-    <PomodoroContext.Provider value={contextValue}>
-      {children}
+    <PomodoroActionsContext.Provider value={actionsValue}>
+      <PomodoroStatusContext.Provider value={statusValue}>
+        <PomodoroTickContext.Provider value={remainingSeconds}>
+          {children}
 
-      <FocusOverlay
-        open={isFocusOverlayOpen}
-        task={focusedTask}
-        currentType={currentType}
-        timerStatus={timerStatus}
-        remainingSeconds={remainingSeconds}
-        activeDurationMinutes={activeDurationMinutes}
-        settings={settings}
-        onStartOrResume={startOrResume}
-        onPause={pause}
-        onReset={resetCurrentStage}
-        onSelectDuration={setFocusDuration}
-        onMinimize={closeFocusOverlay}
-        onStop={stopFocus}
-      />
+          <FocusOverlay
+            open={isFocusOverlayOpen}
+            task={focusedTask}
+            currentType={currentType}
+            timerStatus={timerStatus}
+            remainingSeconds={remainingSeconds}
+            activeDurationMinutes={activeDurationMinutes}
+            settings={settings}
+            onStartOrResume={startOrResume}
+            onPause={pause}
+            onReset={resetCurrentStage}
+            onSelectDuration={setFocusDuration}
+            onMinimize={closeFocusOverlay}
+            onStop={stopFocus}
+          />
 
-      {completionBanner && (
-        <div className="fixed bottom-5 right-5 z-[80] flex items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/95 backdrop-blur-md px-4 py-3 shadow-lg">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-            <TimerReset className="h-4 w-4" />
-          </div>
-          <div className="text-[13px] font-medium text-gray-800">{completionBanner}</div>
-          <button
-            onClick={() => setCompletionBanner(null)}
-            className="p-1 rounded-md text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)]"
-            aria-label="关闭提示"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-    </PomodoroContext.Provider>
+          {completionBanner && (
+            <div className="fixed bottom-5 right-5 z-[80] flex items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/95 backdrop-blur-md px-4 py-3 shadow-lg">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                <TimerReset className="h-4 w-4" />
+              </div>
+              <div className="text-[13px] font-medium text-gray-800">{completionBanner}</div>
+              <button
+                onClick={() => setCompletionBanner(null)}
+                className="p-1 rounded-md text-gray-400 hover:text-gray-900 hover:bg-[var(--surface-subtle)]"
+                aria-label="关闭提示"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </PomodoroTickContext.Provider>
+      </PomodoroStatusContext.Provider>
+    </PomodoroActionsContext.Provider>
   );
 }
 
-export function usePomodoro() {
-  const ctx = useContext(PomodoroContext);
+export function usePomodoroActions(): PomodoroActionsValue {
+  const ctx = useContext(PomodoroActionsContext);
   if (!ctx) {
-    throw new Error('usePomodoro must be used within PomodoroProvider');
+    throw new Error('usePomodoroActions must be used within PomodoroProvider');
   }
   return ctx;
+}
+
+export function usePomodoroStatus(): PomodoroStatusValue {
+  const ctx = useContext(PomodoroStatusContext);
+  if (!ctx) {
+    throw new Error('usePomodoroStatus must be used within PomodoroProvider');
+  }
+  return ctx;
+}
+
+export function usePomodoroTick(): number {
+  const ctx = useContext(PomodoroTickContext);
+  if (ctx === null) {
+    throw new Error('usePomodoroTick must be used within PomodoroProvider');
+  }
+  return ctx;
+}
+
+export function usePomodoro(): PomodoroContextValue {
+  const status = usePomodoroStatus();
+  const actions = usePomodoroActions();
+  const remainingSeconds = usePomodoroTick();
+  return useMemo(
+    () => ({
+      ...status,
+      ...actions,
+      remainingSeconds,
+    }),
+    [status, actions, remainingSeconds]
+  );
 }

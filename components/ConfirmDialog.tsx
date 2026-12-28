@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { registerOverlayEscape } from '@/lib/overlay-stack';
 
 type ConfirmDialogProps = {
   open: boolean;
@@ -31,20 +32,16 @@ export default function ConfirmDialog({
 }: ConfirmDialogProps) {
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return registerOverlayEscape(() => {
+      if (!busy) onCancel();
+    });
   }, [open, busy, onCancel]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/28 backdrop-blur-sm p-4 animate-apple-backdrop"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/28 backdrop-blur-sm p-4 animate-apple-backdrop"
       onClick={() => {
         if (!busy) onCancel();
       }}
