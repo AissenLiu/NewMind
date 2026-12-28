@@ -534,7 +534,7 @@ export async function ensureEngineRunning(): Promise<{
         exitedEarly = '本地知识库服务启动失败，请重试';
       });
 
-      const deadline = Date.now() + 25000;
+      const deadline = Date.now() + 120_000;
       while (Date.now() < deadline) {
         if (exitedEarly) {
           const tail = state.recentLogs.slice(-6).join(' | ');
