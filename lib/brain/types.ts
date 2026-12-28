@@ -36,6 +36,11 @@ export type AgentSourceType =
   | 'zcode'
   | 't3_code'
   | 'deepseek_harness'
+  | 'kimi'
+  | 'qoder'
+  | 'qoder_cn'
+  | 'pi'
+  | 'droid'
   | 'cursor'
   | 'opencode'
   | 'cline'
@@ -49,7 +54,7 @@ export const AGENT_SOURCE_META: Record<
 > = {
   claude_code: {
     label: 'Claude Code',
-    description: '自动收集本机 Claude Code 的历史对话',
+    description: '自动收集本机及 WSL 中 Claude Code 的历史对话',
     isLocal: true,
     defaultPathsHint: '~/.claude/projects/**/*.jsonl',
   },
@@ -61,19 +66,19 @@ export const AGENT_SOURCE_META: Record<
   },
   codex: {
     label: 'Codex',
-    description: '自动收集本机 Codex 的历史对话',
+    description: '自动收集本机多账号及 WSL 中 Codex 的历史对话（含 .zst 压缩历史）',
     isLocal: true,
-    defaultPathsHint: '~/.codex/state_*.sqlite & ~/.codex/sessions/**/*.jsonl',
+    defaultPathsHint: '~/.codex*/state_*.sqlite & sessions/**/*.jsonl(.zst)',
   },
   antigravity: {
     label: 'Antigravity',
-    description: '自动收集本机 Antigravity 的历史对话',
+    description: '自动收集本机及 WSL 中 Antigravity 的历史对话',
     isLocal: true,
     defaultPathsHint: '~/.gemini/antigravity/brain & conversation_summaries.db',
   },
   antigravity_cli: {
     label: 'Antigravity CLI',
-    description: '自动收集本机 Antigravity 命令行对话',
+    description: '自动收集本机及 WSL 中 Antigravity 命令行对话',
     isLocal: true,
     defaultPathsHint: '~/.gemini/antigravity-cli/brain & conversation_summaries.db',
   },
@@ -105,31 +110,61 @@ export const AGENT_SOURCE_META: Record<
     label: 'T3 Code',
     description: '自动收集本机 T3 Code 的历史对话',
     isLocal: true,
-    defaultPathsHint: '~/.t3/userdata/statev2.sqlite',
+    defaultPathsHint: '$T3CODE_HOME / ~/.t3/{userdata,dev}/statev2.sqlite',
   },
   deepseek_harness: {
     label: 'DeepSeek Harness',
     description: '自动收集本机 DeepSeek Harness 的历史对话',
     isLocal: true,
-    defaultPathsHint: '~/.dsh/sessions/**/session*.jsonl(.zstd)',
+    defaultPathsHint: '$DSH_HOME / ~/.dsh/sessions/**/session*.jsonl(.zstd)',
+  },
+  kimi: {
+    label: 'Kimi Code',
+    description: '自动收集本机及 WSL 中 Kimi Code 的历史对话',
+    isLocal: true,
+    defaultPathsHint: '~/.kimi-code/sessions/**/agents/main/wire.jsonl',
+  },
+  qoder: {
+    label: 'Qoder',
+    description: '自动收集本机 Qoder CLI 的历史对话',
+    isLocal: true,
+    defaultPathsHint: '~/.qoder/projects/**/*.jsonl',
+  },
+  qoder_cn: {
+    label: 'Qoder CN',
+    description: '自动收集本机 Qoder 国区版 CLI 的历史对话',
+    isLocal: true,
+    defaultPathsHint: '~/.qoder-cn/projects/**/*.jsonl',
+  },
+  pi: {
+    label: 'Pi / PI-Desktop',
+    description: '自动收集本机及 WSL 中 Pi 与 PI-Desktop 的历史对话',
+    isLocal: true,
+    defaultPathsHint: '~/.pi/agent/sessions/*/*.jsonl',
+  },
+  droid: {
+    label: 'Factory Droid',
+    description: '自动收集本机 Factory Droid 的历史对话',
+    isLocal: true,
+    defaultPathsHint: '~/.factory/sessions/**/*.jsonl',
   },
   cursor: {
     label: 'Cursor',
-    description: '自动收集本机 Cursor 的历史对话',
+    description: '自动收集本机 Cursor CLI 与编辑器的历史对话',
     isLocal: true,
-    defaultPathsHint: '~/.cursor/projects/*/agent-transcripts & Cursor state.vscdb',
+    defaultPathsHint: '~/.cursor/chats/**/store.db, agent-transcripts & state.vscdb',
   },
   opencode: {
     label: 'OpenCode',
-    description: '自动收集本机 OpenCode 的历史对话',
+    description: '自动收集本机及 WSL 中 OpenCode 的历史对话',
     isLocal: true,
-    defaultPathsHint: '~/.local/share/opencode/storage',
+    defaultPathsHint: '~/.local/share/opencode/opencode.db & storage',
   },
   cline: {
     label: 'Cline / RooCode',
-    description: '自动收集本机 Cline / RooCode 的历史对话',
+    description: '自动收集本机 Cline CLI 及 VS Code / Cursor 插件的历史对话',
     isLocal: true,
-    defaultPathsHint: 'VS Code globalStorage/saoudrizwan.claude-dev/tasks',
+    defaultPathsHint: '~/.cline/data/sessions & VS Code globalStorage/saoudrizwan.claude-dev',
   },
   web_import: {
     label: '网页 AI 导入',

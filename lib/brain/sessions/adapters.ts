@@ -1,11 +1,28 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import {
   expandRuntimeHome,
   getRuntimeHomeDir,
+  getRuntimeTmpDir,
   joinRuntimePath,
 } from '@/lib/runtime-paths';
+import {
+  discoverDshSessionFilesInRoots,
+  isDshSubagentHead,
+  parseDshSessionFile,
+  readDshSessionHead,
+  resolveDshCandidateDirs,
+} from '@/lib/brain/sessions/dsh';
+import {
+  getRunningWslHomes,
+  isOnWslShare,
+  joinWslPath,
+} from '@/lib/brain/sessions/wsl';
+import {
+  isPackedZstdPath,
+  readTextLinesMaybeZstd,
+} from '@/lib/brain/sessions/zstd';
+import { createExtraSessionAdapters } from '@/lib/brain/sessions/extra-agents';
 import type { AgentSourceType } from '@/lib/brain/types';
 
 export interface TranscriptTurn {
@@ -145,7 +162,7 @@ async function isSamePath(a: string, b: string): Promise<boolean> {
   }
 }
 
-interface ExternalSqliteConn {
+export interface ExternalSqliteConn {
   all<T = Array<Record<string, unknown>>>(sql: string, params?: unknown[]): Promise<T>;
   get<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | undefined>;
   exec(sql: string): Promise<void>;
@@ -153,15 +170,48 @@ interface ExternalSqliteConn {
 }
 
 /**
- * 只读安全打开外部运行中 App 的 WAL SQLite 数据库（兼容 Windows 严格文件锁与 macOS）。
+ * 将位于 Windows WSL 共享（\\wsl.localhost\...）的 SQLite 库及其 -wal 复制到本机临时目录再读，
+ * 避免 9P 共享不支持 WAL 文件锁导致 SQLITE_BUSY（对齐 Magpie openAppStore / OpenUntouched）。
+ */
+async function stageSqliteSnapshotIfWsl(dbPath: string): Promise<{
+  targetPath: string;
+  cleanup: () => Promise<void>;
+}> {
+  if (!isOnWslShare(dbPath)) {
+    return { targetPath: dbPath, cleanup: async () => {} };
+  }
+  const snapDir = await fs.mkdtemp(joinRuntimePath(getRuntimeTmpDir(), 'newmind-sqlite-snap-'));
+  const baseName = path.basename(dbPath);
+  const dstDb = joinRuntimePath(snapDir, baseName);
+  try {
+    await fs.copyFile(dbPath, dstDb);
+    const walPath = `${dbPath}-wal`;
+    if (await safeStat(walPath)) {
+      await fs.copyFile(walPath, `${dstDb}-wal`).catch(() => {});
+    }
+    return {
+      targetPath: dstDb,
+      cleanup: async () => {
+        await fs.rm(snapDir, { recursive: true, force: true }).catch(() => {});
+      },
+    };
+  } catch {
+    await fs.rm(snapDir, { recursive: true, force: true }).catch(() => {});
+    return { targetPath: dbPath, cleanup: async () => {} };
+  }
+}
+
+/**
+ * 只读安全打开外部运行中 App 的 WAL SQLite 数据库（兼容 Windows 严格文件锁、WSL 共享与 macOS）。
  * Node >= 22.5 下优先使用内置原生 C++ 同步引擎 node:sqlite（10x+ 提速，零线程池跳转），旧 Node 自动回退 sqlite3。
  */
-async function openExternalSqliteReadOnly(dbPath: string): Promise<ExternalSqliteConn | null> {
+export async function openExternalSqliteReadOnly(dbPath: string): Promise<ExternalSqliteConn | null> {
   if (!(await safeStat(dbPath))) return null;
 
+  const staged = await stageSqliteSnapshotIfWsl(dbPath);
+
   try {
-    const req = eval('require') as NodeRequire;
-    const mod = req('node:sqlite') as {
+    let mod: {
       DatabaseSync?: new (
         filename: string,
         options?: { readOnly?: boolean; timeout?: number }
@@ -173,9 +223,16 @@ async function openExternalSqliteReadOnly(dbPath: string): Promise<ExternalSqlit
         exec(sql: string): void;
         close(): void;
       };
-    };
+    } | null = null;
+    try {
+      const req = eval('require') as NodeRequire;
+      mod = req('node:sqlite');
+    } catch {
+      const sqliteSpec = `node:${'sqlite'}`;
+      mod = (await import(/* webpackIgnore: true */ sqliteSpec)) as typeof mod;
+    }
     if (mod?.DatabaseSync) {
-      const nativeDb = new mod.DatabaseSync(dbPath, { readOnly: true, timeout: 1500 });
+      const nativeDb = new mod.DatabaseSync(staged.targetPath, { readOnly: true, timeout: 1500 });
       try {
         nativeDb.exec('PRAGMA query_only = ON;');
       } catch {}
@@ -197,6 +254,7 @@ async function openExternalSqliteReadOnly(dbPath: string): Promise<ExternalSqlit
           try {
             nativeDb.close();
           } catch {}
+          await staged.cleanup();
         },
       };
     }
@@ -208,13 +266,25 @@ async function openExternalSqliteReadOnly(dbPath: string): Promise<ExternalSqlit
   const { open } = await import('sqlite');
   try {
     const conn = await open({
-      filename: dbPath,
+      filename: staged.targetPath,
       driver: sqlite3.Database,
       mode: sqlite3.OPEN_READONLY,
     });
     await conn.exec('PRAGMA busy_timeout = 1500; PRAGMA query_only = ON;').catch(() => {});
-    return conn as unknown as ExternalSqliteConn;
+    const wrapped: ExternalSqliteConn = {
+      all: (sql, params) => conn.all(sql, params),
+      get: (sql, params) => conn.get(sql, params),
+      exec: (sql) => conn.exec(sql),
+      close: async () => {
+        try {
+          await conn.close();
+        } catch {}
+        await staged.cleanup();
+      },
+    };
+    return wrapped;
   } catch {
+    await staged.cleanup();
     return null;
   }
 }
@@ -254,16 +324,21 @@ async function safeReadHeadUtf8(filePath: string, maxBytes = DISCOVER_READ_BYTES
   }
 }
 
-async function walkFiles(
+/**
+ * 递归枚举匹配文件并按 mtimeMs 降序返回前 maxFiles 条。
+ * 修复原实现在排序前按 maxFiles 截断导致旧目录占满配额、漏扫最新会话的问题（对齐 Magpie 全量枚举设计）。
+ */
+export async function walkFiles(
   rootDir: string,
   predicate: (fullPath: string, name: string) => boolean,
   maxDepth = 5,
   maxFiles = 1200
 ): Promise<Array<{ fullPath: string; mtimeMs: number }>> {
+  const walkCap = Math.max(maxFiles * 12, 20_000);
   const results: Array<{ fullPath: string; mtimeMs: number }> = [];
 
   async function visit(dir: string, depth: number): Promise<void> {
-    if (depth > maxDepth || results.length >= maxFiles) return;
+    if (depth > maxDepth || results.length >= walkCap) return;
     let entries;
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
@@ -290,27 +365,25 @@ async function walkFiles(
       }
     }
 
-    if (matchedFiles.length > 0 && results.length < maxFiles) {
-      const slice = matchedFiles.slice(0, maxFiles - results.length);
-      const stats = await Promise.all(
-        slice.map(async (fp) => {
-          const st = await safeStat(fp);
-          return st ? { fullPath: fp, mtimeMs: st.mtimeMs } : null;
-        })
-      );
+    if (matchedFiles.length > 0 && results.length < walkCap) {
+      const slice = matchedFiles.slice(0, walkCap - results.length);
+      const stats = await mapWithConcurrency(slice, 24, async (fp) => {
+        const st = await safeStat(fp);
+        return st ? { fullPath: fp, mtimeMs: st.mtimeMs } : null;
+      });
       for (const s of stats) {
-        if (s && results.length < maxFiles) results.push(s);
+        if (s && results.length < walkCap) results.push(s);
       }
     }
 
-    if (subdirs.length > 0 && depth < maxDepth && results.length < maxFiles) {
-      await Promise.all(subdirs.map((sub) => visit(sub, depth + 1)));
+    if (subdirs.length > 0 && depth < maxDepth && results.length < walkCap) {
+      await mapWithConcurrency(subdirs, 12, (sub) => visit(sub, depth + 1));
     }
   }
 
   await visit(rootDir, 0);
   results.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return results;
+  return results.slice(0, maxFiles);
 }
 
 function extractTextFromContent(content: unknown): string {
@@ -430,13 +503,22 @@ function getClaudeProjectRoots(): string[] {
   return Array.from(new Set(candidates));
 }
 
+async function getClaudeProjectRootsWithWsl(): Promise<string[]> {
+  const roots = getClaudeProjectRoots();
+  const wslHomes = await getRunningWslHomes();
+  for (const w of wslHomes) {
+    roots.push(joinWslPath(w.windowsHome, '.claude', 'projects'));
+  }
+  return Array.from(new Set(roots));
+}
+
 // -----------------------------------------------------------------------------
-// 1. Claude Code Adapter (参考 Magpie claude.go & claude_dirs.go，兼容 macOS / Windows)
+// 1. Claude Code Adapter (参考 Magpie claude.go & claude_dirs.go & wsl.go，兼容 macOS / Windows / WSL)
 // -----------------------------------------------------------------------------
 export const claudeCodeAdapter: LocalSessionAdapter = {
   agentType: 'claude_code',
   async discover({ sinceMs, maxSessions }) {
-    const roots = getClaudeProjectRoots();
+    const roots = await getClaudeProjectRootsWithWsl();
     const allFiles: Array<{ fullPath: string; mtimeMs: number }> = [];
     for (const root of roots) {
       const files = await walkFiles(
@@ -921,31 +1003,158 @@ async function readCodexSqliteTurns(
   }
 }
 
+async function isCodexHomeDir(dir: string): Promise<boolean> {
+  const [authStat, sessStat] = await Promise.all([
+    safeStat(path.join(dir, 'auth.json')),
+    safeStat(path.join(dir, 'sessions')),
+  ]);
+  return Boolean(authStat?.isFile() || sessStat?.isDirectory());
+}
+
+/**
+ * 对齐 Magpie internal/appdir/codex.go 的 CodexHomesIn：
+ * 1. $CODEX_HOME 或 ~/.codex
+ * 2. home 及 $CODEX_HOME 同级下以 codex / .codex 开头的目录（及下一级子目录，如 ~/.codex-profiles/work）
+ * 3. Windows 下运行中的 WSL 发行版 ~/.codex
+ */
+export async function getCodexHomes(): Promise<string[]> {
+  const home = getRuntimeHomeDir();
+  const main = process.env.CODEX_HOME?.trim()
+    ? expandHome(process.env.CODEX_HOME)
+    : joinRuntimePath(home, '.codex');
+
+  const rawCandidates: string[] = [main];
+  const scanRoots = [home];
+  const mainParent = path.dirname(main);
+  if (mainParent && mainParent !== home) {
+    scanRoots.push(mainParent);
+  }
+
+  for (const root of scanRoots) {
+    let entries;
+    try {
+      entries = await fs.readdir(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() && !e.isSymbolicLink()) continue;
+      const cleanName = e.name.replace(/^\.+/, '').toLowerCase();
+      if (!cleanName.startsWith('codex')) continue;
+      const dir = path.join(root, e.name);
+      if (await isCodexHomeDir(dir)) {
+        rawCandidates.push(dir);
+        continue;
+      }
+      // 一级子目录（如 ~/.codex-profiles/work）
+      try {
+        const subs = await fs.readdir(dir, { withFileTypes: true });
+        for (const s of subs) {
+          if (!s.isDirectory() && !s.isSymbolicLink()) continue;
+          const sub = path.join(dir, s.name);
+          if (await isCodexHomeDir(sub)) {
+            rawCandidates.push(sub);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const wslHomes = await getRunningWslHomes();
+  for (const w of wslHomes) {
+    rawCandidates.push(joinWslPath(w.windowsHome, '.codex'));
+  }
+
+  const deduped: string[] = [];
+  for (const c of rawCandidates) {
+    if (!(await safeStat(c))) continue;
+    let dup = false;
+    for (const prev of deduped) {
+      if (await isSamePath(prev, c)) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) deduped.push(c);
+  }
+  return deduped;
+}
+
+function isCodexRolloutName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith('.jsonl') || lower.endsWith('.jsonl.zst') || lower.endsWith('.jsonl.zstd');
+}
+
+function stripCodexRolloutExt(filePath: string): string {
+  return path.basename(filePath).replace(/\.jsonl(?:\.(?:zst|zstd))?$/i, '');
+}
+
+async function readCodexRolloutRows(filePath: string, discoveryOnly: boolean): Promise<Array<Record<string, unknown>>> {
+  if (isPackedZstdPath(filePath)) {
+    const lines = await readTextLinesMaybeZstd(filePath, {
+      maxDecompressedBytes: discoveryOnly ? DISCOVER_READ_BYTES : MAX_READ_BYTES,
+    });
+    const out: Array<Record<string, unknown>> = [];
+    for (const line of lines) {
+      if (!line.startsWith('{')) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj && typeof obj === 'object') out.push(obj as Record<string, unknown>);
+      } catch {}
+    }
+    return out;
+  }
+  const raw = discoveryOnly
+    ? await safeReadHeadUtf8(filePath, DISCOVER_READ_BYTES)
+    : await safeReadUtf8(filePath);
+  return parseJsonlLines(raw);
+}
+
 export const codexAdapter: LocalSessionAdapter = {
   agentType: 'codex',
   async discover({ sinceMs, maxSessions }) {
-    const codexHome = process.env.CODEX_HOME?.trim()
-      ? expandHome(process.env.CODEX_HOME)
-      : joinRuntimePath(getRuntimeHomeDir(), '.codex');
+    const codexHomes = await getCodexHomes();
+    if (codexHomes.length === 0) return [];
 
-    // 1. 优先读取新版 Codex SQLite 线程库（过滤 subagent）
-    const sqliteSessions = await discoverCodexSqliteSessions(codexHome, {
-      sinceMs,
-      maxSessions,
-    });
-
-    const sessions: DiscoveredSession[] = [...sqliteSessions];
-    const seen = new Set<string>(sqliteSessions.map((s) => s.externalId));
-
-    // 2. 补充扫描旧版 JSONL 会话文件并去重（并行 walk + mtime 缓存）
-    const roots = [
-      joinRuntimePath(codexHome, 'sessions'),
-      joinRuntimePath(codexHome, 'archived_sessions'),
-    ];
-    const rootResults = await Promise.all(
-      roots.map((root) => walkFiles(root, (_fp, name) => name.endsWith('.jsonl'), 5, maxSessions * 2))
+    // 1. 优先读取所有 Codex Home 中的新版 SQLite 线程库（过滤 subagent）
+    const sqliteLists = await Promise.all(
+      codexHomes.map((h) => discoverCodexSqliteSessions(h, { sinceMs, maxSessions }))
     );
-    const allFiles = rootResults.flat();
+
+    const sessions: DiscoveredSession[] = [];
+    const seen = new Set<string>();
+    for (const list of sqliteLists) {
+      for (const s of list) {
+        if (seen.has(s.externalId)) continue;
+        seen.add(s.externalId);
+        sessions.push(s);
+      }
+    }
+
+    // 2. 补充扫描 JSONL 及 Codex App 压缩后的 .jsonl.zst / .jsonl.zstd 会话文件（对齐 Magpie codexFiles）
+    const roots: string[] = [];
+    for (const h of codexHomes) {
+      roots.push(path.join(h, 'sessions'), path.join(h, 'archived_sessions'));
+    }
+    const rootResults = await Promise.all(
+      roots.map((root) =>
+        walkFiles(root, (_fp, name) => isCodexRolloutName(name), 5, maxSessions * 3)
+      )
+    );
+    const rawFiles = rootResults.flat();
+
+    // 压缩进行中优先保留同名明文 .jsonl（对齐 Magpie rolloutTwin）
+    const plainPaths = new Set<string>();
+    for (const f of rawFiles) {
+      if (!isPackedZstdPath(f.fullPath)) {
+        plainPaths.add(f.fullPath.toLowerCase());
+      }
+    }
+    const allFiles = rawFiles.filter((f) => {
+      if (!isPackedZstdPath(f.fullPath)) return true;
+      const plainTwin = f.fullPath.replace(/\.(?:zst|zstd)$/i, '').toLowerCase();
+      return !plainPaths.has(plainTwin);
+    });
     allFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     const remainingSlots = Math.max(0, maxSessions - sessions.length);
@@ -953,9 +1162,9 @@ export const codexAdapter: LocalSessionAdapter = {
     for (const file of allFiles) {
       if (file.mtimeMs < sinceMs) continue;
       if (candidateFiles.length >= remainingSlots) break;
-      const baseName = path.basename(file.fullPath, '.jsonl');
+      const baseName = stripCodexRolloutExt(file.fullPath);
       const uuidMatch = baseName.match(
-        /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+        /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-z-]+)?$/i
       );
       const externalId = uuidMatch?.[1] || baseName;
       if (seen.has(externalId) || seen.has(baseName)) continue;
@@ -968,8 +1177,7 @@ export const codexAdapter: LocalSessionAdapter = {
       const cached = getCachedDiscoveredFile(cacheKey, file.mtimeMs);
       if (cached.hit) return cached.session;
 
-      const raw = await safeReadHeadUtf8(file.fullPath, DISCOVER_READ_BYTES);
-      const rows = parseJsonlLines(raw);
+      const rows = await readCodexRolloutRows(file.fullPath, true);
       let cwd = '';
       for (const r of rows) {
         const payload = r.payload as Record<string, unknown> | undefined;
@@ -1010,8 +1218,8 @@ export const codexAdapter: LocalSessionAdapter = {
     if (filePath.endsWith('.sqlite')) {
       return readCodexSqliteTurns(filePath, externalId);
     }
-    const raw = await safeReadUtf8(filePath);
-    return extractCodexTurns(parseJsonlLines(raw));
+    const rows = await readCodexRolloutRows(filePath, false);
+    return extractCodexTurns(rows);
   },
 };
 
@@ -1290,18 +1498,30 @@ export const antigravityAdapter: LocalSessionAdapter = {
   agentType: 'antigravity',
   async discover(options) {
     const home = getRuntimeHomeDir();
-    return discoverAntigravityRoots(
-      'antigravity',
-      [
-        { dir: joinRuntimePath(home, '.gemini', 'antigravity'), prefix: '', skipCliSource: true },
+    const roots: Array<{ dir: string; prefix: string; cliOnly?: boolean; skipCliSource?: boolean }> = [
+      { dir: joinRuntimePath(home, '.gemini', 'antigravity'), prefix: '', skipCliSource: true },
+      {
+        dir: joinRuntimePath(home, '.gemini', 'antigravity-insiders'),
+        prefix: 'insiders-',
+        skipCliSource: true,
+      },
+    ];
+    const wslHomes = await getRunningWslHomes();
+    for (const w of wslHomes) {
+      roots.push(
         {
-          dir: joinRuntimePath(home, '.gemini', 'antigravity-insiders'),
-          prefix: 'insiders-',
+          dir: joinWslPath(w.windowsHome, '.gemini', 'antigravity'),
+          prefix: `wsl-${w.distro}-`,
           skipCliSource: true,
         },
-      ],
-      options
-    );
+        {
+          dir: joinWslPath(w.windowsHome, '.gemini', 'antigravity-insiders'),
+          prefix: `wsl-${w.distro}-insiders-`,
+          skipCliSource: true,
+        }
+      );
+    }
+    return discoverAntigravityRoots('antigravity', roots, options);
   },
   async readTurns(filePath) {
     if (!filePath) return [];
@@ -1314,14 +1534,25 @@ export const antigravityCliAdapter: LocalSessionAdapter = {
   agentType: 'antigravity_cli',
   async discover(options) {
     const home = getRuntimeHomeDir();
-    return discoverAntigravityRoots(
-      'antigravity_cli',
-      [
-        { dir: joinRuntimePath(home, '.gemini', 'antigravity-cli'), prefix: '' },
-        { dir: joinRuntimePath(home, '.gemini', 'antigravity'), prefix: 'appcli-', cliOnly: true },
-      ],
-      options
-    );
+    const roots: Array<{ dir: string; prefix: string; cliOnly?: boolean; skipCliSource?: boolean }> = [
+      { dir: joinRuntimePath(home, '.gemini', 'antigravity-cli'), prefix: '' },
+      { dir: joinRuntimePath(home, '.gemini', 'antigravity'), prefix: 'appcli-', cliOnly: true },
+    ];
+    const wslHomes = await getRunningWslHomes();
+    for (const w of wslHomes) {
+      roots.push(
+        {
+          dir: joinWslPath(w.windowsHome, '.gemini', 'antigravity-cli'),
+          prefix: `wsl-${w.distro}-`,
+        },
+        {
+          dir: joinWslPath(w.windowsHome, '.gemini', 'antigravity'),
+          prefix: `wsl-${w.distro}-appcli-`,
+          cliOnly: true,
+        }
+      );
+    }
+    return discoverAntigravityRoots('antigravity_cli', roots, options);
   },
   async readTurns(filePath) {
     if (!filePath) return [];
@@ -1571,8 +1802,11 @@ export const codebuddyAdapter: LocalSessionAdapter = {
 };
 
 // -----------------------------------------------------------------------------
-// 6. Cursor Adapter (参考 Magpie cursor.go + cursor_editor.go)
-// 优先读 ~/.cursor/projects/*/agent-transcripts/**/*.jsonl + globalStorage cursorDiskKV
+// 6. Cursor Adapter (与 Magpie cursor.go + cursor_editor.go 完整对齐)
+// 同时支持：
+// - Cursor CLI (cursor-agent): $CURSOR_CONFIG_DIR / $XDG_CONFIG_HOME/cursor / ~/.cursor 下的 chats/<md5>/<id>/store.db + meta.json
+// - Cursor Editor 新版: ~/.cursor/projects/*/agent-transcripts/**/*.jsonl
+// - Cursor Editor 老版: globalStorage/state.vscdb cursorDiskKV (composerData: + bubbleId:)
 // -----------------------------------------------------------------------------
 function getCursorConfigDir(): string {
   const home = getRuntimeHomeDir();
@@ -1586,18 +1820,170 @@ function getCursorConfigDir(): string {
   return joinRuntimePath(home, '.config', 'Cursor', 'User');
 }
 
-async function readCursorGlobalComposers(globalDbPath: string): Promise<
-  Array<{ id: string; name: string; cwd: string; updatedMs: number }>
-> {
+function getCursorCliDir(): string {
+  if (process.env.CURSOR_CONFIG_DIR?.trim()) {
+    return expandHome(process.env.CURSOR_CONFIG_DIR);
+  }
+  if (process.env.XDG_CONFIG_HOME?.trim()) {
+    return joinRuntimePath(expandHome(process.env.XDG_CONFIG_HOME), 'cursor');
+  }
+  return joinRuntimePath(getRuntimeHomeDir(), '.cursor');
+}
+
+/**
+ * 极简 protobuf wire-type 2（bytes）字段提取器，对应 Magpie cursor.go 的 pbFields。
+ */
+function extractProtobufBytesFields(buf: Uint8Array, targetField: number): Buffer[] {
+  const out: Buffer[] = [];
+  let pos = 0;
+  const readVarint = (): number | null => {
+    let result = 0;
+    let multiplier = 1;
+    let count = 0;
+    while (pos < buf.length && count < 10) {
+      const b = buf[pos++];
+      if (count < 7) {
+        result += (b & 0x7f) * multiplier;
+        multiplier *= 128;
+      }
+      count++;
+      if ((b & 0x80) === 0) return result;
+    }
+    return null;
+  };
+
+  while (pos < buf.length) {
+    const key = readVarint();
+    if (key === null) break;
+    const fieldNum = Math.floor(key / 8);
+    const wireType = key & 7;
+    if (wireType === 0) {
+      if (readVarint() === null) break;
+    } else if (wireType === 1) {
+      if (pos + 8 > buf.length) break;
+      pos += 8;
+    } else if (wireType === 2) {
+      const len = readVarint();
+      if (len === null || len < 0 || pos + len > buf.length) break;
+      if (fieldNum === targetField) {
+        out.push(Buffer.from(buf.subarray(pos, pos + len)));
+      }
+      pos += len;
+    } else if (wireType === 5) {
+      if (pos + 4 > buf.length) break;
+      pos += 4;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+interface CursorCliMetaRow {
+  agentId?: string;
+  name?: string;
+  createdAt?: number;
+  latestRootBlobId?: string;
+  subagentInfo?: { parentAgentId?: string; rootParentAgentId?: string } | null;
+}
+
+async function readCursorCliMetaRow(conn: ExternalSqliteConn): Promise<CursorCliMetaRow | null> {
+  try {
+    const row = (await conn.get(`SELECT value FROM meta WHERE key = '0'`)) as
+      | { value?: string | Uint8Array }
+      | undefined;
+    if (!row?.value) return null;
+    const rawStr =
+      typeof row.value === 'string' ? row.value.trim() : Buffer.from(row.value).toString('utf8').trim();
+    if (!rawStr) return null;
+    const jsonText = rawStr.startsWith('{')
+      ? rawStr
+      : Buffer.from(rawStr, 'hex').toString('utf8');
+    return JSON.parse(jsonText) as CursorCliMetaRow;
+  } catch {
+    return null;
+  }
+}
+
+async function readCursorCliTurns(storeDbPath: string): Promise<TranscriptTurn[]> {
+  const conn = await openExternalSqliteReadOnly(storeDbPath);
+  if (!conn) return [];
+  try {
+    const meta = await readCursorCliMetaRow(conn);
+    const rootHex = meta?.latestRootBlobId?.trim();
+    if (!rootHex) return [];
+
+    const readBlob = async (hexId: string): Promise<Buffer | null> => {
+      const row = (await conn.get(`SELECT data FROM blobs WHERE id = ?`, [hexId])) as
+        | { data?: Uint8Array | Buffer | string }
+        | undefined;
+      if (!row?.data) return null;
+      if (Buffer.isBuffer(row.data)) return row.data;
+      if (row.data instanceof Uint8Array) return Buffer.from(row.data);
+      return Buffer.from(String(row.data), 'utf8');
+    };
+
+    const stateBuf = await readBlob(rootHex);
+    if (!stateBuf) return [];
+
+    // 对应 Magpie cursorMessages: 先读 field 13 (summary_archives -> field 1)，再读 field 1 (root_prompt_messages_json)
+    const msgIdHexes: string[] = [];
+    const archives = extractProtobufBytesFields(stateBuf, 13);
+    for (const archIdBuf of archives) {
+      const archBuf = await readBlob(archIdBuf.toString('hex'));
+      if (archBuf) {
+        for (const idBuf of extractProtobufBytesFields(archBuf, 1)) {
+          msgIdHexes.push(idBuf.toString('hex'));
+        }
+      }
+    }
+    for (const idBuf of extractProtobufBytesFields(stateBuf, 1)) {
+      msgIdHexes.push(idBuf.toString('hex'));
+    }
+
+    const turns: TranscriptTurn[] = [];
+    for (const hexId of msgIdHexes) {
+      const dataBuf = await readBlob(hexId);
+      if (!dataBuf) continue;
+      try {
+        const msg = JSON.parse(dataBuf.toString('utf8')) as {
+          role?: string;
+          content?: unknown;
+        };
+        const role = msg.role === 'user' ? 'user' : msg.role === 'assistant' ? 'assistant' : null;
+        if (!role) continue;
+        const rawText = extractTextFromContent(msg.content);
+        const text = role === 'user' ? cleanUserPromptNoise(rawText) : rawText;
+        if (!text) continue;
+        turns.push({ index: turns.length, role, text: text.slice(0, 6000) });
+      } catch {}
+    }
+    return turns;
+  } catch {
+    return [];
+  } finally {
+    await conn.close().catch(() => {});
+  }
+}
+
+interface CursorComposerInfo {
+  id: string;
+  name: string;
+  cwd: string;
+  updatedMs: number;
+  headerIds: string[];
+}
+
+async function readCursorGlobalComposers(globalDbPath: string): Promise<CursorComposerInfo[]> {
   const conn = await openExternalSqliteReadOnly(globalDbPath);
   if (!conn) return [];
   try {
     // Indexed range scan matching Magpie cursor_editor.go
     const rows = (await conn.all(
-      `SELECT value FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;' LIMIT 300`
+      `SELECT value FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;' LIMIT 500`
     )) as Array<{ value: string }>;
 
-    const out: Array<{ id: string; name: string; cwd: string; updatedMs: number }> = [];
+    const out: CursorComposerInfo[] = [];
     for (const r of rows) {
       try {
         const m = JSON.parse(r.value) as {
@@ -1605,14 +1991,21 @@ async function readCursorGlobalComposers(globalDbPath: string): Promise<
           name?: string;
           lastUpdatedAt?: number;
           createdAt?: number;
+          fullConversationHeadersOnly?: Array<{ bubbleId?: string }>;
           workspaceIdentifier?: { uri?: { fsPath?: string } };
         };
         if (!m.composerId) continue;
+        const headerIds = Array.isArray(m.fullConversationHeadersOnly)
+          ? m.fullConversationHeadersOnly
+              .map((h) => (typeof h?.bubbleId === 'string' ? h.bubbleId.trim() : ''))
+              .filter(Boolean)
+          : [];
         out.push({
           id: m.composerId,
           name: (m.name || '').trim(),
           cwd: (m.workspaceIdentifier?.uri?.fsPath || '').trim(),
           updatedMs: Number(m.lastUpdatedAt || m.createdAt || 0),
+          headerIds,
         });
       } catch {}
     }
@@ -1620,12 +2013,154 @@ async function readCursorGlobalComposers(globalDbPath: string): Promise<
   } catch {
     return [];
   } finally {
-    if (conn) {
-      try {
-        await conn.close();
-      } catch {}
-    }
+    await conn.close().catch(() => {});
   }
+}
+
+async function readCursorEditorVscdbTurns(
+  globalDbPath: string,
+  composerId: string
+): Promise<TranscriptTurn[]> {
+  const conn = await openExternalSqliteReadOnly(globalDbPath);
+  if (!conn) return [];
+  try {
+    const row = (await conn.get(`SELECT value FROM cursorDiskKV WHERE key = ?`, [
+      `composerData:${composerId}`,
+    ])) as { value?: string } | undefined;
+    if (!row?.value) return [];
+
+    const meta = JSON.parse(row.value) as {
+      fullConversationHeadersOnly?: Array<{ bubbleId?: string }>;
+    };
+    const headerIds = (meta.fullConversationHeadersOnly ?? [])
+      .map((h) => (typeof h?.bubbleId === 'string' ? h.bubbleId.trim() : ''))
+      .filter(Boolean);
+    if (headerIds.length === 0) return [];
+
+    const turns: TranscriptTurn[] = [];
+    const prefix = `bubbleId:${composerId}:`;
+    const CHUNK = 150;
+    for (let i = 0; i < headerIds.length; i += CHUNK) {
+      const slice = headerIds.slice(i, i + CHUNK);
+      const uniqueKeys = Array.from(new Set(slice.map((bid) => `${prefix}${bid}`)));
+      const placeholders = uniqueKeys.map(() => '?').join(',');
+      const bRows = (await conn.all(
+        `SELECT key, value FROM cursorDiskKV WHERE key IN (${placeholders})`,
+        uniqueKeys
+      )) as Array<{ key: string; value: string }>;
+
+      const byKey = new Map<string, string>();
+      for (const br of bRows) {
+        byKey.set(String(br.key), String(br.value || ''));
+      }
+
+      for (const bid of slice) {
+        const raw = byKey.get(`${prefix}${bid}`);
+        if (!raw) continue;
+        try {
+          const b = JSON.parse(raw) as { type?: number; text?: string; createdAt?: string };
+          const role = b.type === 1 ? 'user' : b.type === 2 ? 'assistant' : null;
+          if (!role || typeof b.text !== 'string') continue;
+          const text = role === 'user' ? cleanUserPromptNoise(b.text) : b.text.trim();
+          if (!text) continue;
+          turns.push({
+            index: turns.length,
+            role,
+            text: text.slice(0, 6000),
+            timestamp: typeof b.createdAt === 'string' ? b.createdAt : undefined,
+          });
+        } catch {}
+      }
+    }
+    return turns;
+  } catch {
+    return [];
+  } finally {
+    await conn.close().catch(() => {});
+  }
+}
+
+async function discoverCursorCliSessions(options: {
+  sinceMs: number;
+  maxSessions: number;
+}): Promise<DiscoveredSession[]> {
+  const chatsRoot = path.join(getCursorCliDir(), 'chats');
+  const storeFiles = await walkFiles(
+    chatsRoot,
+    (_fp, name) => name === 'store.db',
+    4,
+    options.maxSessions * 2
+  );
+  if (storeFiles.length === 0) return [];
+
+  const parsed = await mapWithConcurrency(storeFiles, 8, async (f): Promise<DiscoveredSession | null> => {
+    const dir = path.dirname(f.fullPath);
+    const id = path.basename(dir);
+    let mtimeMs = f.mtimeMs;
+    const [walStat, metaStat] = await Promise.all([
+      safeStat(`${f.fullPath}-wal`),
+      safeStat(path.join(dir, 'meta.json')),
+    ]);
+    if (walStat && walStat.mtimeMs > mtimeMs) mtimeMs = walStat.mtimeMs;
+    if (metaStat && metaStat.mtimeMs > mtimeMs) mtimeMs = metaStat.mtimeMs;
+    if (mtimeMs < options.sinceMs) return null;
+
+    let metaJson: {
+      title?: string;
+      cwd?: string;
+      isSubagent?: boolean;
+      createdAtMs?: number;
+      updatedAtMs?: number;
+    } | null = null;
+    try {
+      metaJson = JSON.parse(await fs.readFile(path.join(dir, 'meta.json'), 'utf8'));
+    } catch {}
+    if (metaJson?.isSubagent) return null;
+
+    const cacheKey = `cursor-cli:${f.fullPath}`;
+    const cached = getCachedDiscoveredFile(cacheKey, mtimeMs);
+    if (cached.hit) return cached.session;
+
+    const conn = await openExternalSqliteReadOnly(f.fullPath);
+    if (!conn) return null;
+    let metaRow: CursorCliMetaRow | null = null;
+    try {
+      metaRow = await readCursorCliMetaRow(conn);
+    } finally {
+      await conn.close().catch(() => {});
+    }
+    if (metaRow?.subagentInfo) {
+      setCachedDiscoveredFile(cacheKey, mtimeMs, null);
+      return null;
+    }
+
+    const turns = await readCursorCliTurns(f.fullPath);
+    const rawName = (metaJson?.title || metaRow?.name || '').trim();
+    const cleanName = rawName && rawName !== 'New Agent' ? rawName : '';
+    if (turns.length === 0 && !cleanName) {
+      setCachedDiscoveredFile(cacheKey, mtimeMs, null);
+      return null;
+    }
+
+    const updatedMs = Math.max(
+      mtimeMs,
+      Number(metaJson?.updatedAtMs || metaJson?.createdAtMs || 0),
+      Number(metaRow?.createdAt || 0)
+    );
+    const session: DiscoveredSession = {
+      agentType: 'cursor',
+      externalId: metaRow?.agentId?.trim() || id,
+      filePath: f.fullPath,
+      projectCwd: (metaJson?.cwd || '').trim(),
+      title: cleanName || deriveTitle(turns, `Cursor · ${id.slice(0, 8)}`),
+      messageCount: turns.length || 1,
+      updatedAt: new Date(updatedMs).toISOString(),
+    };
+    setCachedDiscoveredFile(cacheKey, mtimeMs, session);
+    return session;
+  });
+
+  return parsed.filter((s): s is DiscoveredSession => Boolean(s));
 }
 
 export const cursorAdapter: LocalSessionAdapter = {
@@ -1635,49 +2170,96 @@ export const cursorAdapter: LocalSessionAdapter = {
       ? expandHome(process.env.CURSOR_DATA_DIR)
       : joinRuntimePath(getRuntimeHomeDir(), '.cursor');
     const globalDbPath = joinRuntimePath(getCursorConfigDir(), 'globalStorage', 'state.vscdb');
-    const composers = await readCursorGlobalComposers(globalDbPath);
+
+    const [cliSessions, composers, transcriptFiles] = await Promise.all([
+      discoverCursorCliSessions({ sinceMs, maxSessions }),
+      readCursorGlobalComposers(globalDbPath),
+      walkFiles(
+        path.join(cursorDataRoot, 'projects'),
+        (fp, name) =>
+          name.endsWith('.jsonl') &&
+          fp.includes(`${path.sep}agent-transcripts${path.sep}`) &&
+          !fp.includes(`${path.sep}subagents${path.sep}`),
+        5,
+        maxSessions * 2
+      ),
+    ]);
+
     const composerMap = new Map(composers.map((c) => [c.id, c]));
-
-    // 1. Scan newer ~/.cursor/projects/*/agent-transcripts/**/*.jsonl
-    const transcriptFiles = await walkFiles(
-      path.join(cursorDataRoot, 'projects'),
-      (fp, name) =>
-        name.endsWith('.jsonl') &&
-        fp.includes(`${path.sep}agent-transcripts${path.sep}`) &&
-        !fp.includes(`${path.sep}subagents${path.sep}`),
-      5,
-      maxSessions * 2
-    );
-
     const sessions: DiscoveredSession[] = [];
     const seen = new Set<string>();
 
+    // 1. Cursor CLI (cursor-agent) sessions
+    for (const s of cliSessions) {
+      if (seen.has(s.externalId)) continue;
+      seen.add(s.externalId);
+      sessions.push(s);
+    }
+
+    // 2. Cursor Editor newer ~/.cursor/projects/*/agent-transcripts/**/*.jsonl
     for (const f of transcriptFiles) {
       if (f.mtimeMs < sinceMs) continue;
       if (sessions.length >= maxSessions) break;
       const id = path.basename(f.fullPath, '.jsonl');
       if (seen.has(id)) continue;
 
-      const raw = await safeReadHeadUtf8(f.fullPath, DISCOVER_READ_BYTES);
-      const turns = extractCursorTranscriptTurns(parseJsonlLines(raw));
-      if (turns.length === 0) continue;
+      const cacheKey = `cursor-tr:${f.fullPath}`;
+      const cached = getCachedDiscoveredFile(cacheKey, f.mtimeMs);
+      let session: DiscoveredSession | null;
+      if (cached.hit) {
+        session = cached.session;
+      } else {
+        const raw = await safeReadHeadUtf8(f.fullPath, DISCOVER_READ_BYTES);
+        const turns = extractCursorTranscriptTurns(parseJsonlLines(raw));
+        const meta = composerMap.get(id);
+        session =
+          turns.length === 0
+            ? null
+            : {
+                agentType: 'cursor',
+                externalId: id,
+                filePath: f.fullPath,
+                projectCwd: meta?.cwd || '',
+                title: meta?.name || deriveTitle(turns, `Cursor · ${id.slice(0, 8)}`),
+                messageCount: turns.length,
+                updatedAt: new Date(Math.max(f.mtimeMs, meta?.updatedMs || 0)).toISOString(),
+              };
+        setCachedDiscoveredFile(cacheKey, f.mtimeMs, session);
+      }
+      if (!session) continue;
       seen.add(id);
+      sessions.push(session);
+    }
 
-      const meta = composerMap.get(id);
+    // 3. Cursor Editor older state.vscdb Composer chats without transcript files (Magpie cursor_editor.go)
+    const sortedComposers = [...composers].sort((a, b) => b.updatedMs - a.updatedMs);
+    for (const c of sortedComposers) {
+      if (sessions.length >= maxSessions) break;
+      if (seen.has(c.id) || c.headerIds.length === 0) continue;
+      if (c.updatedMs > 0 && c.updatedMs < sinceMs) continue;
+      seen.add(c.id);
       sessions.push({
         agentType: 'cursor',
-        externalId: id,
-        filePath: f.fullPath,
-        projectCwd: meta?.cwd || '',
-        title: meta?.name || deriveTitle(turns, `Cursor · ${id.slice(0, 8)}`),
-        messageCount: turns.length,
-        updatedAt: new Date(Math.max(f.mtimeMs, meta?.updatedMs || 0)).toISOString(),
+        externalId: c.id,
+        filePath: globalDbPath,
+        projectCwd: c.cwd,
+        title: c.name || `Cursor · ${c.id.slice(0, 8)}`,
+        messageCount: c.headerIds.length,
+        updatedAt: new Date(c.updatedMs || Date.now()).toISOString(),
       });
     }
 
-    return sessions;
+    sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sessions.slice(0, maxSessions);
   },
-  async readTurns(filePath) {
+  async readTurns(filePath, externalId) {
+    if (!filePath) return [];
+    if (path.basename(filePath).toLowerCase() === 'store.db') {
+      return readCursorCliTurns(filePath);
+    }
+    if (filePath.toLowerCase().endsWith('.vscdb')) {
+      return readCursorEditorVscdbTurns(filePath, externalId);
+    }
     if (!filePath.endsWith('.jsonl')) return [];
     const raw = await safeReadUtf8(filePath);
     return extractCursorTranscriptTurns(parseJsonlLines(raw));
@@ -1718,141 +2300,168 @@ function getOpenCodeDbPath(): string {
   return path.join(getOpenCodeDataDir(), 'opencode.db');
 }
 
+async function discoverOpenCodeInRoot(
+  dataDir: string,
+  explicitDbPath: string | null,
+  options: { sinceMs: number; maxSessions: number }
+): Promise<DiscoveredSession[]> {
+  const dbPath = explicitDbPath || path.join(dataDir, 'opencode.db');
+  const conn = await openExternalSqliteReadOnly(dbPath);
+  if (conn) {
+    try {
+      const tableRows = (await conn.all(
+        `SELECT name FROM sqlite_master WHERE type = 'table'`
+      )) as Array<{ name: string }>;
+      const tables = new Set(tableRows.map((t) => t.name));
+
+      const sessions: DiscoveredSession[] = [];
+      const seen = new Set<string>();
+
+      if (tables.has('session_v2') && tables.has('session_message')) {
+        const countRows = (await conn.all(
+          `SELECT session_id, COUNT(*) AS cnt
+           FROM session_message
+           WHERE type IN ('user', 'assistant')
+           GROUP BY session_id`
+        )) as Array<{ session_id: string; cnt: number }>;
+        const countMap = new Map(countRows.map((r) => [String(r.session_id), Number(r.cnt || 0)]));
+
+        const rows = (await conn.all(
+          `SELECT id, directory, title, time_created, time_updated
+           FROM session_v2
+           WHERE (parent_id IS NULL OR parent_id = '')
+           ORDER BY time_updated DESC
+           LIMIT ?`,
+          [options.maxSessions]
+        )) as Array<Record<string, unknown>>;
+
+        for (const r of rows) {
+          const id = String(r.id || '').trim();
+          if (!id || seen.has(id)) continue;
+          const rawUpdated = Number(r.time_updated || r.time_created || 0);
+          const updatedMs = rawUpdated > 1e12 ? rawUpdated : rawUpdated * 1000;
+          if (updatedMs > 0 && updatedMs < options.sinceMs) continue;
+          const msgCount = countMap.get(id) ?? 0;
+          const title = String(r.title || '').trim();
+          if (msgCount === 0 && !title) continue;
+          seen.add(id);
+          sessions.push({
+            agentType: 'opencode',
+            externalId: id,
+            filePath: dbPath,
+            projectCwd: typeof r.directory === 'string' ? r.directory.trim() : '',
+            title: title || `OpenCode · ${id.slice(0, 8)}`,
+            messageCount: msgCount || 1,
+            updatedAt: new Date(updatedMs || Date.now()).toISOString(),
+          });
+        }
+      }
+
+      if (tables.has('session') && tables.has('message')) {
+        const countRows = (await conn.all(
+          `SELECT session_id, COUNT(*) AS cnt FROM message GROUP BY session_id`
+        )) as Array<{ session_id: string; cnt: number }>;
+        const countMap = new Map(countRows.map((r) => [String(r.session_id), Number(r.cnt || 0)]));
+
+        const rows = (await conn.all(
+          `SELECT id, directory, title, time_created, time_updated
+           FROM session
+           WHERE (parent_id IS NULL OR parent_id = '')
+           ORDER BY time_updated DESC
+           LIMIT ?`,
+          [options.maxSessions]
+        )) as Array<Record<string, unknown>>;
+
+        for (const r of rows) {
+          if (sessions.length >= options.maxSessions) break;
+          const id = String(r.id || '').trim();
+          if (!id || seen.has(id)) continue;
+          const rawUpdated = Number(r.time_updated || r.time_created || 0);
+          const updatedMs = rawUpdated > 1e12 ? rawUpdated : rawUpdated * 1000;
+          if (updatedMs > 0 && updatedMs < options.sinceMs) continue;
+          const msgCount = countMap.get(id) ?? 0;
+          const title = String(r.title || '').trim();
+          if (msgCount === 0 && !title) continue;
+          seen.add(id);
+          sessions.push({
+            agentType: 'opencode',
+            externalId: id,
+            filePath: dbPath,
+            projectCwd: typeof r.directory === 'string' ? r.directory.trim() : '',
+            title: title || `OpenCode · ${id.slice(0, 8)}`,
+            messageCount: msgCount || 1,
+            updatedAt: new Date(updatedMs || Date.now()).toISOString(),
+          });
+        }
+      }
+
+      return sessions;
+    } catch {
+      return [];
+    } finally {
+      await conn.close().catch(() => {});
+    }
+  }
+
+  const baseDir = path.join(dataDir, 'storage', 'session');
+  const files = await walkFiles(baseDir, (_fp, name) => name.endsWith('.json'), 4, options.maxSessions * 2);
+
+  const sessions: DiscoveredSession[] = [];
+  for (const file of files) {
+    if (file.mtimeMs < options.sinceMs) continue;
+    if (sessions.length >= options.maxSessions) break;
+    const raw = await safeReadHeadUtf8(file.fullPath, 256 * 1024);
+    try {
+      const meta = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof meta.parentID === 'string' && meta.parentID.trim()) continue;
+      if (typeof meta.parent_id === 'string' && meta.parent_id.trim()) continue;
+      const id = String(meta.id || path.basename(file.fullPath, '.json'));
+      const cwd = typeof meta.directory === 'string' ? meta.directory : '';
+      const title =
+        typeof meta.title === 'string' && meta.title.trim()
+          ? meta.title.trim()
+          : `OpenCode · ${id.slice(0, 8)}`;
+      sessions.push({
+        agentType: 'opencode',
+        externalId: id,
+        filePath: file.fullPath,
+        projectCwd: cwd,
+        title,
+        messageCount: 1,
+        updatedAt: new Date(file.mtimeMs).toISOString(),
+      });
+    } catch {
+      continue;
+    }
+  }
+  return sessions;
+}
+
 export const opencodeAdapter: LocalSessionAdapter = {
   agentType: 'opencode',
   async discover({ sinceMs, maxSessions }) {
-    const dbPath = getOpenCodeDbPath();
-    const conn = await openExternalSqliteReadOnly(dbPath);
-    if (conn) {
-      try {
-        const tableRows = (await conn.all(
-          `SELECT name FROM sqlite_master WHERE type = 'table'`
-        )) as Array<{ name: string }>;
-        const tables = new Set(tableRows.map((t) => t.name));
-
-        const sessions: DiscoveredSession[] = [];
-        const seen = new Set<string>();
-
-        if (tables.has('session_v2') && tables.has('session_message')) {
-          const countRows = (await conn.all(
-            `SELECT session_id, COUNT(*) AS cnt
-             FROM session_message
-             WHERE type IN ('user', 'assistant')
-             GROUP BY session_id`
-          )) as Array<{ session_id: string; cnt: number }>;
-          const countMap = new Map(countRows.map((r) => [String(r.session_id), Number(r.cnt || 0)]));
-
-          const rows = (await conn.all(
-            `SELECT id, directory, title, time_created, time_updated
-             FROM session_v2
-             WHERE (parent_id IS NULL OR parent_id = '')
-             ORDER BY time_updated DESC
-             LIMIT ?`,
-            [maxSessions]
-          )) as Array<Record<string, unknown>>;
-
-          for (const r of rows) {
-            const id = String(r.id || '').trim();
-            if (!id || seen.has(id)) continue;
-            const rawUpdated = Number(r.time_updated || r.time_created || 0);
-            const updatedMs = rawUpdated > 1e12 ? rawUpdated : rawUpdated * 1000;
-            if (updatedMs > 0 && updatedMs < sinceMs) continue;
-            const msgCount = countMap.get(id) ?? 0;
-            const title = String(r.title || '').trim();
-            if (msgCount === 0 && !title) continue;
-            seen.add(id);
-            sessions.push({
-              agentType: 'opencode',
-              externalId: id,
-              filePath: dbPath,
-              projectCwd: typeof r.directory === 'string' ? r.directory.trim() : '',
-              title: title || `OpenCode · ${id.slice(0, 8)}`,
-              messageCount: msgCount || 1,
-              updatedAt: new Date(updatedMs || Date.now()).toISOString(),
-            });
-          }
-        }
-
-        if (tables.has('session') && tables.has('message')) {
-          const countRows = (await conn.all(
-            `SELECT session_id, COUNT(*) AS cnt FROM message GROUP BY session_id`
-          )) as Array<{ session_id: string; cnt: number }>;
-          const countMap = new Map(countRows.map((r) => [String(r.session_id), Number(r.cnt || 0)]));
-
-          const rows = (await conn.all(
-            `SELECT id, directory, title, time_created, time_updated
-             FROM session
-             WHERE (parent_id IS NULL OR parent_id = '')
-             ORDER BY time_updated DESC
-             LIMIT ?`,
-            [maxSessions]
-          )) as Array<Record<string, unknown>>;
-
-          for (const r of rows) {
-            if (sessions.length >= maxSessions) break;
-            const id = String(r.id || '').trim();
-            if (!id || seen.has(id)) continue;
-            const rawUpdated = Number(r.time_updated || r.time_created || 0);
-            const updatedMs = rawUpdated > 1e12 ? rawUpdated : rawUpdated * 1000;
-            if (updatedMs > 0 && updatedMs < sinceMs) continue;
-            const msgCount = countMap.get(id) ?? 0;
-            const title = String(r.title || '').trim();
-            if (msgCount === 0 && !title) continue;
-            seen.add(id);
-            sessions.push({
-              agentType: 'opencode',
-              externalId: id,
-              filePath: dbPath,
-              projectCwd: typeof r.directory === 'string' ? r.directory.trim() : '',
-              title: title || `OpenCode · ${id.slice(0, 8)}`,
-              messageCount: msgCount || 1,
-              updatedAt: new Date(updatedMs || Date.now()).toISOString(),
-            });
-          }
-        }
-
-        return sessions;
-      } catch {
-        return [];
-      } finally {
-        try {
-          await conn.close();
-        } catch {}
-      }
+    const hostDir = getOpenCodeDataDir();
+    const hostDb = getOpenCodeDbPath();
+    const roots: Array<{ dir: string; dbPath: string | null }> = [{ dir: hostDir, dbPath: hostDb }];
+    const wslHomes = await getRunningWslHomes();
+    for (const w of wslHomes) {
+      roots.push({ dir: joinWslPath(w.windowsHome, '.local', 'share', 'opencode'), dbPath: null });
     }
 
-    const baseDir = path.join(getOpenCodeDataDir(), 'storage', 'session');
-    const files = await walkFiles(baseDir, (_fp, name) => name.endsWith('.json'), 4, maxSessions * 2);
-
+    const lists = await Promise.all(
+      roots.map((r) => discoverOpenCodeInRoot(r.dir, r.dbPath, { sinceMs, maxSessions }))
+    );
     const sessions: DiscoveredSession[] = [];
-    for (const file of files) {
-      if (file.mtimeMs < sinceMs) continue;
-      if (sessions.length >= maxSessions) break;
-      const raw = await safeReadHeadUtf8(file.fullPath, 256 * 1024);
-      try {
-        const meta = JSON.parse(raw) as Record<string, unknown>;
-        if (typeof meta.parentID === 'string' && meta.parentID.trim()) continue;
-        if (typeof meta.parent_id === 'string' && meta.parent_id.trim()) continue;
-        const id = String(meta.id || path.basename(file.fullPath, '.json'));
-        const cwd = typeof meta.directory === 'string' ? meta.directory : '';
-        const title =
-          typeof meta.title === 'string' && meta.title.trim()
-            ? meta.title.trim()
-            : `OpenCode · ${id.slice(0, 8)}`;
-        sessions.push({
-          agentType: 'opencode',
-          externalId: id,
-          filePath: file.fullPath,
-          projectCwd: cwd,
-          title,
-          messageCount: 1,
-          updatedAt: new Date(file.mtimeMs).toISOString(),
-        });
-      } catch {
-        continue;
+    const seen = new Set<string>();
+    for (const list of lists) {
+      for (const s of list) {
+        if (seen.has(s.externalId)) continue;
+        seen.add(s.externalId);
+        sessions.push(s);
       }
     }
-    return sessions;
+    sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sessions.slice(0, maxSessions);
   },
   async readTurns(filePath, externalId) {
     if (filePath.endsWith('.db') || filePath.endsWith('.sqlite')) {
@@ -1993,8 +2602,96 @@ export const opencodeAdapter: LocalSessionAdapter = {
 };
 
 // -----------------------------------------------------------------------------
-// 8. Cline / RooCode Adapter
+// 8. Cline / RooCode Adapter (对齐 Magpie cline.go + transcript_cline.go，同时兼容旧版 VS Code 插件)
+// - 新版 Cline CLI: $CLINE_SESSION_DATA_DIR -> $CLINE_DATA_DIR/sessions -> $CLINE_DIR/data/sessions -> ~/.cline/data/sessions/*/<id>.messages.json
+// - 旧版 VS Code/Cursor 插件: globalStorage/{saoudrizwan.claude-dev,rooveterinaryinc.roo-cline}/tasks/*/api_conversation_history.json
 // -----------------------------------------------------------------------------
+function getClineCliSessionDir(): string {
+  if (process.env.CLINE_SESSION_DATA_DIR?.trim()) {
+    return expandHome(process.env.CLINE_SESSION_DATA_DIR);
+  }
+  if (process.env.CLINE_DATA_DIR?.trim()) {
+    return path.join(expandHome(process.env.CLINE_DATA_DIR), 'sessions');
+  }
+  const dir = process.env.CLINE_DIR?.trim()
+    ? expandHome(process.env.CLINE_DIR)
+    : joinRuntimePath(getRuntimeHomeDir(), '.cline');
+  return path.join(dir, 'data', 'sessions');
+}
+
+const CLINE_INTERNAL_KINDS = new Set([
+  'compaction',
+  'compaction_summary',
+  'auto_compaction',
+  'manual_compaction',
+  'compaction_budget_emergency',
+  'completion_reminder',
+  'loop_detection_notice',
+  'mistake_stop_notice',
+  'recovery_notice',
+]);
+
+function extractClineUserText(raw: string): string {
+  const m = raw.match(/<user_input[^>]*>([\s\S]*?)<\/user_input>/i);
+  if (m?.[1]?.trim()) {
+    return cleanUserPromptNoise(m[1].trim());
+  }
+  return cleanUserPromptNoise(
+    raw
+      .replace(/<mode_notice>[\s\S]*?<\/mode_notice>/gi, '')
+      .replace(/<environment_details>[\s\S]*?<\/environment_details>/gi, '')
+      .trim()
+  );
+}
+
+function parseClineMessagesJson(raw: string): TranscriptTurn[] {
+  const turns: TranscriptTurn[] = [];
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return turns;
+    for (const item of arr) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const role = obj.role === 'user' ? 'user' : obj.role === 'assistant' ? 'assistant' : null;
+      if (!role) continue;
+
+      const md = obj.metadata as
+        | { kind?: string; displayRole?: string; displayOnly?: boolean; userRunSpan?: number }
+        | undefined;
+      if (md) {
+        const dr = String(md.displayRole || '').trim().toLowerCase();
+        if (dr === 'system' || dr === 'status' || dr === 'error') continue;
+        if (md.kind && CLINE_INTERNAL_KINDS.has(md.kind)) continue;
+        if (md.displayOnly) continue;
+      }
+
+      const rawText = extractTextFromContent(obj.content);
+      if (!rawText) continue;
+      if (
+        role === 'user' &&
+        md &&
+        typeof md.userRunSpan === 'number' &&
+        md.userRunSpan === 0 &&
+        !rawText.includes('<user_input')
+      ) {
+        continue;
+      }
+
+      const text = role === 'user' ? extractClineUserText(rawText) : rawText;
+      if (!text) continue;
+
+      const tsMs = Number(obj.ts || 0);
+      turns.push({
+        index: turns.length,
+        role,
+        text: text.slice(0, 6000),
+        timestamp: tsMs > 0 ? new Date(tsMs > 1e12 ? tsMs : tsMs * 1000).toISOString() : undefined,
+      });
+    }
+  } catch {}
+  return turns;
+}
+
 function getVsCodeGlobalStorageDirs(): string[] {
   const home = getRuntimeHomeDir();
   if (process.platform === 'darwin') {
@@ -2019,6 +2716,76 @@ function getVsCodeGlobalStorageDirs(): string[] {
 export const clineAdapter: LocalSessionAdapter = {
   agentType: 'cline',
   async discover({ sinceMs, maxSessions }) {
+    const sessions: DiscoveredSession[] = [];
+    const seen = new Set<string>();
+
+    // 1. 新版 Cline CLI (<sessionsDir>/<id>/<id>.messages.json + <id>.json manifest，过滤子 Agent)
+    const cliRoot = getClineCliSessionDir();
+    const cliFiles = await walkFiles(
+      cliRoot,
+      (fp, name) => {
+        if (!name.endsWith('.messages.json')) return false;
+        const dirId = path.basename(path.dirname(fp));
+        return name === `${dirId}.messages.json`;
+      },
+      2,
+      maxSessions * 2
+    );
+
+    const parsedCli = await mapWithConcurrency(cliFiles, 10, async (file): Promise<DiscoveredSession | null> => {
+      const dir = path.dirname(file.fullPath);
+      const dirId = path.basename(dir);
+      const manifestPath = path.join(dir, `${dirId}.json`);
+      const manifestStat = await safeStat(manifestPath);
+      const mtimeMs = Math.max(file.mtimeMs, manifestStat?.mtimeMs || 0);
+      if (mtimeMs < sinceMs) return null;
+
+      const cacheKey = `cline-cli:${file.fullPath}`;
+      const cached = getCachedDiscoveredFile(cacheKey, mtimeMs);
+      if (cached.hit) return cached.session;
+
+      let manifest: {
+        session_id?: string;
+        cwd?: string;
+        prompt?: string;
+        metadata?: { title?: string };
+      } | null = null;
+      try {
+        manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+      } catch {}
+
+      const raw = await safeReadUtf8(file.fullPath, DISCOVER_READ_BYTES);
+      const turns = parseClineMessagesJson(raw);
+      const title =
+        (typeof manifest?.metadata?.title === 'string' && manifest.metadata.title.trim()) ||
+        (typeof manifest?.prompt === 'string' && extractClineUserText(manifest.prompt).split('\n')[0]?.trim()) ||
+        deriveTitle(turns, `Cline · ${dirId.slice(0, 10)}`);
+
+      if (turns.length === 0 && !manifest?.metadata?.title) {
+        setCachedDiscoveredFile(cacheKey, mtimeMs, null);
+        return null;
+      }
+
+      const session: DiscoveredSession = {
+        agentType: 'cline',
+        externalId: (typeof manifest?.session_id === 'string' && manifest.session_id.trim()) || dirId,
+        filePath: file.fullPath,
+        projectCwd: typeof manifest?.cwd === 'string' ? manifest.cwd.trim() : '',
+        title: title.length > 76 ? `${title.slice(0, 76)}…` : title,
+        messageCount: turns.length || 1,
+        updatedAt: new Date(mtimeMs).toISOString(),
+      };
+      setCachedDiscoveredFile(cacheKey, mtimeMs, session);
+      return session;
+    });
+
+    for (const s of parsedCli) {
+      if (!s || seen.has(s.externalId)) continue;
+      seen.add(s.externalId);
+      sessions.push(s);
+    }
+
+    // 2. 旧版 VS Code / Cursor Cline & RooCode 插件任务
     const extIds = ['saoudrizwan.claude-dev', 'rooveterinaryinc.roo-cline'];
     const files: Array<{ fullPath: string; mtimeMs: number }> = [];
     for (const root of getVsCodeGlobalStorageDirs()) {
@@ -2035,13 +2802,14 @@ export const clineAdapter: LocalSessionAdapter = {
     }
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-    const sessions: DiscoveredSession[] = [];
     for (const file of files) {
       if (file.mtimeMs < sinceMs) continue;
       if (sessions.length >= maxSessions) break;
-      const turns = await this.readTurns(file.fullPath, '');
-      if (turns.length === 0) continue;
       const taskId = path.basename(path.dirname(file.fullPath));
+      if (seen.has(taskId)) continue;
+      const turns = await this.readTurns(file.fullPath, taskId);
+      if (turns.length === 0) continue;
+      seen.add(taskId);
       sessions.push({
         agentType: 'cline',
         externalId: taskId,
@@ -2052,32 +2820,18 @@ export const clineAdapter: LocalSessionAdapter = {
         updatedAt: new Date(file.mtimeMs).toISOString(),
       });
     }
-    return sessions;
+
+    sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sessions.slice(0, maxSessions);
   },
   async readTurns(filePath) {
     const raw = await safeReadUtf8(filePath);
-    const turns: TranscriptTurn[] = [];
-    try {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) {
-        for (const item of arr) {
-          if (!item || typeof item !== 'object') continue;
-          const obj = item as Record<string, unknown>;
-          const role = obj.role === 'user' ? 'user' : obj.role === 'assistant' ? 'assistant' : null;
-          if (!role) continue;
-          const rawText = extractTextFromContent(obj.content);
-          const text = role === 'user' ? cleanUserPromptNoise(rawText) : rawText;
-          if (!text) continue;
-          turns.push({ index: turns.length, role, text: text.slice(0, 6000) });
-        }
-      }
-    } catch {}
-    return turns;
+    return parseClineMessagesJson(raw);
   },
 };
 
 // -----------------------------------------------------------------------------
-// 9. ZCode Adapter (~/.zcode/cli/db/db.sqlite，Windows 同样在 %USERPROFILE%\.zcode，过滤子会话)
+// 9. ZCode Adapter (~/.zcode/cli/db/db.sqlite，Windows 同样在 %USERPROFILE%\.zcode，对齐 Magpie zcode.go)
 // -----------------------------------------------------------------------------
 export const zcodeAdapter: LocalSessionAdapter = {
   agentType: 'zcode',
@@ -2086,21 +2840,33 @@ export const zcodeAdapter: LocalSessionAdapter = {
     const conn = await openExternalSqliteReadOnly(dbPath);
     if (!conn) return [];
     try {
-
       const countRows = (await conn.all(
         `SELECT session_id, COUNT(*) AS cnt FROM message GROUP BY session_id`
       )) as Array<{ session_id: string; cnt: number }>;
       const countMap = new Map(countRows.map((r) => [String(r.session_id), Number(r.cnt || 0)]));
 
-      const rows = (await conn.all(
-        `SELECT id, directory, title, time_created, time_updated
-         FROM session
-         WHERE (parent_id IS NULL OR parent_id = '')
-           AND time_deleted IS NULL
-         ORDER BY time_updated DESC
-         LIMIT ?`,
-        [maxSessions]
-      )) as Array<Record<string, unknown>>;
+      let rows: Array<Record<string, unknown>> = [];
+      try {
+        rows = (await conn.all(
+          `SELECT id, directory, title, COALESCE(title_source, '') AS title_source, time_created, time_updated
+           FROM session
+           WHERE (parent_id IS NULL OR parent_id = '')
+             AND time_deleted IS NULL
+           ORDER BY time_updated DESC
+           LIMIT ?`,
+          [maxSessions]
+        )) as Array<Record<string, unknown>>;
+      } catch {
+        rows = (await conn.all(
+          `SELECT id, directory, title, '' AS title_source, time_created, time_updated
+           FROM session
+           WHERE (parent_id IS NULL OR parent_id = '')
+             AND time_deleted IS NULL
+           ORDER BY time_updated DESC
+           LIMIT ?`,
+          [maxSessions]
+        )) as Array<Record<string, unknown>>;
+      }
 
       const sessions: DiscoveredSession[] = [];
       for (const r of rows) {
@@ -2111,15 +2877,43 @@ export const zcodeAdapter: LocalSessionAdapter = {
         if (updatedMs > 0 && updatedMs < sinceMs) continue;
 
         const msgCount = countMap.get(id) ?? 0;
-        const title = String(r.title || '').trim();
+        const rawTitle = String(r.title || '').trim();
+        const titleSource = String(r.title_source || '').trim();
+        let title = titleSource === 'default' ? '' : rawTitle;
         if (msgCount === 0 && !title) continue;
+
+        if (!title && msgCount > 0) {
+          // 默认占位标题时，读取首条真实用户消息作为标题（对齐 Magpie zcode.go）
+          try {
+            const firstParts = (await conn.all(
+              `SELECT p.data FROM part p
+               JOIN message m ON m.id = p.message_id
+               WHERE p.session_id = ?
+               ORDER BY COALESCE(m.sequence, 0) ASC, m.time_created ASC, p.time_created ASC
+               LIMIT 12`,
+              [id]
+            )) as Array<{ data: string }>;
+            for (const fp of firstParts) {
+              try {
+                const obj = JSON.parse(fp.data) as { type?: string; text?: string };
+                if (obj.type === 'text' && typeof obj.text === 'string' && obj.text.trim()) {
+                  const clean = cleanUserPromptNoise(obj.text).split('\n')[0]?.trim();
+                  if (clean) {
+                    title = clean.length > 72 ? `${clean.slice(0, 72)}…` : clean;
+                    break;
+                  }
+                }
+              } catch {}
+            }
+          } catch {}
+        }
 
         sessions.push({
           agentType: 'zcode',
           externalId: id,
           filePath: dbPath,
           projectCwd: typeof r.directory === 'string' ? r.directory.trim() : '',
-          title: title || `ZCode · ${id.slice(0, 10)}`,
+          title: title || rawTitle || `ZCode · ${id.slice(0, 10)}`,
           messageCount: msgCount || 1,
           updatedAt: new Date(updatedMs || Date.now()).toISOString(),
         });
@@ -2128,18 +2922,13 @@ export const zcodeAdapter: LocalSessionAdapter = {
     } catch {
       return [];
     } finally {
-      if (conn) {
-        try {
-          await conn.close();
-        } catch {}
-      }
+      await conn.close().catch(() => {});
     }
   },
   async readTurns(filePath, externalId) {
     const conn = await openExternalSqliteReadOnly(filePath);
     if (!conn) return [];
     try {
-
       const msgRows = (await conn.all(
         `SELECT id, data, time_created FROM message
          WHERE session_id = ?
@@ -2170,12 +2959,23 @@ export const zcodeAdapter: LocalSessionAdapter = {
       const turns: TranscriptTurn[] = [];
       for (const mr of msgRows) {
         let role: 'user' | 'assistant' | null = null;
+        let skipNonRealUser = false;
         try {
-          const meta = JSON.parse(mr.data) as Record<string, unknown>;
-          if (meta.role === 'user') role = 'user';
-          else if (meta.role === 'assistant') role = 'assistant';
+          const meta = JSON.parse(mr.data) as {
+            role?: string;
+            semantics?: { origin?: string };
+          };
+          if (meta.role === 'user') {
+            role = 'user';
+            const origin = meta.semantics?.origin;
+            if (origin && origin !== 'real_user' && origin !== 'user') {
+              skipNonRealUser = true;
+            }
+          } else if (meta.role === 'assistant') {
+            role = 'assistant';
+          }
         } catch {}
-        if (!role) continue;
+        if (!role || skipNonRealUser) continue;
 
         const rawText = (partsByMsg.get(mr.id) ?? []).join('\n').trim();
         const text = role === 'user' ? cleanUserPromptNoise(rawText) : rawText;
@@ -2194,114 +2994,114 @@ export const zcodeAdapter: LocalSessionAdapter = {
     } catch {
       return [];
     } finally {
-      if (conn) {
-        try {
-          await conn.close();
-        } catch {}
-      }
+      await conn.close().catch(() => {});
     }
   },
 };
 
 // -----------------------------------------------------------------------------
-// 10. T3 Code Adapter ($T3_HOME 或 ~/.t3/userdata/statev2.sqlite，跨 macOS / Windows，过滤子线程)
+// 10. T3 Code Adapter ($T3CODE_HOME / $T3_HOME 或 ~/.t3/{userdata,dev}/statev2.sqlite，对齐 Magpie appdir/t3code.go)
 // -----------------------------------------------------------------------------
-function getT3StateDbPath(): string {
-  const envHome = process.env.T3_HOME?.trim();
+export function getT3StateDbPaths(): string[] {
+  const envHome = process.env.T3CODE_HOME?.trim() || process.env.T3_HOME?.trim();
   const base = envHome ? expandHome(envHome) : joinRuntimePath(getRuntimeHomeDir(), '.t3');
-  return joinRuntimePath(base, 'userdata', 'statev2.sqlite');
+  return [
+    joinRuntimePath(base, 'userdata', 'statev2.sqlite'),
+    joinRuntimePath(base, 'dev', 'statev2.sqlite'),
+  ];
 }
 
 export const t3CodeAdapter: LocalSessionAdapter = {
   agentType: 't3_code',
   async discover({ sinceMs, maxSessions }) {
-    const dbPath = getT3StateDbPath();
-    const conn = await openExternalSqliteReadOnly(dbPath);
-    if (!conn) return [];
-    try {
+    const dbPaths = getT3StateDbPaths();
+    const sessions: DiscoveredSession[] = [];
+    const seen = new Set<string>();
 
-      const countRows = (await conn.all(
-        `SELECT thread_id, COUNT(*) AS cnt
-         FROM orchestration_v2_projection_messages
-         WHERE role IN ('user', 'assistant') AND streaming = 0
-         GROUP BY thread_id`
-      )) as Array<{ thread_id: string; cnt: number }>;
-      const countMap = new Map(countRows.map((r) => [String(r.thread_id), Number(r.cnt || 0)]));
+    for (const dbPath of dbPaths) {
+      const conn = await openExternalSqliteReadOnly(dbPath);
+      if (!conn) continue;
+      try {
+        const countRows = (await conn.all(
+          `SELECT thread_id, COUNT(*) AS cnt
+           FROM orchestration_v2_projection_messages
+           WHERE role IN ('user', 'assistant') AND streaming = 0
+           GROUP BY thread_id`
+        )) as Array<{ thread_id: string; cnt: number }>;
+        const countMap = new Map(countRows.map((r) => [String(r.thread_id), Number(r.cnt || 0)]));
 
-      const rows = (await conn.all(
-        `SELECT t.thread_id, t.title, t.updated_at, t.created_at, t.payload_json,
-                p.workspace_root
-         FROM orchestration_v2_projection_threads t
-         LEFT JOIN projection_projects p ON p.project_id = t.project_id
-         WHERE t.deleted_at IS NULL
-           AND t.thread_id NOT LIKE 'thread:subagent:%'
-         ORDER BY t.updated_at DESC
-         LIMIT ?`,
-        [maxSessions * 2]
-      )) as Array<Record<string, unknown>>;
+        const rows = (await conn.all(
+          `SELECT t.thread_id, t.title, t.updated_at, t.created_at, t.payload_json,
+                  p.workspace_root
+           FROM orchestration_v2_projection_threads t
+           LEFT JOIN projection_projects p ON p.project_id = t.project_id
+           WHERE t.deleted_at IS NULL
+             AND t.thread_id NOT LIKE 'thread:subagent:%'
+           ORDER BY t.updated_at DESC
+           LIMIT ?`,
+          [maxSessions * 2]
+        )) as Array<Record<string, unknown>>;
 
-      const sessions: DiscoveredSession[] = [];
-      for (const r of rows) {
-        if (sessions.length >= maxSessions) break;
-        const id = String(r.thread_id || '').trim();
-        if (!id) continue;
+        for (const r of rows) {
+          if (sessions.length >= maxSessions) break;
+          const id = String(r.thread_id || '').trim();
+          if (!id || seen.has(id)) continue;
 
-        let worktreePath = '';
-        let isSubagent = false;
-        if (typeof r.payload_json === 'string' && r.payload_json) {
-          try {
-            const payload = JSON.parse(r.payload_json) as {
-              worktreePath?: string;
-              lineage?: { relationshipToParent?: string };
-            };
-            if (payload.lineage?.relationshipToParent === 'subagent') {
-              isSubagent = true;
-            }
-            if (typeof payload.worktreePath === 'string') {
-              worktreePath = payload.worktreePath.trim();
-            }
-          } catch {}
+          let worktreePath = '';
+          let isSubagent = false;
+          if (typeof r.payload_json === 'string' && r.payload_json) {
+            try {
+              const payload = JSON.parse(r.payload_json) as {
+                worktreePath?: string;
+                lineage?: { relationshipToParent?: string };
+              };
+              if (payload.lineage?.relationshipToParent === 'subagent') {
+                isSubagent = true;
+              }
+              if (typeof payload.worktreePath === 'string') {
+                worktreePath = payload.worktreePath.trim();
+              }
+            } catch {}
+          }
+          if (isSubagent) continue;
+
+          const updatedIso = String(r.updated_at || r.created_at || '');
+          const updatedMs = Date.parse(updatedIso);
+          if (!Number.isNaN(updatedMs) && updatedMs < sinceMs) continue;
+
+          const msgCount = countMap.get(id) ?? 0;
+          const title = String(r.title || '').trim();
+          if (msgCount === 0 && !title) continue;
+
+          seen.add(id);
+          sessions.push({
+            agentType: 't3_code',
+            externalId: id,
+            filePath: dbPath,
+            projectCwd:
+              worktreePath ||
+              (typeof r.workspace_root === 'string' ? r.workspace_root.trim() : ''),
+            title: title || `T3 Code · ${id.slice(0, 10)}`,
+            messageCount: msgCount || 1,
+            updatedAt: Number.isNaN(updatedMs)
+              ? new Date().toISOString()
+              : new Date(updatedMs).toISOString(),
+          });
         }
-        if (isSubagent) continue;
-
-        const updatedIso = String(r.updated_at || r.created_at || '');
-        const updatedMs = Date.parse(updatedIso);
-        if (!Number.isNaN(updatedMs) && updatedMs < sinceMs) continue;
-
-        const msgCount = countMap.get(id) ?? 0;
-        const title = String(r.title || '').trim();
-        if (msgCount === 0 && !title) continue;
-
-        sessions.push({
-          agentType: 't3_code',
-          externalId: id,
-          filePath: dbPath,
-          projectCwd:
-            worktreePath ||
-            (typeof r.workspace_root === 'string' ? r.workspace_root.trim() : ''),
-          title: title || `T3 Code · ${id.slice(0, 10)}`,
-          messageCount: msgCount || 1,
-          updatedAt: Number.isNaN(updatedMs)
-            ? new Date().toISOString()
-            : new Date(updatedMs).toISOString(),
-        });
-      }
-      return sessions;
-    } catch {
-      return [];
-    } finally {
-      if (conn) {
-        try {
-          await conn.close();
-        } catch {}
+      } catch {
+        // ignore unreadable db
+      } finally {
+        await conn.close().catch(() => {});
       }
     }
+
+    sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sessions.slice(0, maxSessions);
   },
   async readTurns(filePath, externalId) {
     const conn = await openExternalSqliteReadOnly(filePath);
     if (!conn) return [];
     try {
-
       const rows = (await conn.all(
         `SELECT role, payload_json, created_at
          FROM orchestration_v2_projection_messages
@@ -2333,193 +3133,128 @@ export const t3CodeAdapter: LocalSessionAdapter = {
     } catch {
       return [];
     } finally {
-      if (conn) {
-        try {
-          await conn.close();
-        } catch {}
-      }
+      await conn.close().catch(() => {});
     }
   },
 };
 
 // -----------------------------------------------------------------------------
-// 11. DeepSeek Harness Adapter (参考 Magpie dsh.go，兼容 macOS / Windows / Linux 与 zstd)
+// 11. DeepSeek Harness Adapter (与 Magpie dsh.go / frames.go / transcript_dsh.go / dshdesktop.go 对齐)
 // 路径优先级：$DSH_HOME -> <appData>/DSH NEXT/home/desktop-next-location.json
-//          -> <appData>/DSH Desktop/data-directory/state.json -> $DSH_DESKTOP_NEXT_HOME -> ~/.dsh
-// 严格过滤 parentSession / delegationDepth > 0 / origin === 'subagent' 子会话
+//          -> <appData>/DSH Desktop/data-directory/state.json -> DataElement dsh-desktop/harness
+//          -> $DSH_DESKTOP_NEXT_HOME -> ~/.dsh
+// 兼容 Node 20.19 打包环境（fzstd 逐帧解压）与 Node 22+ 原生 zstd、半写入尾帧容错、
+// 子会话过滤（delegationDepth > 0 / origin === 'subagent'，保留用户 fork 会话）与上下文压缩事件去重
 // -----------------------------------------------------------------------------
-async function resolveDshDir(): Promise<string> {
-  if (process.env.DSH_HOME?.trim()) {
-    return expandHome(process.env.DSH_HOME);
-  }
-  const appData = getAppDataDir();
-  if (appData) {
-    try {
-      const nextRaw = await fs.readFile(
-        path.join(appData, 'DSH NEXT', 'home', 'desktop-next-location.json'),
-        'utf8'
-      );
-      const parsed = JSON.parse(nextRaw) as { home?: string };
-      if (parsed.home && path.isAbsolute(parsed.home)) {
-        return path.normalize(parsed.home);
-      }
-    } catch {}
-    try {
-      const deskRaw = await fs.readFile(
-        path.join(appData, 'DSH Desktop', 'data-directory', 'state.json'),
-        'utf8'
-      );
-      const parsed = JSON.parse(deskRaw) as { version?: number; activeHome?: string };
-      if (parsed.version === 1 && parsed.activeHome && path.isAbsolute(parsed.activeHome)) {
-        return path.normalize(parsed.activeHome);
-      }
-    } catch {}
-  }
-  if (process.env.DSH_DESKTOP_NEXT_HOME?.trim()) {
-    return expandHome(process.env.DSH_DESKTOP_NEXT_HOME);
-  }
-  return joinRuntimePath(getRuntimeHomeDir(), '.dsh');
-}
-
-const DSH_SESSION_FILE_RE = /^session(?:\.v(\d+))?\.jsonl(\.zstd)?$/;
-
-async function readDshFileText(filePath: string): Promise<string> {
-  const st = await safeStat(filePath);
-  if (!st || !st.isFile() || st.size > MAX_READ_BYTES) return '';
-  if (filePath.endsWith('.zstd')) {
-    const zstdFn = (zlib as unknown as { zstdDecompressSync?: (buf: Buffer) => Buffer })
-      .zstdDecompressSync;
-    if (typeof zstdFn !== 'function') return '';
-    try {
-      const buf = await fs.readFile(filePath);
-      return zstdFn(buf).toString('utf8');
-    } catch {
-      return '';
-    }
-  }
-  return safeReadUtf8(filePath);
-}
-
-function extractDshTurns(rows: Array<Record<string, unknown>>): {
-  title: string;
-  turns: TranscriptTurn[];
-} {
-  let title = '';
-  const turns: TranscriptTurn[] = [];
-  for (const row of rows) {
-    const evType = String(row.type || '');
-    const data = row.data as Record<string, unknown> | undefined;
-    if (!data) continue;
-
-    if (evType === 'session/title' && typeof data.title === 'string' && data.title.trim()) {
-      title = data.title.trim();
-      continue;
-    }
-
-    const tsMs = Number(row.time || 0);
-    const ts = tsMs > 0 ? new Date(tsMs > 1e12 ? tsMs : tsMs * 1000).toISOString() : undefined;
-
-    if (evType === 'user/message') {
-      const src = data.source as { kind?: string } | undefined;
-      if (src?.kind && src.kind !== 'user') continue;
-      const rawText = extractTextFromContent(data.content ?? data.text);
-      const text = cleanUserPromptNoise(rawText);
-      if (!text) continue;
-      turns.push({ index: turns.length, role: 'user', text: text.slice(0, 6000), timestamp: ts });
-      continue;
-    }
-
-    if (evType === 'assistant/message') {
-      const msg = data.message as Record<string, unknown> | undefined;
-      const text = extractTextFromContent(msg?.content ?? data.content ?? data.text);
-      if (!text) continue;
-      turns.push({
-        index: turns.length,
-        role: 'assistant',
-        text: text.slice(0, 6000),
-        timestamp: ts,
-      });
-    }
-  }
-  return { title, turns };
+function formatFirstLineTitle(raw: string): string {
+  const firstLine = raw.split('\n')[0].trim().replace(/\s+/g, ' ');
+  if (!firstLine) return '';
+  return firstLine.length > 72 ? `${firstLine.slice(0, 72)}…` : firstLine;
 }
 
 export const deepseekHarnessAdapter: LocalSessionAdapter = {
   agentType: 'deepseek_harness',
   async discover({ sinceMs, maxSessions }) {
-    const dshDir = await resolveDshDir();
-    const sessionsRoot = path.join(dshDir, 'sessions');
-    const found = await walkFiles(
-      sessionsRoot,
-      (_fp, name) => DSH_SESSION_FILE_RE.test(name),
-      4,
-      maxSessions * 3
-    );
-    if (found.length === 0) return [];
+    const dshRoots = await resolveDshCandidateDirs();
+    if (dshRoots.length === 0) return [];
 
-    const bestByDir = new Map<string, { fullPath: string; mtimeMs: number; ver: number }>();
-    for (const f of found) {
-      const dir = path.dirname(f.fullPath);
-      const m = path.basename(f.fullPath).match(DSH_SESSION_FILE_RE);
-      const ver = m?.[1] ? Number(m[1]) : 1;
-      const prev = bestByDir.get(dir);
-      if (!prev || ver > prev.ver || (ver === prev.ver && f.mtimeMs > prev.mtimeMs)) {
-        bestByDir.set(dir, { fullPath: f.fullPath, mtimeMs: f.mtimeMs, ver });
-      }
-    }
+    const allFiles = await discoverDshSessionFilesInRoots(dshRoots);
+    if (allFiles.length === 0) return [];
 
-    const candidates = Array.from(bestByDir.values()).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const recentFiles = allFiles.filter((f) => f.mtimeMs >= sinceMs);
     const sessions: DiscoveredSession[] = [];
     const seen = new Set<string>();
+    const BATCH_SIZE = 24;
 
-    for (const file of candidates) {
-      if (file.mtimeMs < sinceMs) continue;
-      if (sessions.length >= maxSessions) break;
+    for (let i = 0; i < recentFiles.length && sessions.length < maxSessions; i += BATCH_SIZE) {
+      const batch = recentFiles.slice(i, i + BATCH_SIZE);
+      const parsedBatch = await mapWithConcurrency(batch, 8, async (file) => {
+        const cacheKey = `dsh:${file.fullPath}:${file.size}`;
+        const cached = getCachedDiscoveredFile(cacheKey, file.mtimeMs);
+        if (cached.hit) return cached.session;
 
-      const raw = await readDshFileText(file.fullPath);
-      if (!raw) continue;
-      const rows = parseJsonlLines(raw);
-      if (rows.length === 0) continue;
+        // 先仅解压第 1 帧读取首行 header，快速跳过非会话文件与子 Agent 会话
+        const head = await readDshSessionHead(file.fullPath);
+        if (!head || isDshSubagentHead(head)) {
+          setCachedDiscoveredFile(cacheKey, file.mtimeMs, null);
+          return null;
+        }
 
-      const head = rows[0];
-      if (
-        (typeof head.parentSession === 'string' && head.parentSession.trim()) ||
-        Number(head.delegationDepth || 0) > 0 ||
-        head.origin === 'subagent'
-      ) {
-        continue;
-      }
+        const { head: fullHead, parsed } = await parseDshSessionFile(file.fullPath, {
+          cleanUserText: cleanUserPromptNoise,
+        });
+        const effectiveHead = fullHead ?? head;
+        if (isDshSubagentHead(effectiveHead)) {
+          setCachedDiscoveredFile(cacheKey, file.mtimeMs, null);
+          return null;
+        }
 
-      const externalId =
-        typeof head.id === 'string' && head.id.trim()
-          ? head.id.trim()
-          : path.basename(path.dirname(file.fullPath));
-      if (seen.has(externalId)) continue;
+        const externalId =
+          effectiveHead.id || path.basename(path.dirname(file.fullPath));
+        if (parsed.turns.length === 0 && !parsed.title) {
+          setCachedDiscoveredFile(cacheKey, file.mtimeMs, null);
+          return null;
+        }
 
-      const { title, turns } = extractDshTurns(rows.slice(1));
-      if (turns.length === 0 && !title) continue;
-      seen.add(externalId);
-
-      sessions.push({
-        agentType: 'deepseek_harness',
-        externalId,
-        filePath: file.fullPath,
-        projectCwd: typeof head.cwd === 'string' ? head.cwd.trim() : '',
-        title: title || deriveTitle(turns, `DeepSeek Harness · ${externalId.slice(0, 10)}`),
-        messageCount: turns.length,
-        updatedAt: new Date(file.mtimeMs).toISOString(),
+        const updatedMs = Math.max(file.mtimeMs, parsed.lastEventMs || 0);
+        const session: DiscoveredSession = {
+          agentType: 'deepseek_harness',
+          externalId,
+          filePath: file.fullPath,
+          projectCwd: effectiveHead.cwd || '',
+          title:
+            parsed.title ||
+            formatFirstLineTitle(parsed.firstUserPrompt) ||
+            deriveTitle(parsed.turns, `DeepSeek Harness · ${externalId.slice(0, 10)}`),
+          messageCount: parsed.turns.length || 1,
+          updatedAt: new Date(updatedMs).toISOString(),
+        };
+        setCachedDiscoveredFile(cacheKey, file.mtimeMs, session);
+        return session;
       });
+
+      for (const s of parsedBatch) {
+        if (!s || seen.has(s.externalId)) continue;
+        seen.add(s.externalId);
+        sessions.push(s);
+        if (sessions.length >= maxSessions) break;
+      }
     }
 
-    return sessions;
+    sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sessions.slice(0, maxSessions);
   },
   async readTurns(filePath) {
-    const raw = await readDshFileText(filePath);
-    if (!raw) return [];
-    const rows = parseJsonlLines(raw);
-    return extractDshTurns(rows.slice(1)).turns;
+    if (!filePath) return [];
+    const { parsed } = await parseDshSessionFile(filePath, {
+      cleanUserText: cleanUserPromptNoise,
+    });
+    return parsed.turns;
   },
 };
+
+const extraAdapters = createExtraSessionAdapters({
+  safeStat,
+  isSamePath,
+  walkFiles,
+  mapWithConcurrency,
+  extractTextFromContent,
+  cleanUserPromptNoise,
+  deriveTitle,
+  getCachedDiscoveredFile,
+  setCachedDiscoveredFile,
+  openExternalSqliteReadOnly,
+  extractClaudeTurns,
+  parseJsonlLines,
+  safeReadUtf8,
+  safeReadHeadUtf8,
+});
+
+export const kimiAdapter = extraAdapters.kimi;
+export const qoderAdapter = extraAdapters.qoder;
+export const qoderCnAdapter = extraAdapters.qoder_cn;
+export const piAdapter = extraAdapters.pi;
+export const droidAdapter = extraAdapters.droid;
 
 export const LOCAL_SESSION_ADAPTERS: Record<
   Exclude<AgentSourceType, 'web_import'>,
@@ -2536,6 +3271,11 @@ export const LOCAL_SESSION_ADAPTERS: Record<
   zcode: zcodeAdapter,
   t3_code: t3CodeAdapter,
   deepseek_harness: deepseekHarnessAdapter,
+  kimi: kimiAdapter,
+  qoder: qoderAdapter,
+  qoder_cn: qoderCnAdapter,
+  pi: piAdapter,
+  droid: droidAdapter,
   cursor: cursorAdapter,
   opencode: opencodeAdapter,
   cline: clineAdapter,

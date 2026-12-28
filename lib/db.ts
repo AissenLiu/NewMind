@@ -470,7 +470,7 @@ async function ensureSchema(currentDb: NewMindDb) {
 
     CREATE TABLE IF NOT EXISTS brain_settings (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      enabled_agents_json TEXT NOT NULL DEFAULT '{"claude_code":true,"claude_desktop":true,"codex":true,"antigravity":true,"antigravity_cli":true,"workbuddy":true,"workbuddy_ai":true,"codebuddy":true,"zcode":true,"t3_code":true,"deepseek_harness":true,"cursor":true,"opencode":true,"cline":true,"web_import":true}',
+      enabled_agents_json TEXT NOT NULL DEFAULT '{"claude_code":true,"claude_desktop":true,"codex":true,"antigravity":true,"antigravity_cli":true,"workbuddy":true,"workbuddy_ai":true,"codebuddy":true,"zcode":true,"t3_code":true,"deepseek_harness":true,"kimi":true,"qoder":true,"qoder_cn":true,"pi":true,"droid":true,"cursor":true,"opencode":true,"cline":true,"web_import":true}',
       privacy_redact_enabled BOOLEAN NOT NULL DEFAULT 1,
       privacy_rules_json TEXT NOT NULL DEFAULT '{"redactPii":true,"blockedPaths":[],"blockedTags":["private","机密","no-ai"],"customTerms":[]}',
       access_policy_json TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"notes":true,"kb":true,"tasks":true,"sessions":true},"project_scope_mode":"all","project_keys":[],"egress_redact_enabled":true}',
