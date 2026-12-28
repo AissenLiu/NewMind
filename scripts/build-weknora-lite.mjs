@@ -14,9 +14,11 @@
  *   WEKNORA_REPO         默认 https://github.com/Tencent/WeKnora.git
  *   WEKNORA_OUT_DIR      默认 <repo>/.weknora-runtime
  *   WEKNORA_CACHE_DIR    默认 <repo>/.weknora-cache
- *   WEKNORA_WITH_ANYDOC  默认 1（设为 0 跳过 Rust anydoc）
- *   WEKNORA_GO_VERSION   本机无 Go>=1.26 时自动下载的 Go 版本，默认 1.26.12
- *   WEKNORA_FORCE        设为 1 强制重新编译
+ *   WEKNORA_WITH_ANYDOC     默认 1（设为 0 跳过 Rust anydoc）
+ *   WEKNORA_REQUIRE_ANYDOC  设为 1 时若 anydoc 构建/链接失败直接报错，禁止静默回退
+ *   WEKNORA_ANYDOC_TARGET   可选，覆盖 Rust anydoc 目标三元组（Windows 默认 x86_64-pc-windows-gnu）
+ *   WEKNORA_GO_VERSION      本机无 Go>=1.26 时自动下载的 Go 版本，默认 1.26.12
+ *   WEKNORA_FORCE           设为 1 强制重新编译
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -48,6 +50,7 @@ const OUT_DIR = path.resolve(
 );
 const GO_DOWNLOAD_VERSION = process.env.WEKNORA_GO_VERSION || '1.26.12';
 const WANT_ANYDOC = process.env.WEKNORA_WITH_ANYDOC !== '0';
+const REQUIRE_ANYDOC = process.env.WEKNORA_REQUIRE_ANYDOC === '1';
 const FORCE_REBUILD = process.env.WEKNORA_FORCE === '1';
 
 const IS_WIN = process.platform === 'win32';
@@ -168,6 +171,8 @@ function ensureWeKnoraSource() {
   log(`克隆 Tencent/WeKnora (${WEKNORA_VERSION}) ...`);
   run('git', [
     'clone',
+    '-c',
+    'core.autocrlf=false',
     '--depth',
     '1',
     '--branch',
@@ -186,14 +191,197 @@ function hasCargo() {
   return res.status === 0;
 }
 
+function findBashBinary() {
+  if (!IS_WIN) return 'bash';
+
+  const candidates = [
+    process.env.GIT_BASH_BIN,
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+    'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+  ].filter(Boolean);
+
+  try {
+    const execPath = execFileSync('git', ['--exec-path'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (execPath) {
+      candidates.unshift(
+        path.resolve(execPath, '..', '..', 'bin', 'bash.exe'),
+        path.resolve(execPath, '..', '..', 'usr', 'bin', 'bash.exe')
+      );
+    }
+  } catch {}
+
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return 'bash';
+}
+
+function resolveGitUsrBinDir(bashBin) {
+  if (!IS_WIN || bashBin === 'bash') return null;
+  const dir = path.dirname(bashBin);
+  const candidates = [
+    dir,
+    path.resolve(dir, '..', 'usr', 'bin'),
+  ];
+  for (const c of candidates) {
+    if (existsSync(path.join(c, 'tar.exe')) && existsSync(path.join(c, 'find.exe'))) {
+      return c;
+    }
+  }
+  return null;
+}
+
 function resolveRustTarget() {
+  if (process.env.WEKNORA_ANYDOC_TARGET?.trim()) {
+    return process.env.WEKNORA_ANYDOC_TARGET.trim();
+  }
   if (process.platform === 'darwin') {
     return process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
   }
   if (IS_WIN) {
-    return 'x86_64-pc-windows-msvc';
+    // Windows 下 Go CGO 使用 MinGW (GCC)，因此 anydoc 静态库必须采用 MinGW ABI (windows-gnu)
+    return 'x86_64-pc-windows-gnu';
   }
   return process.arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu';
+}
+
+function ensureRustTargetInstalled(target) {
+  const listRes = spawnSync('rustup', ['target', 'list', '--installed'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (listRes.status !== 0) {
+    return;
+  }
+  const installed = (listRes.stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (installed.includes(target)) {
+    return;
+  }
+  log(`未安装 Rust target ${target}，正在通过 rustup 自动安装...`);
+  run('rustup', ['target', 'add', target]);
+}
+
+function patchWeKnoraWindowsAnydocScript(scriptPath) {
+  const raw = readFileSync(scriptPath, 'utf8');
+  const normalized = raw.replace(/\r\n/g, '\n');
+  let patched = normalized;
+  if (!patched.includes('x86_64-pc-windows-gnu)')) {
+    const needle = '  x86_64-pc-windows-msvc) lib_dir=windows_amd64 ;;';
+    if (!patched.includes(needle)) {
+      throw new Error(`无法在 ${scriptPath} 中定位 Windows target 分支以启用 windows-gnu`);
+    }
+    patched = patched.replace(
+      needle,
+      `${needle}\n  x86_64-pc-windows-gnu) lib_dir=windows_amd64 ;;`
+    );
+    log('已为 WeKnora build-anydoc-lib.sh 补充 x86_64-pc-windows-gnu (MinGW ABI) 支持');
+  }
+  if (patched !== raw) {
+    writeFileSync(scriptPath, patched, 'utf8');
+  }
+}
+
+function detectWindowsNativeStaticLibs(crateDir, target, cargoEnv) {
+  const baseline = [
+    '-lntdll',
+    '-luserenv',
+    '-lws2_32',
+    '-lbcrypt',
+    '-ladvapi32',
+    '-ldbghelp',
+    '-lkernel32',
+  ];
+  const detected = [];
+  const res = spawnSync(
+    'cargo',
+    [
+      'rustc',
+      '--release',
+      '--locked',
+      '--manifest-path',
+      path.join(crateDir, 'Cargo.toml'),
+      '--target',
+      target,
+      '--lib',
+      '--',
+      '--print=native-static-libs',
+    ],
+    {
+      cwd: crateDir,
+      env: cargoEnv,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  for (const line of combined.split(/\r?\n/)) {
+    const m = /native-static-libs:\s*(.+)$/.exec(line);
+    if (!m) continue;
+    for (const token of m[1].trim().split(/\s+/)) {
+      // 仅保留 Go CGO 白名单允许的标准 -l<name> 参数，跳过 -l:foo.a 等特殊语法
+      if (/^-l[A-Za-z0-9_+-]+$/.test(token) && token !== '-lanydoc_go') {
+        detected.push(token);
+      }
+    }
+  }
+  const merged = [];
+  const seen = new Set();
+  for (const flag of [...detected, ...baseline]) {
+    if (!seen.has(flag)) {
+      seen.add(flag);
+      merged.push(flag);
+    }
+  }
+  return merged;
+}
+
+function patchAnydocGoWindowsLdflags(srcDir, target, cargoEnv) {
+  const crateDir = path.join(srcDir, 'third_party', 'anydoc-go');
+  const goFile = path.join(crateDir, 'anydoc.go');
+  if (!existsSync(goFile)) {
+    throw new Error(`未找到 anydoc Go 绑定文件: ${goFile}`);
+  }
+
+  // 移除可能残留的 MSVC anydoc_go.lib，确保 MinGW ld 仅链接 libanydoc_go.a
+  const staleMsvcLib = path.join(crateDir, 'lib', 'windows_amd64', 'anydoc_go.lib');
+  if (existsSync(staleMsvcLib)) {
+    rmSync(staleMsvcLib, { force: true });
+  }
+  const gnuArchive = path.join(crateDir, 'lib', 'windows_amd64', 'libanydoc_go.a');
+  if (!existsSync(gnuArchive)) {
+    throw new Error(`未找到编译产出的 Windows GNU anydoc 静态库: ${gnuArchive}`);
+  }
+
+  const extraLibs = detectWindowsNativeStaticLibs(crateDir, target, cargoEnv);
+  const raw = readFileSync(goFile, 'utf8');
+  const desiredLine = `#cgo windows,amd64 LDFLAGS: -L\${SRCDIR}/lib/windows_amd64 -lanydoc_go ${extraLibs.join(' ')}`;
+  const pattern = /^#cgo windows,amd64 LDFLAGS:.*$/m;
+  if (!pattern.test(raw)) {
+    throw new Error(`无法在 ${goFile} 中定位 windows,amd64 LDFLAGS 指令`);
+  }
+  const patched = raw.replace(pattern, () => desiredLine);
+  if (patched !== raw) {
+    writeFileSync(goFile, patched, 'utf8');
+  }
+  log(`已更新 Windows anydoc CGO 链接参数: ${extraLibs.join(' ')}`);
+}
+
+function withPrependedPath(baseEnv, dir, sep) {
+  if (!dir) return { ...baseEnv };
+  const next = { ...baseEnv };
+  const pathKey = Object.keys(next).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const current = next[pathKey] || '';
+  next[pathKey] = current ? `${dir}${sep}${current}` : dir;
+  return next;
 }
 
 function tryBuildAnydoc(srcDir) {
@@ -201,32 +389,58 @@ function tryBuildAnydoc(srcDir) {
     log('WEKNORA_WITH_ANYDOC=0，跳过 Rust anydoc 构建');
     return false;
   }
-  if (IS_WIN && process.env.WEKNORA_FORCE_WIN_ANYDOC !== '1') {
-    log('Windows CGO 使用 MinGW，跳过 MSVC anydoc 静态库以避免链接器冲突（可设 WEKNORA_FORCE_WIN_ANYDOC=1 强制启用）');
-    return false;
-  }
   if (!hasCargo()) {
-    log('未检测到 cargo，将回退为纯 Go Simple 解析构建（不含 anydoc）');
+    const msg = '未检测到 cargo，无法构建 Rust anydoc 进程内解析引擎';
+    if (REQUIRE_ANYDOC) {
+      throw new Error(msg);
+    }
+    log(`${msg}，将回退为纯 Go Simple 解析构建（不含 anydoc）`);
     return false;
   }
 
   const scriptPath = path.join(srcDir, 'scripts', 'build-anydoc-lib.sh');
   if (!existsSync(scriptPath)) {
-    log('WeKnora 源码中未找到 build-anydoc-lib.sh，跳过 anydoc');
+    const msg = 'WeKnora 源码中未找到 build-anydoc-lib.sh';
+    if (REQUIRE_ANYDOC) {
+      throw new Error(msg);
+    }
+    log(`${msg}，跳过 anydoc`);
     return false;
   }
 
+  const target = resolveRustTarget();
+  const isWinGnu = IS_WIN && target.endsWith('-windows-gnu');
+
   try {
-    log('开始构建 Rust anydoc 进程内解析引擎静态库...');
-    run('bash', [scriptPath], {
+    ensureRustTargetInstalled(target);
+    if (isWinGnu) {
+      patchWeKnoraWindowsAnydocScript(scriptPath);
+    }
+
+    const bashBin = findBashBinary();
+    const gitUsrBinDir = resolveGitUsrBinDir(bashBin);
+    const cargoEnv = {
+      ...withPrependedPath(process.env, gitUsrBinDir, ';'),
+      TARGET: target,
+      // Windows GNU 静态库关闭 thin LTO，避免 rustc 写入 .llvmbc/.llvmcmd 位码段导致 Go 1.26 链接器拒绝
+      ...(isWinGnu ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
+    };
+
+    log(`开始构建 Rust anydoc 进程内解析引擎静态库 (target=${target})...`);
+    run(bashBin, ['scripts/build-anydoc-lib.sh'], {
       cwd: srcDir,
-      env: {
-        ...process.env,
-        TARGET: resolveRustTarget(),
-      },
+      env: cargoEnv,
     });
+
+    if (isWinGnu) {
+      patchAnydocGoWindowsLdflags(srcDir, target, cargoEnv);
+    }
+
     return true;
   } catch (err) {
+    if (REQUIRE_ANYDOC) {
+      throw err;
+    }
     log(`警告：anydoc 构建失败（${err instanceof Error ? err.message : String(err)}），回退为不含 anydoc 的 Lite 构建`);
     return false;
   }
@@ -316,6 +530,9 @@ function isAlreadyBuilt() {
   if (!existsSync(manifestPath) || !existsSync(binPath)) return false;
   try {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    if (WANT_ANYDOC && !manifest.anydoc) {
+      return false;
+    }
     return (
       manifest.version === WEKNORA_VERSION &&
       manifest.platform === process.platform &&
@@ -337,6 +554,7 @@ async function main() {
   const goBin = await ensureGoBinary();
   const srcDir = ensureWeKnoraSource();
   const withAnydoc = tryBuildAnydoc(srcDir);
+  let anydocLinked = withAnydoc;
 
   const tags = withAnydoc ? 'sqlite_fts5 anydoc' : 'sqlite_fts5';
   const ldflags = getBuildLdflags(srcDir);
@@ -393,8 +611,9 @@ async function main() {
       { cwd: srcDir, env: buildEnv }
     );
   } catch (err) {
-    if (withAnydoc) {
+    if (withAnydoc && !REQUIRE_ANYDOC) {
       log(`带 anydoc 编译失败，自动回退为 sqlite_fts5 重试...`);
+      anydocLinked = false;
       run(
         goBin,
         ['build', '-tags', 'sqlite_fts5', `-ldflags=${ldflags}`, '-o', binOutPath, './cmd/server'],
@@ -439,7 +658,7 @@ async function main() {
     version: WEKNORA_VERSION,
     edition: 'lite',
     headless: true,
-    anydoc: withAnydoc,
+    anydoc: anydocLinked,
     jiebaDict: true,
     platform: process.platform,
     arch: process.arch,

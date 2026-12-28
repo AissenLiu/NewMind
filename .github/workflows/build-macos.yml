@@ -105,6 +105,8 @@ jobs:
 
       - name: 构建 WeKnora Lite 无头知识库引擎
         run: npm run kb:build-engine
+        env:
+          WEKNORA_REQUIRE_ANYDOC: '1'
 
       - name: 构建 Tauri macOS .app 包
         run: npx tauri build --bundles app --target ${{ matrix.target }} --config '{"build":{"beforeBuildCommand":""}}'
@@ -143,9 +145,14 @@ jobs:
             cp -R .weknora-runtime "$RESOURCES_DIR/weknora"
           fi
 
-          # 冒烟验证：使用内嵌便携 Node.js 直接拉起 standalone/server.js，验证 SQLite ABI、/api/license 与内置语义引擎启动
+          # 冒烟验证：使用内嵌便携 Node.js 直接拉起 standalone/server.js，验证 SQLite ABI、/api/license、内置语义引擎启动与 anydoc 离线解析能力
           if [ ! -f "$RESOURCES_DIR/weknora/dict/jieba.dict.utf8" ]; then
             echo "缺少内置 WeKnora 分词词典：$RESOURCES_DIR/weknora/dict/jieba.dict.utf8"
+            exit 1
+          fi
+          if ! node -e "const m = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); if (!m.anydoc) process.exit(1);" "$RESOURCES_DIR/weknora/manifest.json"; then
+            echo "WeKnora macOS 构建产物未编入 anydoc 离线文档解析引擎：$RESOURCES_DIR/weknora/manifest.json"
+            cat "$RESOURCES_DIR/weknora/manifest.json" || true
             exit 1
           fi
           SMOKE_DIR="/tmp/newmind-ci-smoke"
@@ -166,11 +173,16 @@ jobs:
             sleep 0.5
           done
           KB_SMOKE_OK=0
+          ANYDOC_SMOKE_OK=0
           if [ "$SMOKE_OK" -eq 1 ]; then
-            if curl -fsS -X POST http://127.0.0.1:38799/api/kb/status \
+            KB_STATUS_JSON="$(curl -fsS -X POST http://127.0.0.1:38799/api/kb/status \
               -H 'Content-Type: application/json' \
-              -d '{"action":"start"}' | grep -q '"healthy":true'; then
+              -d '{"action":"start"}' || true)"
+            if printf '%s' "$KB_STATUS_JSON" | grep -q '"healthy":true'; then
               KB_SMOKE_OK=1
+            fi
+            if printf '%s' "$KB_STATUS_JSON" | grep -q '"anydocEnabled":true'; then
+              ANYDOC_SMOKE_OK=1
             fi
             curl -sS -X POST http://127.0.0.1:38799/api/kb/status \
               -H 'Content-Type: application/json' \
@@ -179,12 +191,12 @@ jobs:
           kill -TERM "$SMOKE_PID" 2>/dev/null || true
           wait "$SMOKE_PID" 2>/dev/null || true
           rm -rf "$SMOKE_DIR"
-          if [ "$SMOKE_OK" -ne 1 ] || [ "$KB_SMOKE_OK" -ne 1 ]; then
-            echo "内嵌 Node.js / 语义引擎冒烟验证失败（SMOKE_OK=$SMOKE_OK, KB_SMOKE_OK=$KB_SMOKE_OK）："
+          if [ "$SMOKE_OK" -ne 1 ] || [ "$KB_SMOKE_OK" -ne 1 ] || [ "$ANYDOC_SMOKE_OK" -ne 1 ]; then
+            echo "内嵌 Node.js / 语义引擎 / anydoc 冒烟验证失败（SMOKE_OK=$SMOKE_OK, KB_SMOKE_OK=$KB_SMOKE_OK, ANYDOC_SMOKE_OK=$ANYDOC_SMOKE_OK）："
             cat /tmp/ci-smoke.log || true
             exit 1
           fi
-          echo "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎冒烟验活通过"
+          echo "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎 + anydoc 离线解析冒烟验活通过"
 
           # 清理可能干扰 codesign 的扩展属性
           xattr -cr "$APP_PATH"

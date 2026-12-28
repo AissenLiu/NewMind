@@ -356,7 +356,23 @@ export async function getEnrichedKnowledgeBase(kbId: string): Promise<EnrichedKn
   };
 }
 
-const ANYDOC_LOCAL_FILE_TYPES = ['pdf', 'docx', 'pptx', 'xlsx', 'epub'];
+export const ANYDOC_LOCAL_FILE_TYPES = [
+  'pdf',
+  'doc',
+  'docx',
+  'docm',
+  'ppt',
+  'pptx',
+  'pptm',
+  'xls',
+  'xlsx',
+  'xlsm',
+  'epub',
+  'rtf',
+  'odt',
+  'ods',
+  'odp',
+];
 
 /**
  * 为内置 WeKnora Lite 生成默认文档解析路由规则：

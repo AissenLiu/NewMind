@@ -37,7 +37,10 @@ import ConfirmDialog from '@/components/ConfirmDialog';
 import { openSettingsModal } from '@/components/settings/SettingsModal';
 import DocumentBatchBar from '@/components/knowledge/DocumentBatchBar';
 import DocumentCardView from '@/components/knowledge/DocumentCardView';
-import DocumentListView, { formatDocBytes } from '@/components/knowledge/DocumentListView';
+import DocumentListView, {
+  formatDocBytes,
+  formatFriendlyDocError,
+} from '@/components/knowledge/DocumentListView';
 import DocumentToolbar, {
   type DocFilterState,
   type DocSortKey,
@@ -697,7 +700,8 @@ export default function KnowledgeWorkspace() {
         if (!res.ok) throw new Error(data.error || '上传失败');
         okCount += 1;
       } catch (err) {
-        errs.push(`${file.name}: ${err instanceof Error ? err.message : '失败'}`);
+        const raw = err instanceof Error ? err.message : '上传失败';
+        errs.push(`${file.name}: ${formatFriendlyDocError(raw)}`);
       }
     }
 

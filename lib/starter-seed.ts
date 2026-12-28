@@ -580,7 +580,7 @@ export async function ensureStarterKnowledgeBaseSeeded(): Promise<boolean> {
       const [
         { wkCreateKnowledgeBase, wkCreateManualKnowledge, wkCreateTag, wkListKnowledgeBases },
         { getAllKbPermissions, getKbSettings, recordDocumentMeta, setKbPermission },
-        { syncModelsToWeKnora },
+        { ANYDOC_LOCAL_FILE_TYPES, syncModelsToWeKnora },
         { readWeKnoraManifest, resolveWeKnoraRuntimeDir },
       ] = await Promise.all([
         import('@/lib/weknora/client'),
@@ -625,7 +625,7 @@ export async function ensureStarterKnowledgeBaseSeeded(): Promise<boolean> {
       if (kbSettings.engineMode !== 'external') {
         const manifest = readWeKnoraManifest(resolveWeKnoraRuntimeDir());
         if (manifest.anydoc) {
-          parserRules = [{ file_types: ['pdf', 'docx', 'pptx', 'xlsx', 'epub'], engine: 'anydoc' }];
+          parserRules = [{ file_types: ANYDOC_LOCAL_FILE_TYPES, engine: 'anydoc' }];
         }
       }
 

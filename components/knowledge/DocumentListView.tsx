@@ -117,7 +117,32 @@ export function formatFriendlyDocError(msg?: string): string {
   if (lower.includes('econnrefused') || lower.includes('connection refused') || lower.includes('network')) {
     return '无法连接模型服务，请检查网络或服务状态';
   }
-  if (lower.includes('unsupported') || lower.includes('corrupt')) {
+  if (
+    lower.includes('ocr is required') ||
+    lower.includes('needs_ocr') ||
+    lower.includes('needs ocr') ||
+    lower.includes('no extractable text') ||
+    lower.includes('scanned_pdf')
+  ) {
+    return '该 PDF 为纯图片扫描件（不含可选中文字），当前离线模式暂不支持图片 OCR，请先转为文字版 PDF 或 Markdown 后再导入';
+  }
+  if (lower.includes('emf/wmf') || lower.includes('vector-media') || lower.includes('vector media')) {
+    return '该 Office 文档包含旧版 EMF/WMF 矢量图片，离线引擎暂不支持直接转换，请另存为 PDF 或移除矢量图后重试';
+  }
+  if (lower.includes('encrypted') || lower.includes('password')) {
+    return '该文档已加密或受密码保护，请解除密码保护后重新上传';
+  }
+  if (
+    lower.includes('resource_limit') ||
+    lower.includes('too large for the parser') ||
+    lower.includes('max_xml_nodes')
+  ) {
+    return '文档内容过大或结构过于复杂，超出本地解析上限，请拆分后导入';
+  }
+  if (lower.includes('docreader') || lower.includes('doc reader') || lower.includes('parser engine')) {
+    return '当前版本的离线文档解析组件不支持该文件，请更新到最新版本，或在设置中接入外部知识库服务';
+  }
+  if (lower.includes('unsupported') || lower.includes('corrupt') || lower.includes('malformed')) {
     return '暂不支持该文件格式或文件已损坏';
   }
   const hasChinese = /[\u4e00-\u9fa5]/.test(trimmed);

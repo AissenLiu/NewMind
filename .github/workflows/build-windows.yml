@@ -46,7 +46,7 @@ jobs:
       - name: 安装 Rust 稳定版
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc, x86_64-pc-windows-gnu
 
       - name: 安装 Go 1.26（构建 WeKnora Lite 引擎）
         uses: actions/setup-go@v5
@@ -78,6 +78,8 @@ jobs:
 
       - name: 构建 WeKnora Lite 无头知识库引擎
         run: npm run kb:build-engine
+        env:
+          WEKNORA_REQUIRE_ANYDOC: '1'
 
       # ── 7. 整理内置运行时资源、冒烟验活并构建 NSIS 安装包 ─────────────
       - name: 准备 Windows 内置运行时资源并冒烟验活
@@ -94,9 +96,13 @@ jobs:
             Copy-Item -Recurse -Force .weknora-runtime "$StageDir/weknora"
           }
 
-          # 冒烟验证：用内嵌 node.exe 启动 server.js，验证 SQLite ABI、/api/license 与内置语义引擎启动
+          # 冒烟验证：用内嵌 node.exe 启动 server.js，验证 SQLite ABI、/api/license、内置语义引擎启动与 anydoc 离线解析能力
           if (-not (Test-Path "$StageDir/weknora/dict/jieba.dict.utf8")) {
             throw "缺少内置 WeKnora 分词词典：$StageDir/weknora/dict/jieba.dict.utf8"
+          }
+          $WkManifest = Get-Content "$StageDir/weknora/manifest.json" -Raw | ConvertFrom-Json
+          if (-not $WkManifest.anydoc) {
+            throw "WeKnora Windows 构建产物未编入 anydoc 离线文档解析引擎（manifest.anydoc=$($WkManifest.anydoc)）"
           }
           $SmokeDir = Join-Path $env:TEMP "newmind-ci-smoke"
           if (Test-Path $SmokeDir) { Remove-Item -Recurse -Force $SmokeDir }
@@ -110,6 +116,7 @@ jobs:
           $proc = Start-Process -FilePath "$StageDir\runtime\node.exe" -ArgumentList "$StageDir\server\server.js" -PassThru -NoNewWindow
           $ok = $false
           $kbOk = $false
+          $anydocOk = $false
           for ($i = 0; $i -lt 30; $i++) {
             try {
               $resp = Invoke-RestMethod -Uri "http://127.0.0.1:38799/api/license" -TimeoutSec 2
@@ -121,6 +128,7 @@ jobs:
             try {
               $kbResp = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:38799/api/kb/status" -ContentType "application/json" -Body '{"action":"start"}' -TimeoutSec 30
               if ($kbResp.status.healthy) { $kbOk = $true }
+              if ($kbResp.status.anydocEnabled) { $anydocOk = $true }
             } catch {
               Write-Host "WeKnora 语义引擎启动失败: $_"
             }
@@ -130,8 +138,8 @@ jobs:
           }
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           Remove-Item $SmokeDir -Recurse -Force -ErrorAction SilentlyContinue
-          if (-not $ok -or -not $kbOk) { throw "内嵌便携 Node.js / 语义引擎冒烟验证失败 (ok=$ok, kbOk=$kbOk)" }
-          Write-Host "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎冒烟验活通过"
+          if (-not $ok -or -not $kbOk -or -not $anydocOk) { throw "内嵌便携 Node.js / 语义引擎 / anydoc 冒烟验证失败 (ok=$ok, kbOk=$kbOk, anydocOk=$anydocOk)" }
+          Write-Host "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎 + anydoc 离线解析冒烟验活通过"
 
           # 生成 Windows NSIS 临时配置，将 server / runtime / weknora 一并打进安装目录
           $ResourcesMap = @{
