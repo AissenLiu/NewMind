@@ -118,17 +118,32 @@ function extractArchive(archivePath, destDir) {
   fs.rmSync(destDir, { recursive: true, force: true });
   fs.mkdirSync(destDir, { recursive: true });
   if (process.platform === 'win32') {
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        `Expand-Archive -Path "${archivePath}" -DestinationPath "${destDir}" -Force`,
-      ],
-      { stdio: 'inherit' }
-    );
+    // 避免在 pwsh 环境中调用 Windows PowerShell 5.1 的 Expand-Archive 加载到 PS7 模块触发
+    // ExtractToDirectory(3) 重载错误且静默返回退出码 0：优先使用系统自带 bsdtar (System32\tar.exe)，
+    // 回退到 .NET 2 参数 ZipFile.ExtractToDirectory 并开启 $ErrorActionPreference = 'Stop'。
+    const winTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    if (fs.existsSync(winTar)) {
+      execFileSync(winTar, ['-xf', archivePath, '-C', destDir], { stdio: 'inherit' });
+    } else {
+      const psQuote = (p) => `'${String(p).replace(/'/g, "''")}'`;
+      execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory(${psQuote(archivePath)}, ${psQuote(destDir)})`,
+        ],
+        { stdio: 'inherit' }
+      );
+    }
   } else {
     execFileSync('unzip', ['-q', '-o', archivePath, '-d', destDir], { stdio: 'inherit' });
+  }
+
+  const extractedIndex = path.join(destDir, 'index.html');
+  if (!fs.existsSync(extractedIndex)) {
+    fs.rmSync(destDir, { recursive: true, force: true });
+    throw new Error(`解压完成但未找到 ${extractedIndex}，请检查归档文件: ${archivePath}`);
   }
 }
 
