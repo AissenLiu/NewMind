@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Database,
   LayoutList,
+  Lightbulb,
   MessageSquare,
   NotebookText,
   Plug,
@@ -16,7 +17,7 @@ import type { McpTraceLayer } from '@/lib/mcp/audit';
 import { openContextConnectModal } from '@/components/context/ContextConnectModal';
 
 export interface FlowSourceNode {
-  id: 'tasks' | 'notes' | 'kb' | 'sessions';
+  id: 'tasks' | 'notes' | 'ideas' | 'kb' | 'sessions';
   label: string;
   sublabel: string;
   count: number;
@@ -77,12 +78,14 @@ const SOURCE_HUB_X = [446, 482, 518, 554] as const;
 const SOURCE_ICONS: Record<string, typeof LayoutList> = {
   tasks: LayoutList,
   notes: NotebookText,
+  ideas: Lightbulb,
   kb: Database,
   sessions: MessageSquare,
 };
 
 export const LAYER_SHORT_LABEL: Record<McpTraceLayer, string> = {
   notes: '笔记',
+  ideas: '灵感',
   kb: '知识库',
   tasks: '待办',
   sessions: '对话',
@@ -92,6 +95,7 @@ function getDynamicAnchorX(count: number): { colX: number[]; hubX: number[] } {
   if (count <= 1) return { colX: [500], hubX: [500] };
   if (count === 2) return { colX: [250, 750], hubX: [476, 524] };
   if (count === 3) return { colX: [166.67, 500, 833.33], hubX: [462, 500, 538] };
+  if (count === 5) return { colX: [100, 300, 500, 700, 900], hubX: [428, 464, 500, 536, 572] };
   return { colX: [125, 375, 625, 875], hubX: [446, 482, 518, 554] };
 }
 
@@ -116,6 +120,11 @@ export default function ContextFlowCanvas({
   const [hoveredAgent, setHoveredAgent] = useState<number | null>(null);
   const [hoveredHub, setHoveredHub] = useState(false);
 
+  const visibleSources = sources.slice(0, 5);
+  const { colX: sourceColX, hubX: sourceHubX } = getDynamicAnchorX(
+    Math.max(1, visibleSources.length)
+  );
+  const sourceGridClass = visibleSources.length >= 5 ? 'grid-cols-5' : 'grid-cols-4';
   const visibleAgents = agents.slice(0, 4);
   const agentCount = visibleAgents.length;
   const { colX: agentColX, hubX: agentHubX } = getDynamicAnchorX(Math.max(1, agentCount));
@@ -159,8 +168,8 @@ export default function ContextFlowCanvas({
 
       <div className="relative mx-auto my-auto w-full max-w-[1000px] px-6 py-5 sm:py-7">
         {/* ==================== 第一层：上层知识来源 ==================== */}
-        <div className="grid grid-cols-4 -mx-2">
-          {sources.slice(0, 4).map((src, idx) => {
+        <div className={`grid ${sourceGridClass} -mx-2`}>
+          {visibleSources.map((src, idx) => {
             const Icon = SOURCE_ICONS[src.id] || LayoutList;
             const isTraceHit = traceLayersSet.has(src.id);
             const hitCount = activeTrace?.layerCounts?.[src.id] ?? 0;
@@ -270,9 +279,9 @@ export default function ContextFlowCanvas({
               </linearGradient>
             </defs>
 
-            {sources.slice(0, 4).map((src, idx) => {
-              const x1 = SOURCE_COL_X[idx];
-              const x2 = SOURCE_HUB_X[idx];
+            {visibleSources.map((src, idx) => {
+              const x1 = sourceColX[idx] ?? SOURCE_COL_X[idx] ?? 500;
+              const x2 = sourceHubX[idx] ?? SOURCE_HUB_X[idx] ?? 500;
               const d = `M ${x1} 0 C ${x1} 58, ${x2} 42, ${x2} 100`;
               const isTraceHit = traceLayersSet.has(src.id);
               const isHi = hoveredSource === idx || hoveredHub;
@@ -313,7 +322,7 @@ export default function ContextFlowCanvas({
           </svg>
         </div>
 
-        {/* ==================== 第二层：中央本地 AI 连接核心 ==================== */}
+        {/* ==================== 第二层：中央本地上下文核心 ==================== */}
         <div className="relative flex justify-center">
           <div
             onMouseEnter={() => setHoveredHub(true)}
@@ -335,9 +344,9 @@ export default function ContextFlowCanvas({
                 className="pointer-events-none absolute inset-x-10 top-0 h-[1px] bg-gradient-to-r from-transparent via-indigo-400/50 to-transparent"
               />
 
-              {/* 顶部 4 个汇入锚点 */}
+              {/* 顶部汇入锚点 */}
               <div className="pointer-events-none absolute -top-[4px] left-1/2 -translate-x-1/2 flex items-center gap-[30px]">
-                {sources.slice(0, 4).map((src, i) => (
+                {visibleSources.map((src, i) => (
                   <span
                     key={src.id || i}
                     className={`h-[6px] w-[6px] rounded-full ring-2 ring-[var(--surface-elevated)] ${
@@ -354,7 +363,7 @@ export default function ContextFlowCanvas({
                   </span>
                   <div className="min-w-0">
                     <div className="text-[14.5px] font-semibold tracking-[-0.02em] text-gray-900">
-                      NewMind 本地 AI 连接
+                      NewMind 本地上下文
                     </div>
                     <div className="text-[11px] text-gray-400">
                       本地资料安全汇总，随时供外部 AI 查找

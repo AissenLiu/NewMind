@@ -89,6 +89,14 @@ jobs:
           path: .weknora-runtime
           key: weknora-v0.9.1-macos-${{ matrix.arch }}-${{ hashFiles('scripts/build-weknora-lite.mjs') }}
 
+      - name: 缓存离线思维图表引擎资源
+        uses: actions/cache@v4
+        with:
+          path: |
+            public/diagram-engine
+            .drawio-cache
+          key: diagram-engine-v33.0.2-nm-wl2-${{ hashFiles('scripts/prepare-drawio-assets.mjs') }}
+
       - name: 缓存 Cargo
         uses: swatinem/rust-cache@v2
         with:
@@ -97,6 +105,9 @@ jobs:
 
       - name: 安装 npm 依赖
         run: npm ci
+
+      - name: 准备离线白板与思维引擎资源
+        run: npm run ideas:build-drawio
 
       - name: 构建 Next.js standalone 资源
         run: npm run build:desktop-web
@@ -144,6 +155,14 @@ jobs:
           fi
 
           # 冒烟验证：使用内嵌便携 Node.js 直接拉起 standalone/server.js，验证 SQLite ABI、/api/license、内置语义引擎启动与 anydoc 离线解析能力
+          if [ ! -f "$RESOURCES_DIR/server/public/diagram-engine/index.html" ]; then
+            echo "缺少离线思维图表引擎：$RESOURCES_DIR/server/public/diagram-engine/index.html"
+            exit 1
+          fi
+          if [ ! -d "$RESOURCES_DIR/server/public/sketch-assets/fonts" ]; then
+            echo "缺少本地手绘白板字体：$RESOURCES_DIR/server/public/sketch-assets/fonts"
+            exit 1
+          fi
           if [ ! -f "$RESOURCES_DIR/weknora/dict/jieba.dict.utf8" ]; then
             echo "缺少内置 WeKnora 分词词典：$RESOURCES_DIR/weknora/dict/jieba.dict.utf8"
             exit 1
@@ -172,7 +191,11 @@ jobs:
           done
           KB_SMOKE_OK=0
           ANYDOC_SMOKE_OK=0
+          IDEAS_SMOKE_OK=0
           if [ "$SMOKE_OK" -eq 1 ]; then
+            if curl -fsS http://127.0.0.1:38799/api/ideas/drawio-status | grep -q '"offlineReady":true'; then
+              IDEAS_SMOKE_OK=1
+            fi
             KB_STATUS_JSON="$(curl -fsS -X POST http://127.0.0.1:38799/api/kb/status \
               -H 'Content-Type: application/json' \
               -d '{"action":"start"}' || true)"
@@ -189,12 +212,12 @@ jobs:
           kill -TERM "$SMOKE_PID" 2>/dev/null || true
           wait "$SMOKE_PID" 2>/dev/null || true
           rm -rf "$SMOKE_DIR"
-          if [ "$SMOKE_OK" -ne 1 ] || [ "$KB_SMOKE_OK" -ne 1 ] || [ "$ANYDOC_SMOKE_OK" -ne 1 ]; then
-            echo "内嵌 Node.js / 语义引擎 / anydoc 冒烟验证失败（SMOKE_OK=$SMOKE_OK, KB_SMOKE_OK=$KB_SMOKE_OK, ANYDOC_SMOKE_OK=$ANYDOC_SMOKE_OK）："
+          if [ "$SMOKE_OK" -ne 1 ] || [ "$KB_SMOKE_OK" -ne 1 ] || [ "$ANYDOC_SMOKE_OK" -ne 1 ] || [ "$IDEAS_SMOKE_OK" -ne 1 ]; then
+            echo "内嵌 Node.js / 语义引擎 / anydoc / 离线白板冒烟验证失败（SMOKE_OK=$SMOKE_OK, KB_SMOKE_OK=$KB_SMOKE_OK, ANYDOC_SMOKE_OK=$ANYDOC_SMOKE_OK, IDEAS_SMOKE_OK=$IDEAS_SMOKE_OK）："
             cat /tmp/ci-smoke.log || true
             exit 1
           fi
-          echo "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎 + anydoc 离线解析冒烟验活通过"
+          echo "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎 + anydoc + 离线白板引擎冒烟验活通过"
 
           # 清理可能干扰 codesign 的扩展属性
           xattr -cr "$APP_PATH"

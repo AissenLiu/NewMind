@@ -24,13 +24,13 @@ const PRO_HIGHLIGHTS = [
   },
   {
     icon: Sparkles,
-    title: '本地知识库与问答',
-    desc: '导入 PDF、Office 文档与网页，快速搜索资料并基于原文回答问题',
+    title: '灵感白板（手绘 + 思维）',
+    desc: '自由手绘草图与专业架构流程图双向切换，内置对话生图与版本快照',
   },
   {
     icon: Link2,
-    title: '连接常用 AI 助手',
-    desc: '汇总待办、笔记与知识库，一键接入 Claude Code、Cursor、Codex 等工具',
+    title: '知识库与 AI 连接',
+    desc: '导入文档离线问答，并通过本地 MCP 把待办、笔记、白板与资料开放给常用 AI',
   },
   {
     icon: ShieldCheck,

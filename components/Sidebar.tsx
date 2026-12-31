@@ -5,13 +5,14 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   LayoutList,
+  Layers,
   Library,
+  Lightbulb,
   NotebookText,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
   Play,
-  Radar,
   Search,
   Settings,
 } from 'lucide-react';
@@ -45,8 +46,9 @@ type NavLink = {
 const CORE_LINKS: NavLink[] = [
   { href: '/', label: '今日待办', icon: LayoutList },
   { href: '/notes', label: '笔记', icon: NotebookText },
+  { href: '/ideas', label: '灵感', icon: Lightbulb },
   { href: '/knowledge', label: '知识库', icon: Library },
-  { href: '/context', label: 'AI 连接', icon: Radar },
+  { href: '/context', label: '上下文', icon: Layers },
 ];
 
 const SidebarPomodoroPill = memo(function SidebarPomodoroPill({
@@ -251,7 +253,7 @@ export default function Sidebar() {
           title="全局搜索与快捷操作 (⌘K)"
           className={`w-full flex items-center ${
             isCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
-          } h-8 rounded-[var(--radius-sm)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)]/75 text-[13px] text-gray-400 hover:text-gray-700 hover:border-[var(--border-control)] transition-all cursor-pointer`}
+          } h-8 rounded-[var(--radius-sm)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card)] text-[13px] text-gray-500 hover:text-gray-800 hover:border-[var(--border-control)] transition-all cursor-pointer`}
         >
           <span className="flex items-center gap-2 min-w-0">
             <Search className="h-3.5 w-3.5 shrink-0" />
@@ -285,12 +287,12 @@ export default function Sidebar() {
               } h-[34px] rounded-[var(--radius-sm)] text-[13px] tracking-[-0.005em] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-400/50 ${
                 isActive
                   ? 'bg-[var(--surface-sidebar-active)] text-gray-900 font-semibold'
-                  : 'text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
+                  : 'text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 font-medium'
               }`}
             >
               <Icon
                 className={`w-4 h-4 shrink-0 ${
-                  isActive ? 'text-gray-900 icon-active' : 'text-gray-400'
+                  isActive ? 'text-gray-900 icon-active' : 'text-gray-500'
                 }`}
               />
               {!isCollapsed && (
@@ -318,10 +320,10 @@ export default function Sidebar() {
           title={isCollapsed ? '设置' : undefined}
           className={`w-full flex items-center ${
             isCollapsed ? 'justify-center px-0' : 'px-2.5'
-          } h-[34px] rounded-[var(--radius-sm)] text-[13px] font-medium text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-colors cursor-pointer`}
+          } h-[34px] rounded-[var(--radius-sm)] text-[13px] font-medium text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-colors cursor-pointer`}
         >
           <span className="relative shrink-0">
-            <Settings className="w-4 h-4 text-gray-400" />
+            <Settings className="w-4 h-4 text-gray-500" />
             {isCollapsed && hasAppUpdate && (
               <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--apple-green)]" />
             )}

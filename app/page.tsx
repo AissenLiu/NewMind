@@ -1335,7 +1335,7 @@ export default function Home() {
                         }}
                         onDrop={(e) => void handleGroupDrop(e, group.date)}
                         className={`rounded-[var(--radius-lg)] transition-colors duration-200 ${
-                          dragOverGroupDate === group.date && dragInfoRef.current?.groupDate !== group.date
+                          dragOverGroupDate === group.date && draggedItem?.groupDate !== group.date
                             ? 'bg-[var(--surface-hover)] ring-1 ring-gray-900/20 px-3 py-2 -mx-3'
                             : highlightGroupDate === group.date
                             ? 'bg-[var(--apple-orange-soft)] ring-1 ring-[var(--apple-orange)]/30 px-3 py-2 -mx-3'

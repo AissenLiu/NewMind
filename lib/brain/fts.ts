@@ -1,7 +1,7 @@
 import { getDb } from '@/lib/db';
 import { tokenizeBilingual } from '@/lib/brain/strength';
 
-export type FtsLayer = 'notes' | 'tasks' | 'sessions';
+export type FtsLayer = 'notes' | 'tasks' | 'sessions' | 'ideas';
 
 export interface FtsHit {
   entity_id: string;
@@ -92,9 +92,10 @@ function normalizeBm25Score(bm25: number): number {
   return Math.max(0.05, Math.min(0.98, sig));
 }
 
-function tableForLayer(layer: FtsLayer): 'fts_notes' | 'fts_tasks' | 'fts_sessions' {
+function tableForLayer(layer: FtsLayer): 'fts_notes' | 'fts_tasks' | 'fts_sessions' | 'fts_ideas' {
   if (layer === 'notes') return 'fts_notes';
   if (layer === 'tasks') return 'fts_tasks';
+  if (layer === 'ideas') return 'fts_ideas';
   return 'fts_sessions';
 }
 
@@ -224,10 +225,41 @@ export async function deleteFtsSession(id: string): Promise<void> {
   await deleteFtsByEntity('sessions', id);
 }
 
+export async function upsertFtsIdea(board: {
+  id: string;
+  kind: string;
+  title: string;
+  summary_text?: string;
+}): Promise<void> {
+  const db = await getDb();
+  await deleteFtsByEntity('ideas', board.id);
+
+  const titleText = board.title || '';
+  const bodyText = (board.summary_text || '').slice(0, 12000);
+  const modeLabel = board.kind === 'sketch' ? '手绘 白板 草图 画布' : '思维 图表 流程图 架构图 脑图';
+  const searchTokens = buildBilingualSearchTokens(`${titleText} ${modeLabel} ${bodyText}`);
+
+  const res = await db.run(
+    `INSERT INTO fts_ideas (entity_id, kind, title_text, body_text, search_tokens)
+     VALUES (?, ?, ?, ?, ?)`,
+    [board.id, board.kind, titleText, bodyText, searchTokens]
+  );
+  await recordFtsRowid('ideas', board.id, res.lastID);
+}
+
+export async function deleteFtsIdea(id: string): Promise<void> {
+  await deleteFtsByEntity('ideas', id);
+}
+
 const globalForFts = globalThis as unknown as {
   __newmindFtsBackfilled?: boolean;
   __newmindFtsBackfillPromise?: Promise<void> | null;
 };
+
+export function resetFtsBackfillFlag(): void {
+  globalForFts.__newmindFtsBackfilled = false;
+  globalForFts.__newmindFtsBackfillPromise = null;
+}
 
 /**
  * 首次检测到某张业务表有数据但对应 FTS5 为空时，自动幂等回填索引（事务批处理 + 进程级零开销跳过）。
@@ -237,7 +269,7 @@ export async function ensureFtsBackfilled(): Promise<void> {
   if (globalForFts.__newmindFtsBackfillPromise) return globalForFts.__newmindFtsBackfillPromise;
   globalForFts.__newmindFtsBackfillPromise = (async () => {
     const db = await getDb();
-    const [noteMain, noteFts, taskMain, taskFts, sessMain, sessFts] =
+    const [noteMain, noteFts, taskMain, taskFts, sessMain, sessFts, ideaMain, ideaFts] =
       await Promise.all([
         db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM notes`),
         db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM fts_notes`),
@@ -245,6 +277,8 @@ export async function ensureFtsBackfilled(): Promise<void> {
         db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM fts_tasks`),
         db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM agent_sessions`),
         db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM fts_sessions`),
+        db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM idea_boards`).catch(() => ({ c: 0 })),
+        db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM fts_ideas`).catch(() => ({ c: 0 })),
       ]);
 
     await db.transaction(async () => {
@@ -338,6 +372,28 @@ export async function ensureFtsBackfilled(): Promise<void> {
           await recordFtsRowid('sessions', sid, res.lastID);
         }
       }
+
+      if ((ideaMain?.c ?? 0) > 0 && (ideaFts?.c ?? 0) === 0) {
+        await db.run(`DELETE FROM fts_rowids WHERE layer = 'ideas'`);
+        const rows = (await db.all(
+          `SELECT id, kind, title, summary_text FROM idea_boards`
+        )) as Array<{ id: string; kind: string; title: string; summary_text: string }>;
+        for (const r of rows) {
+          const bid = String(r.id);
+          const kind = String(r.kind || 'sketch');
+          const titleText = String(r.title || '');
+          const bodyText = String(r.summary_text || '').slice(0, 12000);
+          const modeLabel =
+            kind === 'sketch' ? '手绘 白板 草图 画布' : '思维 图表 流程图 架构图 脑图';
+          const searchTokens = buildBilingualSearchTokens(`${titleText} ${modeLabel} ${bodyText}`);
+          const res = await db.run(
+            `INSERT INTO fts_ideas (entity_id, kind, title_text, body_text, search_tokens)
+             VALUES (?, ?, ?, ?, ?)`,
+            [bid, kind, titleText, bodyText, searchTokens]
+          );
+          await recordFtsRowid('ideas', bid, res.lastID);
+        }
+      }
     });
     globalForFts.__newmindFtsBackfilled = true;
   })().catch(() => {
@@ -360,12 +416,7 @@ export async function searchFtsLayer(
   }
   const db = await getDb();
   const limit = Math.min(60, Math.max(1, options?.limit ?? 20));
-  const table =
-    layer === 'notes'
-      ? 'fts_notes'
-      : layer === 'tasks'
-      ? 'fts_tasks'
-      : 'fts_sessions';
+  const table = tableForLayer(layer);
 
   const qLower = query.trim().toLowerCase();
   const checkExact = qLower.length >= 2;
@@ -378,6 +429,9 @@ export async function searchFtsLayer(
       if (layer === 'notes') {
         exactExpr = `(instr(lower(title_text), ?) > 0 OR instr(lower(body_text), ?) > 0 OR instr(lower(tags_text), ?) > 0)`;
         params.push(qLower, qLower, qLower);
+      } else if (layer === 'ideas') {
+        exactExpr = `(instr(lower(title_text), ?) > 0 OR instr(lower(body_text), ?) > 0)`;
+        params.push(qLower, qLower);
       } else if (layer === 'tasks') {
         exactExpr = `(instr(lower(body_text), ?) > 0)`;
         params.push(qLower);

@@ -23,7 +23,7 @@ const themeInitScript = `
 
 export const metadata: Metadata = {
   title: 'NewMind — 本地个人工作台',
-  description: '本地优先的个人工作台，整合今日待办、笔记、知识库与 AI 连接。',
+  description: '本地优先的个人工作台，整合今日待办、笔记、灵感白板、知识库与上下文。',
   icons: {
     icon: '/icons/app-icon.svg',
   },

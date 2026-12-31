@@ -112,7 +112,7 @@ export default function KnowledgePageClient() {
       <div className="relative h-full w-full">
         <ProLicenseGate
           title="激活本地知识库与 AI 资料问答"
-          description="专为本地优先打造的个人资料库。一次买断离线激活，同步解锁笔记、本地知识库与 AI 连接全套能力。"
+          description="专为本地优先打造的个人资料库。一次买断离线激活，同步解锁笔记、本地知识库与上下文全套能力。"
           highlights={KB_PRO_HIGHLIGHTS}
           onActivated={(next) => setLicense(next)}
         />

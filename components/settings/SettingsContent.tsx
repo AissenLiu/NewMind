@@ -221,7 +221,10 @@ export default function SettingsContent({
         valid?: boolean;
         dbSizeBytes?: number;
         assetsCount?: number;
-        manifest?: { createdAt?: string; counts?: { tasks?: number; notes?: number; sessions?: number } };
+        manifest?: {
+          createdAt?: string;
+          counts?: { tasks?: number; notes?: number; ideas?: number; sessions?: number };
+        };
         error?: string;
       };
       if (!res.ok || !data.valid) {
@@ -230,7 +233,9 @@ export default function SettingsContent({
       const kbSize = Math.max(1, Math.round((data.dbSizeBytes || 0) / 1024));
       const counts = data.manifest?.counts;
       const countText = counts
-        ? `待办 ${counts.tasks ?? 0} 条 · 笔记 ${counts.notes ?? 0} 篇 · 会话 ${counts.sessions ?? 0} 条`
+        ? `待办 ${counts.tasks ?? 0} 条 · 笔记 ${counts.notes ?? 0} 篇${
+            counts.ideas !== undefined ? ` · 灵感 ${counts.ideas} 张` : ''
+          } · 会话 ${counts.sessions ?? 0} 条`
         : `数据库 ${kbSize} KB`;
       setPendingRestore({
         file,
@@ -344,7 +349,7 @@ export default function SettingsContent({
                     NewMind Pro 授权
                   </h2>
                   <p className="text-[12px] text-gray-400 mt-0.5">
-                    一次购买永久使用，无需联网验证，解锁全部笔记、知识库与 AI 连接功能
+                    一次购买永久使用，无需联网验证，解锁全部笔记、知识库与上下文功能
                   </p>
                 </div>
                 {licenseStatus?.licensed ? (
@@ -547,7 +552,7 @@ export default function SettingsContent({
         open={confirmUnbindOpen}
         title="确定在本机解绑激活码？"
         description="解绑后本机将退回免费状态（笔记与知识库仍可导出）。如需恢复，可随时重新输入激活码。"
-        confirmText="确认解绑"
+        confirmLabel="确认解绑"
         destructive
         busy={licenseBusy}
         onCancel={() => {
@@ -560,7 +565,7 @@ export default function SettingsContent({
         open={Boolean(pendingRestore)}
         title="确定从备份恢复本地数据？"
         description={pendingRestore?.summary || ''}
-        confirmText="确认覆盖恢复"
+        confirmLabel="确认覆盖恢复"
         destructive
         busy={restoringBackup}
         onCancel={() => {

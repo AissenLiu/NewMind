@@ -87,7 +87,7 @@ export async function fetchJsonCached<T>(
     }
   }
 
-  const promise = (async () => {
+  const run = async (): Promise<T | null> => {
     try {
       const res = await fetch(url);
       if (!res.ok) return null;
@@ -103,8 +103,9 @@ export async function fetchJsonCached<T>(
         inflightStore.delete(url);
       }
     }
-  })();
+  };
 
+  const promise = run();
   inflightStore.set(url, promise);
   return promise;
 }

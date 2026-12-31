@@ -33,6 +33,7 @@ export interface BackupManifest {
     tasks: number;
     notes: number;
     sessions: number;
+    ideas?: number;
   };
 }
 
@@ -57,10 +58,11 @@ export async function createConsistentBackupZip(): Promise<{
     // 原子化一致性整库快照：自动合并 WAL 日志并压缩碎片，安全无锁冲突
     await db.exec(`VACUUM INTO '${escapeSqlString(snapshotPath)}'`);
 
-    const [tasksRow, notesRow, sessRow] = await Promise.all([
+    const [tasksRow, notesRow, sessRow, ideasRow] = await Promise.all([
       db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM tasks`),
       db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM notes`),
       db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM agent_sessions`),
+      db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM idea_boards`).catch(() => ({ c: 0 })),
     ]);
 
     const dbBytes = fs.readFileSync(snapshotPath);
@@ -94,6 +96,7 @@ export async function createConsistentBackupZip(): Promise<{
         tasks: Number(tasksRow?.c ?? 0),
         notes: Number(notesRow?.c ?? 0),
         sessions: Number(sessRow?.c ?? 0),
+        ideas: Number(ideasRow?.c ?? 0),
       },
     };
     files['manifest.json'] = new TextEncoder().encode(JSON.stringify(manifest, null, 2));
@@ -331,7 +334,7 @@ export async function restoreBackupZip(zipBytes: Uint8Array): Promise<{
       restoredAssets++;
     }
 
-    // 失效全量内存缓存并重新初始化连接与 Schema
+    // 失效全量内存缓存与一次性回填/种子标记，并重新初始化连接与 Schema
     bumpDomainVersion(
       'license',
       'settings',
@@ -340,10 +343,19 @@ export async function restoreBackupZip(zipBytes: Uint8Array): Promise<{
       'kb',
       'tasks',
       'notes',
+      'ideas',
       'brain',
       'sessions',
       'mcp'
     );
+    try {
+      const [{ resetFtsBackfillFlag }, { resetStarterSeedMemoryFlags }] = await Promise.all([
+        import('@/lib/brain/fts'),
+        import('@/lib/starter-seed'),
+      ]);
+      resetFtsBackfillFlag();
+      resetStarterSeedMemoryFlags();
+    } catch {}
     await getDb();
 
     return {

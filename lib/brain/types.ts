@@ -1,6 +1,6 @@
 import type { PrivacyRulesConfig } from '@/lib/brain/privacy';
 
-export type BrainLayer = 'tasks' | 'notes' | 'kb' | 'sessions';
+export type BrainLayer = 'tasks' | 'notes' | 'kb' | 'sessions' | 'ideas';
 
 export type FreshnessStatus = 'fresh' | 'aging' | 'stale';
 

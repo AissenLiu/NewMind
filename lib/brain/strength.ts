@@ -59,15 +59,25 @@ export function evaluateLayerFreshness(params: {
     notes: { halfLifeDays: 60, agingDays: 60, staleDays: 180 },
     kb: { halfLifeDays: 90, agingDays: 90, staleDays: 270 },
     sessions: { halfLifeDays: 21, agingDays: 21, staleDays: 60 },
+    ideas: { halfLifeDays: 60, agingDays: 60, staleDays: 180 },
   };
   const cfg = thresholds[params.layer];
+
+  const layerNoun =
+    params.layer === 'notes'
+      ? '笔记'
+      : params.layer === 'kb'
+      ? '文档'
+      : params.layer === 'ideas'
+      ? '白板'
+      : '对话';
 
   if (ageDays >= cfg.staleDays) {
     return {
       status: 'stale',
       age_days: ageDays,
       half_life_days: cfg.halfLifeDays,
-      warning: `该${params.layer === 'notes' ? '笔记' : params.layer === 'kb' ? '文档' : '对话'}距今 ${ageDays} 天，可能已过时`,
+      warning: `该${layerNoun}距今 ${ageDays} 天，可能已过时`,
     };
   }
   if (ageDays >= cfg.agingDays) {

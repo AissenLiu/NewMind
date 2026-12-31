@@ -15,13 +15,14 @@ import type {
   McpWriteMode,
 } from '@/lib/brain/types';
 
-export const ALL_BRAIN_LAYERS: BrainLayer[] = ['sessions', 'notes', 'kb', 'tasks'];
+export const ALL_BRAIN_LAYERS: BrainLayer[] = ['sessions', 'notes', 'kb', 'tasks', 'ideas'];
 
 export const LAYER_DISPLAY_NAME: Record<BrainLayer, string> = {
   notes: '笔记',
   kb: '知识库',
   tasks: '待办',
   sessions: 'AI 对话',
+  ideas: '灵感白板',
 };
 
 export const DEFAULT_MCP_ACCESS_POLICY: McpAccessPolicy = {
@@ -32,6 +33,7 @@ export const DEFAULT_MCP_ACCESS_POLICY: McpAccessPolicy = {
     kb: true,
     tasks: true,
     sessions: true,
+    ideas: true,
   },
   project_scope_mode: 'all',
   project_keys: [],
@@ -66,6 +68,7 @@ export function normalizeMcpAccessPolicy(raw: unknown): McpAccessPolicy {
     kb: rawLayers.kb !== false,
     tasks: rawLayers.tasks !== false,
     sessions: rawLayers.sessions !== false,
+    ideas: rawLayers.ideas !== false,
   };
 
   const projectKeys = Array.isArray(obj.project_keys)

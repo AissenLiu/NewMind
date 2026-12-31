@@ -2,6 +2,7 @@ import { getDb } from '@/lib/db';
 import { getOrComputeCached } from '@/lib/cache';
 import { getLicenseStatus } from '@/lib/license';
 import { getNote, listNotes } from '@/lib/services/notes';
+import { getIdeaBoard, listIdeaBoards } from '@/lib/services/ideas';
 import { getTask, listTasks } from '@/lib/services/tasks';
 import { parseSubtasks } from '@/lib/taskTypes';
 import {
@@ -83,20 +84,25 @@ const LAYER_LABELS: Record<BrainLayer, string> = {
   notes: '笔记',
   kb: '知识库',
   sessions: 'AI 对话',
+  ideas: '灵感白板',
 };
 
-const ALL_LAYERS: BrainLayer[] = ['sessions', 'notes', 'kb', 'tasks'];
+const ALL_LAYERS: BrainLayer[] = ['sessions', 'notes', 'kb', 'tasks', 'ideas'];
 
 type IntentHint =
   | 'working_state'
   | 'procedural'
   | 'external_doc'
   | 'personal_note'
+  | 'idea_board'
   | 'session_trace'
   | 'balanced';
 
 function detectIntentHint(query: string): IntentHint {
   const q = query.toLowerCase();
+  if (/白板|手绘|草图|架构图|流程图|时序图|脑图|思维图|四象限|excalidraw|drawio|diagram|sketch/.test(q)) {
+    return 'idea_board';
+  }
   if (/今天|待办|任务|计划|截止|todo/.test(q)) return 'working_state';
   if (/怎么|步骤|流程|部署|打包|排错|checklist|sop|命令|脚本/.test(q)) return 'procedural';
   if (/文档|pdf|规范|手册|api|参考|论文|合同|制度/.test(q)) return 'external_doc';
@@ -296,7 +302,7 @@ async function recallContextUncached(params: {
 
   const upgradeHint =
     !proActive && requestedLayers.some((l) => l !== 'tasks')
-      ? '笔记、本地知识库与 AI 对话需要激活 NewMind Pro，当前仅返回待办结果。开启 14 天试用或激活 Pro 后即可解锁完整搜索。'
+      ? '笔记、灵感白板、本地知识库与 AI 对话需要激活 NewMind Pro，当前仅返回待办结果。开启 14 天试用或激活 Pro 后即可解锁完整搜索。'
       : undefined;
 
   const matchedProject = proActive ? await resolveMatchedProject(params.project, query) : null;
@@ -1042,6 +1048,90 @@ async function recallContextUncached(params: {
               if (sessAdded >= Math.min(limit, 10)) break;
             }
           }
+        } else if (layer === 'ideas') {
+          if (query) {
+            const ftsHits = await searchFtsLayer('ideas', query, { limit: Math.max(12, limit) });
+            if (ftsHits.length > 0) usedFts5 = true;
+            const boards = await Promise.all(
+              ftsHits.slice(0, limit).map(async (h) => ({
+                hit: h,
+                board: await getIdeaBoard(h.entity_id),
+              }))
+            );
+            for (const { hit, board } of boards) {
+              if (!board) continue;
+              if (!inDateRange(board.updated_at, dateFrom, dateTo)) continue;
+              const modeLabel = board.kind === 'sketch' ? '手绘' : '思维';
+              items.push({
+                layer: 'ideas',
+                layer_label: LAYER_LABELS.ideas,
+                id: board.id,
+                kind: board.kind,
+                title: `[${modeLabel}] ${board.title}`,
+                snippet: (board.summary_text || `${modeLabel}白板 · 版本 v${board.version}`).slice(0, maxSnippetLen),
+                score: Math.min(
+                  1,
+                  hit.score *
+                    (intentHint === 'idea_board'
+                      ? 1.12
+                      : intentHint === 'personal_note'
+                      ? 1.05
+                      : 0.96)
+                ),
+                authority: 0.78,
+                open_url: buildOpenUrl(
+                  `/ideas?mode=${board.kind}&id=${encodeURIComponent(board.id)}`,
+                  origin
+                ),
+                citation: {
+                  cite_key: `[L5-${items.length + 1}]`,
+                  source_layer: 'ideas',
+                  origin_title: board.title,
+                  engine: 'sqlite_fts5',
+                },
+                meta: {
+                  kind: board.kind,
+                  mode_label: modeLabel,
+                  version: board.version,
+                  is_pinned: board.is_pinned,
+                },
+                updated_at: board.updated_at,
+              });
+            }
+          } else {
+            const boards = await listIdeaBoards({ limit: Math.min(limit, 12) });
+            for (const board of boards) {
+              if (!inDateRange(board.updated_at, dateFrom, dateTo)) continue;
+              const modeLabel = board.kind === 'sketch' ? '手绘' : '思维';
+              items.push({
+                layer: 'ideas',
+                layer_label: LAYER_LABELS.ideas,
+                id: board.id,
+                kind: board.kind,
+                title: `[${modeLabel}] ${board.title}`,
+                snippet: (board.summary_text || `${modeLabel}白板 · 版本 v${board.version}`).slice(0, maxSnippetLen),
+                score: board.is_pinned ? 0.56 : dateFrom || dateTo ? 0.65 : 0.36,
+                authority: 0.72,
+                open_url: buildOpenUrl(
+                  `/ideas?mode=${board.kind}&id=${encodeURIComponent(board.id)}`,
+                  origin
+                ),
+                citation: {
+                  cite_key: `[L5-${items.length + 1}]`,
+                  source_layer: 'ideas',
+                  origin_title: board.title,
+                  engine: 'hot_sqlite',
+                },
+                meta: {
+                  kind: board.kind,
+                  mode_label: modeLabel,
+                  version: board.version,
+                  is_pinned: board.is_pinned,
+                },
+                updated_at: board.updated_at,
+              });
+            }
+          }
         }
       } catch (err) {
         console.warn(`[brain/recall] 层级 ${layer} 召回异常:`, err);
@@ -1180,7 +1270,7 @@ export async function readContextItem(params: {
 
   if (enforcePolicy && policy) {
     if (!policy.mcp_enabled) {
-      throw new Error('外部 AI 访问已在「AI 连接 → 访问权限」中暂停');
+      throw new Error('外部 AI 访问已在「上下文 → 权限与隐私」中暂停');
     }
     if (!isLayerAllowed(params.layer, policy)) {
       throw new Error(`「${LAYER_DISPLAY_NAME[params.layer]}」已禁止外部 AI 访问`);
@@ -1272,6 +1362,26 @@ export async function readContextItem(params: {
     };
   }
 
+  if (params.layer === 'ideas') {
+    const board = await getIdeaBoard(params.id);
+    if (!board) throw new Error('未找到对应的灵感白板');
+    return {
+      layer: 'ideas',
+      open_url: buildOpenUrl(
+        `/ideas?mode=${board.kind}&id=${encodeURIComponent(board.id)}`,
+        params.origin
+      ),
+      item: enforcePolicy
+        ? {
+            ...board,
+            title: redactOut(board.title),
+            summary_text: redactOut(board.summary_text),
+            content: redactOut(board.content),
+          }
+        : board,
+    };
+  }
+
   if (params.layer === 'tasks') {
     const task = await getTask(params.id);
     if (!task) throw new Error('未找到对应的待办任务');
@@ -1347,6 +1457,14 @@ export async function getWorkingState(options?: {
     subtasks: string[];
   }>;
   pinned_notes: Array<{ id: string; title: string; excerpt: string }>;
+  pinned_ideas: Array<{
+    id: string;
+    kind: 'sketch' | 'diagram';
+    mode_label: string;
+    title: string;
+    summary: string;
+    open_url: string;
+  }>;
   recent_sessions: Array<{
     id: string;
     agent_type: string;
@@ -1363,11 +1481,12 @@ export async function getWorkingState(options?: {
   const policy = brainSettings?.access_policy ?? null;
 
   if (enforcePolicy && policy && !policy.mcp_enabled) {
-    throw new Error('外部 AI 访问已在「AI 连接 → 访问权限」中暂停');
+    throw new Error('外部 AI 访问已在「上下文 → 权限与隐私」中暂停');
   }
 
   const allowTasks = !enforcePolicy || !policy || isLayerAllowed('tasks', policy);
   const allowNotes = !enforcePolicy || !policy || isLayerAllowed('notes', policy);
+  const allowIdeas = !enforcePolicy || !policy || isLayerAllowed('ideas', policy);
   const allowSessions = !enforcePolicy || !policy || isLayerAllowed('sessions', policy);
 
   const redactOut = (text: string) =>
@@ -1385,6 +1504,14 @@ export async function getWorkingState(options?: {
   ]);
 
   let pinnedNotes: Array<{ id: string; title: string; excerpt: string }> = [];
+  let pinnedIdeas: Array<{
+    id: string;
+    kind: 'sketch' | 'diagram';
+    mode_label: string;
+    title: string;
+    summary: string;
+    open_url: string;
+  }> = [];
   let recentSessions: Array<{
     id: string;
     agent_type: string;
@@ -1395,8 +1522,9 @@ export async function getWorkingState(options?: {
 
   if (license.active) {
     const matchedProject = await resolveMatchedProject(options?.project);
-    const [notesList, sessList] = await Promise.all([
+    const [notesList, ideasList, sessList] = await Promise.all([
       allowNotes ? listNotes({ pinnedOnly: true, limit: 5 }) : Promise.resolve([]),
+      allowIdeas ? listIdeaBoards({ limit: 8 }).catch(() => []) : Promise.resolve([]),
       allowSessions
         ? listAgentSessions({
             projectKey: matchedProject?.project_key || 'all',
@@ -1416,6 +1544,17 @@ export async function getWorkingState(options?: {
         title: redactOut(n.title),
         excerpt: redactOut((n.content || '').slice(0, 220)),
       }));
+
+    const pinnedOnlyIdeas = ideasList.filter((b) => b.is_pinned);
+    const pickedIdeas = (pinnedOnlyIdeas.length > 0 ? pinnedOnlyIdeas : ideasList).slice(0, 5);
+    pinnedIdeas = pickedIdeas.map((b) => ({
+      id: b.id,
+      kind: b.kind,
+      mode_label: b.kind === 'sketch' ? '手绘' : '思维',
+      title: redactOut(b.title),
+      summary: redactOut((b.summary_text || '').slice(0, 180)),
+      open_url: buildOpenUrl(`/ideas?mode=${b.kind}&id=${encodeURIComponent(b.id)}`),
+    }));
 
     recentSessions = sessList
       .filter((s) =>
@@ -1445,6 +1584,7 @@ export async function getWorkingState(options?: {
       subtasks: t.subtasks.filter((s) => !s.completed).map((s) => redactOut(s.text)),
     })),
     pinned_notes: pinnedNotes,
+    pinned_ideas: pinnedIdeas,
     recent_sessions: recentSessions,
   };
 }

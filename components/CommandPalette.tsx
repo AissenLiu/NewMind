@@ -6,12 +6,13 @@ import {
   ArrowRight,
   Check,
   LayoutList,
+  Layers,
   Library,
+  Lightbulb,
   Loader2,
   NotebookText,
   Plug,
   Plus,
-  Radar,
   RefreshCw,
   Search,
   Settings,
@@ -45,6 +46,7 @@ type QuickAction = {
 
 const LAYER_BADGE: Record<BrainLayer, string> = {
   notes: '笔记',
+  ideas: '灵感',
   kb: '知识库',
   tasks: '待办',
   sessions: '对话',
@@ -62,6 +64,8 @@ function layerToRoute(item: RecallResultItem): string {
   switch (item.layer) {
     case 'notes':
       return `/notes?noteId=${encodeURIComponent(item.id)}`;
+    case 'ideas':
+      return `/ideas?mode=${item.kind === 'diagram' ? 'diagram' : 'sketch'}&id=${encodeURIComponent(item.id)}`;
     case 'kb':
       return `/knowledge?docId=${encodeURIComponent(item.id)}`;
     case 'tasks':
@@ -229,6 +233,17 @@ export default function CommandPalette() {
         },
       },
       {
+        id: 'go_ideas',
+        label: '前往灵感',
+        hint: '手绘白板与思维图表',
+        icon: Lightbulb,
+        keywords: '灵感 白板 手绘 思维 流程图 架构图 草图 画布 ideas',
+        run: () => {
+          router.push('/ideas');
+          closeAndMinimizeFocus();
+        },
+      },
+      {
         id: 'go_kb',
         label: '前往知识库',
         hint: '本地资料阅读与智能问答',
@@ -241,10 +256,10 @@ export default function CommandPalette() {
       },
       {
         id: 'go_context',
-        label: '前往 AI 连接',
-        hint: '查看外部 AI 连接状态与权限',
-        icon: Radar,
-        keywords: 'ai 连接 上下文 context mcp',
+        label: '前往上下文',
+        hint: '查看本地上下文与外部 AI 权限',
+        icon: Layers,
+        keywords: '上下文 context ai 连接 mcp',
         run: () => {
           router.push('/context');
           closeAndMinimizeFocus();
@@ -396,7 +411,7 @@ export default function CommandPalette() {
                     executeSelected();
                   }
                 }}
-                placeholder="搜索待办、笔记、知识库，或输入操作..."
+                placeholder="搜索待办、笔记、灵感、知识库，或输入操作..."
                 className="flex-1 bg-transparent text-[14px] text-gray-900 placeholder:text-gray-400 focus:outline-none"
               />
               <kbd className="rounded-[var(--radius-xs)] border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-gray-400">

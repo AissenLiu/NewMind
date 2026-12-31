@@ -28,7 +28,7 @@ export async function GET(request: Request) {
     const payload = await getOrComputeCached({
       key: `api:brain:overview:${wantPreview ? 'preview' : 'std'}`,
       ttlMs: 4_000,
-      domains: ['license', 'brain_settings', 'brain', 'sessions', 'tasks', 'notes', 'kb', 'mcp'],
+      domains: ['license', 'brain_settings', 'brain', 'sessions', 'tasks', 'notes', 'ideas', 'kb', 'mcp'],
       loader: async () => {
         const [db, license, settings] = await Promise.all([
           getDb(),
@@ -50,6 +50,7 @@ export async function GET(request: Request) {
       recentMcpLogs,
       tasksCountRow,
       notesCountRow,
+      ideasCountRow,
       kbCountRow,
       kbDocsCountRow,
     ] = await Promise.all([
@@ -116,6 +117,7 @@ export async function GET(request: Request) {
       ),
       db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM tasks WHERE completed = 0`),
       db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM notes`),
+      db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM idea_boards`).catch(() => ({ count: 0 })),
       db.get<{ count: number }>(
         `SELECT COUNT(*) AS count FROM kb_permissions WHERE kb_role = 'user' AND is_hidden_in_ui = 0`
       ),
@@ -337,6 +339,7 @@ export async function GET(request: Request) {
             projectsCount: projects.length,
             activeTasks: Number(tasksCountRow?.count || 0),
             notesTotal: Number(notesCountRow?.count || 0),
+            ideasTotal: Number(ideasCountRow?.count || 0),
             kbTotal: Number(kbCountRow?.count || 0),
             kbDocsTotal: Number(kbDocsCountRow?.count || 0),
           },
@@ -362,7 +365,7 @@ export async function GET(request: Request) {
     return NextResponse.json(payload);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : '加载 AI 连接状态失败' },
+      { error: err instanceof Error ? err.message : '加载上下文状态失败' },
       { status: 500 }
     );
   }

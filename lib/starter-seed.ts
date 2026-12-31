@@ -7,6 +7,10 @@ import { formatTaskGroupDate } from '@/lib/taskDates';
 import { serializeSubtasks, type SubtaskItem } from '@/lib/taskTypes';
 import { countNoteWords, extractNoteTags } from '@/lib/notes';
 import { buildBilingualSearchTokens } from '@/lib/brain/fts';
+import {
+  ensureStarterIdeasSeeded,
+  resetStarterIdeasSeedFlag,
+} from '@/lib/services/ideas';
 
 const STARTER_WORKSPACE_MIGRATION_KEY = 'seed_starter_workspace_v1';
 const STARTER_KB_MIGRATION_KEY = 'seed_starter_kb_v1';
@@ -24,6 +28,7 @@ export function resetStarterSeedMemoryFlags(): void {
   starterWorkspacePromise = null;
   starterKbChecked = false;
   starterKbPromise = null;
+  resetStarterIdeasSeedFlag();
 }
 
 type StarterTaskSpec = {
@@ -42,6 +47,7 @@ const STARTER_TASKS: StarterTaskSpec[] = [
     subtasks: [
       { text: '点击左侧圆圈勾选完成，或右键开启番茄专注' },
       { text: '前往「笔记」阅读《欢迎使用 NewMind》示例笔记' },
+      { text: '前往「灵感」体验手绘白板与思维图表演示' },
       { text: '进入「知识库」查看示例文档与本地检索体验' },
     ],
   },
@@ -134,7 +140,7 @@ const STARTER_WORKFLOW_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="840
   <rect x="658" y="98" width="28" height="28" rx="8" fill="#f5f3ff"/>
   <circle cx="672" cy="112" r="5.5" stroke="#8b5cf6" stroke-width="1.8"/>
   <circle cx="672" cy="112" r="2" fill="#8b5cf6"/>
-  <text x="658" y="148" fill="#0f172a" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13.5" font-weight="600">AI 连接 (MCP)</text>
+  <text x="658" y="148" fill="#0f172a" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13.5" font-weight="600">上下文 (MCP)</text>
   <text x="658" y="167" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="11">Claude Code · Cursor</text>
   <text x="658" y="183" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="10.5">权限可控 · 隐私自动脱敏</text>
 </svg>
@@ -208,7 +214,7 @@ const STARTER_NOTES: Array<{
 | --- | --- | --- |
 | **斜杠命令菜单** | 空白行输入 \`/\` | 快速插入标题、待办、列表、引用、分割线、图片、表格、代码块 |
 | **悬浮格式栏** | 选中任意文本 | 快捷切换粗体、斜体、删除线、高亮、行内代码、超链接与块类型 |
-| **全局搜索切换** | \`⌘K\` / \`Ctrl+K\` | 秒级检索全部待办、笔记、标签与知识库 |
+| **全局搜索切换** | \`⌘K\` / \`Ctrl+K\` | 秒级检索全部待办、笔记、灵感白板、标签与知识库 |
 | **专注打字模式** | 持续输入正文 | 自动淡出顶部与边缘干扰元素，安静沉浸写作 |
 
 ---
@@ -310,8 +316,8 @@ NewMind 是一款本地优先（Local-First）的个人工作台，将日常执�
 ## 3. 推荐的日常使用节奏
 
 1. **早上**：在「今日待办」确认今天最重要的 3 件事，用子任务拆解复杂任务。
-2. **白天**：在「笔记」中快速记录想法、会议纪要与草稿；参考文档与长资料统一拖进「知识库」。
-3. **需要 AI 帮忙时**：在知识库里直接提问查原文，或通过「AI 连接」让 Claude Code / Cursor 直接检索你授权的笔记与资料。
+2. **白天**：在「笔记」中快速记录想法、会议纪要与草稿；在「灵感」中用手绘白板与思维图表梳理结构；参考文档与长资料统一拖进「知识库」。
+3. **需要 AI 帮忙时**：在知识库里直接提问查原文，或通过「上下文」让 Claude Code / Cursor 直接检索你授权的笔记、灵感白板与资料。
 `,
     },
     {
@@ -319,7 +325,7 @@ NewMind 是一款本地优先（Local-First）的个人工作台，将日常执�
       tagKey: 'ai',
       content: `# 用 MCP 让外部 AI 助手读懂你的本地资料
 
-NewMind 内置了本地 MCP（Model Context Protocol）服务，能够把你的待办、笔记、知识库与本机历史 AI 对话，以受控方式开放给常用的外部 AI 工具。
+NewMind 内置了本地 MCP（Model Context Protocol）服务，能够把你的待办、笔记、灵感白板、知识库与本机历史 AI 对话，以受控方式开放给常用的外部 AI 工具。
 
 ## 支持接入的常见客户端
 
@@ -334,11 +340,12 @@ NewMind 内置了本地 MCP（Model Context Protocol）服务，能够把你的�
 
 1. **知识库级别权限**：每个知识库都可以单独切换「允许 AI 检索」或「仅自己可见」。私密资料设为「仅自己可见」后，外部 AI 完全不可见。
 2. **隐私标签自动屏蔽**：带有 \`#private\`、\`#机密\`、\`#no-ai\` 标签的笔记会自动排除在外部 AI 检索之外。
-3. **敏感信息自动脱敏**：可在「AI 连接」页面开启外发脱敏与访问范围限制，并随时查看每一条外部 AI 的查询审计记录。
+3. **敏感信息自动脱敏**：可在「上下文」页面开启外发脱敏与访问范围限制，并随时查看每一条外部 AI 的查询审计记录。
 
 ## 接入后可以这样向 AI 提问
 
 - 「帮我查一下我在 NewMind 里记录的本周待办和复盘笔记。」
+- 「读取我「灵感」里的系统架构图，帮我补充缓存层并写回画布。」
 - 「从我的知识库里找一下关于 NewMind 本地工作流的说明，总结出 3 个重点。」
 - 「回顾一下我最近在这个项目里的历史 AI 对话，接着上次的方案继续。」
 `,
@@ -540,6 +547,12 @@ export async function ensureStarterWorkspaceSeeded(db: NewMindDb): Promise<boole
         } catch {
           // 忽略后台索引入队异常，不影响首次启动
         }
+      }
+
+      try {
+        await ensureStarterIdeasSeeded(db);
+      } catch (err) {
+        console.warn('[starter-seed] 初始化示例灵感白板跳过:', err);
       }
 
       starterWorkspaceChecked = true;

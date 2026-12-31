@@ -180,6 +180,7 @@ export async function GET(request: Request) {
     const layerTotals: Record<McpTraceLayer, number> = {
       sessions: 0,
       notes: 0,
+      ideas: 0,
       kb: 0,
       tasks: 0,
     };

@@ -23,7 +23,7 @@ const CONTEXT_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: Layers,
     title: '让外部 AI 读懂你的本地资料',
-    desc: '打通待办、笔记、知识库与历史对话，新开对话不必重复交代背景',
+    desc: '打通待办、笔记、灵感白板、知识库与历史对话，新开对话不必重复交代背景',
   },
   {
     icon: FileCode2,
@@ -43,7 +43,7 @@ const CONTEXT_HIGHLIGHTS: ProHighlightItem[] = [
   {
     icon: Sparkles,
     title: '一次买断，永久使用',
-    desc: '含 14 天免费试用，解锁笔记、本地知识库与 AI 连接全部功能',
+    desc: '含 14 天免费试用，解锁笔记、灵感白板、本地知识库与上下文全部功能',
   },
 ];
 
@@ -90,12 +90,12 @@ export default function ContextGate({ children }: { children: React.ReactNode })
   if (!license?.active) {
     const desc =
       previewCount > 0
-        ? `已在电脑中发现 ${previewCount} 段历史 AI 对话。开启 NewMind Pro 后，可将待办、笔记、知识库与历史对话安全开放给常用外部 AI。`
-        : '开启 AI 连接，让 Claude Code、Cursor 等外部 AI 直接读懂你的待办、笔记与本地资料。';
+        ? `已在电脑中发现 ${previewCount} 段历史 AI 对话。开启 NewMind Pro 后，可将待办、笔记、灵感白板、知识库与历史对话安全开放给常用外部 AI。`
+        : '开启上下文，让 Claude Code、Cursor 等外部 AI 直接读懂并协同你的待办、笔记、灵感白板与本地资料。';
 
     return (
       <ProLicenseGate
-        title="开启 NewMind AI 连接"
+        title="开启 NewMind 上下文"
         description={desc}
         highlights={CONTEXT_HIGHLIGHTS}
         onActivated={(next) => {

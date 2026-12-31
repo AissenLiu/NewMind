@@ -108,7 +108,7 @@ async function handle(request: Request): Promise<Response> {
         jsonrpc: '2.0',
         error: {
           code: -32003,
-          message: 'NewMind 外部 AI 连接已暂停，请在 NewMind 的「AI 连接 → 访问权限」中重新开启。',
+          message: 'NewMind 外部 AI 连接已暂停，请在 NewMind 的「上下文 → 权限与隐私」中重新开启。',
         },
         id: null,
       }),

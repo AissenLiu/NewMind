@@ -1155,7 +1155,7 @@ export default function KnowledgeWorkspace() {
       void openPreviewModal(matched);
       return;
     }
-    if (docs.length > 0 && !docsLoading) {
+    if (docs.length > 0 && !loadingDocs) {
       deepLinkDocIdRef.current = null;
       void fetch(`/api/kb/documents/${encodeURIComponent(targetDocId)}`)
         .then((res) => (res.ok ? res.json() : null))
@@ -1166,17 +1166,17 @@ export default function KnowledgeWorkspace() {
         })
         .catch(() => {});
     }
-  }, [docs, docsLoading, openPreviewModal]);
+  }, [docs, loadingDocs, openPreviewModal]);
 
   // 5 个表单弹窗统一接入全局浮层 Escape 栈
   useEffect(() => {
     const hasFormModal = Boolean(
-      showUrlModal || showTextModal || showCreateModal || editKbTarget || moveDocTargets
+      showUrlModal || showTextModal || showCreateModal || editKbTarget || moveDocTargets.length > 0
     );
     if (!hasFormModal) return;
     return registerOverlayEscape(() => {
-      if (moveDocTargets) {
-        if (!movingDoc) setMoveDocTargets(null);
+      if (moveDocTargets.length > 0) {
+        if (!movingDoc) setMoveDocTargets([]);
       } else if (editKbTarget) {
         if (!savingKb) setEditKbTarget(null);
       } else if (showCreateModal) {

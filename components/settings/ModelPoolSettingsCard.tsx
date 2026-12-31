@@ -954,7 +954,7 @@ export default function ModelPoolSettingsCard() {
         open={Boolean(pendingDeleteProvider)}
         title={pendingDeleteProvider ? `移除「${pendingDeleteProvider.name}」？` : '移除服务商？'}
         description="移除后，绑定到该服务商的对话、语义搜索、排序与视觉模型配置将一并清空。"
-        confirmText="确认移除"
+        confirmLabel="确认移除"
         destructive
         busy={deletingProvider}
         onCancel={() => {

@@ -11,6 +11,7 @@ import {
   FolderX,
   Hash,
   LayoutList,
+  Lightbulb,
   Loader2,
   Lock,
   MessageSquare,
@@ -55,6 +56,7 @@ const LAYER_OPTIONS: Array<{
 }> = [
   { key: 'tasks', label: '待办', desc: '今日待办与工作计划', icon: LayoutList },
   { key: 'notes', label: '笔记', desc: '手写笔记（带屏蔽标签的自动跳过）', icon: NotebookText },
+  { key: 'ideas', label: '灵感白板', desc: '手绘白板与思维图表', icon: Lightbulb },
   { key: 'kb', label: '知识库', desc: '已开启「允许 AI 检索」的知识资料', icon: Database },
   { key: 'sessions', label: 'AI 对话', desc: '本机已收集的历史 AI 聊天记录', icon: MessageSquare },
 ];
@@ -72,7 +74,7 @@ const WRITE_MODES: Array<{
   {
     id: 'full',
     title: '允许读取和写入',
-    desc: '允许外部 AI 帮你新增待办或整理笔记',
+    desc: '允许外部 AI 帮你新增待办、整理笔记或读写灵感白板',
   },
 ];
 

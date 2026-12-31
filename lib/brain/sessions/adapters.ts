@@ -1164,11 +1164,15 @@ export const codexAdapter: LocalSessionAdapter = {
     });
     allFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-    const remainingSlots = Math.max(0, maxSessions - sessions.length);
+    sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const parsedCutoff =
+      sessions.length >= maxSessions ? Date.parse(sessions[maxSessions - 1].updatedAt) : 0;
+    const minRolloutMs = Math.max(sinceMs, Number.isFinite(parsedCutoff) ? parsedCutoff : 0);
+
     const candidateFiles: Array<{ fullPath: string; mtimeMs: number; externalId: string }> = [];
     for (const file of allFiles) {
-      if (file.mtimeMs < sinceMs) continue;
-      if (candidateFiles.length >= remainingSlots) break;
+      if (file.mtimeMs < minRolloutMs) break;
+      if (candidateFiles.length >= maxSessions) break;
       const baseName = stripCodexRolloutExt(file.fullPath);
       const uuidMatch = baseName.match(
         /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-z-]+)?$/i

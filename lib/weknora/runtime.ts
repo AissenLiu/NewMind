@@ -380,7 +380,7 @@ export async function ensureEngineRunning(): Promise<{
     now - cached.checkedAt < HEALTH_CACHE_TTL_MS &&
     (cached.mode === 'external' ||
       !cached.ownedByProcess ||
-      (Boolean(state.child) && !state.child.killed))
+      Boolean(state.child && !state.child.killed))
   ) {
     return {
       mode: cached.mode,

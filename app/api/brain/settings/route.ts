@@ -22,7 +22,7 @@ export async function PATCH(request: Request) {
     const license = await getLicenseStatus();
     if (!license.active) {
       return NextResponse.json(
-        { error: '修改 AI 连接与隐私设置需要开通 NewMind Pro' },
+        { error: '修改上下文与隐私设置需要开通 NewMind Pro' },
         { status: 403 }
       );
     }

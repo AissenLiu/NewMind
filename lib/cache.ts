@@ -12,6 +12,7 @@ export type CacheDomain =
   | 'kb'
   | 'tasks'
   | 'notes'
+  | 'ideas'
   | 'brain'
   | 'sessions'
   | 'mcp';
@@ -45,6 +46,7 @@ function getStore(): CacheStoreState {
         kb: 1,
         tasks: 1,
         notes: 1,
+        ideas: 1,
         brain: 1,
         sessions: 1,
         mcp: 1,

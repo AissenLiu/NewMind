@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { bumpDomainVersion } from '@/lib/cache';
 import { redactHardSecrets } from '@/lib/brain/privacy';
 
-export type McpTraceLayer = 'tasks' | 'notes' | 'kb' | 'sessions';
+export type McpTraceLayer = 'tasks' | 'notes' | 'kb' | 'sessions' | 'ideas';
 
 export interface McpTraceHit {
   layer: McpTraceLayer;
@@ -36,7 +36,7 @@ export type AuditEntry = {
 
 const MAX_ARG_CHARS = 2000;
 const MAX_SUMMARY_CHARS = 4000;
-const VALID_LAYERS = new Set<string>(['tasks', 'notes', 'kb', 'sessions']);
+const VALID_LAYERS = new Set<string>(['tasks', 'notes', 'kb', 'sessions', 'ideas']);
 
 function safeStringify(value: unknown, limit: number): string | null {
   if (value === undefined || value === null) return null;
@@ -262,6 +262,50 @@ export function extractToolTraceSummary(
       layer_counts: !isError && hitItems.length > 0 ? { tasks: tasks.length || 1 } : {},
       hit_count: tasks.length || hitItems.length,
       items: hitItems,
+    };
+  }
+
+  // 7.5 灵感白板（手绘 Excalidraw & 思维 draw.io）
+  if (toolName === 'read_idea_board') {
+    const boards = Array.isArray(payload?.boards) ? payload.boards : [];
+    const singleTitle = str(payload?.title, 90);
+    const items: McpTraceHit[] =
+      boards.length > 0
+        ? boards.slice(0, 5).map((b) => {
+            const r = asRecord(b);
+            return {
+              layer: 'ideas' as const,
+              id: str(r?.id, 80) ?? '',
+              title: str(r?.title, 90) ?? '灵感白板',
+            };
+          })
+        : singleTitle
+        ? [{ layer: 'ideas', id: str(payload?.id, 80) ?? '', title: singleTitle }]
+        : [];
+    return {
+      action_label: argObj.action === 'get' ? '读取灵感白板' : '浏览灵感白板',
+      query: str(argObj.query) ?? singleTitle,
+      layers_searched: ['ideas'],
+      layers_hit: !isError && items.length > 0 ? ['ideas'] : [],
+      layer_counts: !isError && items.length > 0 ? { ideas: boards.length || 1 } : {},
+      hit_count: boards.length || items.length,
+      items,
+    };
+  }
+
+  if (toolName === 'write_sketch_board' || toolName === 'write_diagram_board') {
+    const isSketch = toolName === 'write_sketch_board';
+    const title = str(payload?.title, 90) ?? str(argObj.title, 90);
+    return {
+      action_label: isSketch ? '写入手绘白板' : '写入思维图表',
+      query: title,
+      layers_hit: !isError ? ['ideas'] : [],
+      layer_counts: !isError ? { ideas: 1 } : {},
+      hit_count: !isError ? 1 : 0,
+      items:
+        title && !isError
+          ? [{ layer: 'ideas', id: str(payload?.id, 80) ?? str(argObj.board_id, 80) ?? '', title }]
+          : [],
     };
   }
 

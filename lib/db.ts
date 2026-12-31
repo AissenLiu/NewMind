@@ -291,7 +291,7 @@ export function getWeKnoraDataDir(): string {
   return path.join(path.dirname(getDbPath()), 'weknora-data');
 }
 
-const SCHEMA_VERSION_KEY = 'schema_v9_fts_rowids_and_indexes';
+const SCHEMA_VERSION_KEY = 'schema_v12_ideas_folders';
 
 async function ensureColumns(
   currentDb: NewMindDb,
@@ -554,7 +554,7 @@ async function ensureSchema(currentDb: NewMindDb) {
       enabled_agents_json TEXT NOT NULL DEFAULT '{"claude_code":true,"claude_desktop":true,"codex":true,"antigravity":true,"antigravity_cli":true,"workbuddy":true,"workbuddy_ai":true,"codebuddy":true,"zcode":true,"t3_code":true,"deepseek_harness":true,"kimi":true,"qoder":true,"qoder_cn":true,"pi":true,"droid":true,"cursor":true,"opencode":true,"cline":true,"web_import":true}',
       privacy_redact_enabled BOOLEAN NOT NULL DEFAULT 1,
       privacy_rules_json TEXT NOT NULL DEFAULT '{"redactPii":true,"blockedPaths":[],"blockedTags":["private","机密","no-ai"],"customTerms":[]}',
-      access_policy_json TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"notes":true,"kb":true,"tasks":true,"sessions":true},"project_scope_mode":"all","project_keys":[],"egress_redact_enabled":true}',
+      access_policy_json TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"notes":true,"kb":true,"tasks":true,"sessions":true,"ideas":true},"project_scope_mode":"all","project_keys":[],"egress_redact_enabled":true}',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -611,7 +611,53 @@ async function ensureSchema(currentDb: NewMindDb) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    -- ==================== 灵感白板（手绘 Excalidraw + 思维 draw.io） ====================
+
+    CREATE TABLE IF NOT EXISTS idea_folders (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('sketch', 'diagram')),
+      name TEXT NOT NULL,
+      parent_id TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_expanded BOOLEAN NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS idea_boards (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('sketch', 'diagram')),
+      title TEXT NOT NULL DEFAULT '未命名灵感',
+      content TEXT NOT NULL DEFAULT '',
+      summary_text TEXT NOT NULL DEFAULT '',
+      folder_id TEXT,
+      is_pinned BOOLEAN NOT NULL DEFAULT 0,
+      version INTEGER NOT NULL DEFAULT 1,
+      sync_rev INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS idea_board_versions (
+      id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES idea_boards(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual',
+      note TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     -- ==================== 原生双语 FTS5 全文检索虚表 ====================
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS fts_ideas USING fts5(
+      entity_id UNINDEXED,
+      kind UNINDEXED,
+      title_text,
+      body_text,
+      search_tokens,
+      tokenize = 'unicode61 remove_diacritics 2'
+    );
 
     CREATE VIRTUAL TABLE IF NOT EXISTS fts_notes USING fts5(
       entity_id UNINDEXED,
@@ -659,6 +705,10 @@ async function ensureSchema(currentDb: NewMindDb) {
     ['sys_notes_kb_id', "TEXT NOT NULL DEFAULT ''"],
     ['sys_sessions_kb_id', "TEXT NOT NULL DEFAULT ''"],
   ]);
+  await ensureColumns(currentDb, 'idea_boards', [
+    ['sync_rev', 'INTEGER NOT NULL DEFAULT 1'],
+    ['folder_id', 'TEXT'],
+  ]);
   await ensureColumns(currentDb, 'kb_permissions', [
     ['kb_role', "TEXT NOT NULL DEFAULT 'user'"],
     ['is_hidden_in_ui', 'BOOLEAN NOT NULL DEFAULT 0'],
@@ -683,7 +733,7 @@ async function ensureSchema(currentDb: NewMindDb) {
     ],
     [
       'access_policy_json',
-      `TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"notes":true,"kb":true,"tasks":true,"sessions":true},"project_scope_mode":"all","project_keys":[],"egress_redact_enabled":true}'`,
+      `TEXT NOT NULL DEFAULT '{"mcp_enabled":true,"write_mode":"full","allowed_layers":{"notes":true,"kb":true,"tasks":true,"sessions":true,"ideas":true},"project_scope_mode":"all","project_keys":[],"egress_redact_enabled":true}'`,
     ],
   ]);
 
@@ -723,6 +773,10 @@ async function ensureSchema(currentDb: NewMindDb) {
     CREATE INDEX IF NOT EXISTS idx_brain_index_bindings_wk ON brain_index_bindings(weknora_knowledge_id);
     CREATE INDEX IF NOT EXISTS idx_brain_index_bindings_soft_del ON brain_index_bindings(sync_state, soft_deleted_at);
     CREATE INDEX IF NOT EXISTS idx_brain_sync_queue_sched ON brain_sync_queue(status, priority ASC, debounce_until ASC);
+    CREATE INDEX IF NOT EXISTS idx_idea_folders_kind_parent ON idea_folders(kind, parent_id, sort_order ASC);
+    CREATE INDEX IF NOT EXISTS idx_idea_boards_folder ON idea_boards(folder_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_idea_boards_kind_pinned_updated ON idea_boards(kind, is_pinned DESC, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_idea_board_versions_board ON idea_board_versions(board_id, created_at DESC);
   `);
 
   // 清理历史版本因缺少 id 产生的幽灵任务与对应 FTS 脏行

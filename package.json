@@ -12,10 +12,13 @@
     "test": "node --experimental-strip-types --import ./scripts/test-loader.mjs --test \"lib/brain/sessions/__tests__/*.test.ts\"",
     "clean": "next clean",
     "kb:build-engine": "node scripts/build-weknora-lite.mjs",
+    "ideas:build-drawio": "node scripts/prepare-drawio-assets.mjs",
+    "ideas:build-assets": "node scripts/prepare-drawio-assets.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --no-bundle"
   },
   "dependencies": {
+    "@excalidraw/excalidraw": "^0.18.1",
     "@modelcontextprotocol/server": "^2.6.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-notification": "^2.8.1",

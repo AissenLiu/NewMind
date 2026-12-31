@@ -33,3 +33,9 @@ src-tauri/gen/
 .weknora-runtime/
 weknora-data/
 note-assets/
+
+# 灵感白板离线静态资源（构建时由 npm run ideas:build-drawio 自动生成）
+/public/diagram-engine/
+/public/sketch-assets/
+/public/drawio/
+/.drawio-cache/

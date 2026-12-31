@@ -35,12 +35,14 @@ export function openContextConnectModal() {
 const SOURCE_OPTIONS: Array<{ key: BrainLayer; label: string }> = [
   { key: 'sessions', label: 'AI 对话' },
   { key: 'notes', label: '笔记' },
+  { key: 'ideas', label: '灵感' },
   { key: 'kb', label: '知识库' },
   { key: 'tasks', label: '待办' },
 ];
 
 const SOURCE_BADGE: Record<BrainLayer, string> = {
   notes: '笔记',
+  ideas: '灵感',
   kb: '知识库',
   tasks: '待办',
   sessions: '对话',
@@ -65,6 +67,7 @@ export default function ContextConnectModal() {
   const [selectedSources, setSelectedSources] = useState<BrainLayer[]>([
     'sessions',
     'notes',
+    'ideas',
     'kb',
     'tasks',
   ]);
@@ -155,8 +158,13 @@ export default function ContextConnectModal() {
       '',
       `要求：`,
       `1. 增量添加到现有 MCP 配置中，不要覆盖其他已有的 MCP 服务（可在 URL 上追加你的工具标识，如 ${readonlyMode ? '&' : '?'}client=claude_code / cursor / codex / antigravity）。`,
-      `2. 以后遇到需要了解我之前的 AI 对话记录、项目背景、笔记、待办或知识库资料的问题时，优先调用 newmind 的 recall_context 查找本地资料。`,
-      `3. 配置完成后，请立即调用一次 recall_context 验证连通性。`,
+      `2. 以后遇到需要了解我之前的 AI 对话记录、项目背景、笔记、灵感白板（手绘 / 思维）、待办或知识库资料的问题时，优先调用 newmind 的 recall_context 查找本地资料。`,
+      ...(readonlyMode
+        ? [`3. 读取白板内容时可使用 read_idea_board（只读）。`]
+        : [
+            `3. 当我让你绘制、梳理或读取手绘草图与架构流程图时，可调用 read_idea_board、write_sketch_board（手绘）与 write_diagram_board（思维）。`,
+          ]),
+      `4. 配置完成后，请立即调用一次 recall_context 验证连通性。`,
     ].join('\n');
   }, [activeUrl, readonlyMode]);
 

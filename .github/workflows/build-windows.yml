@@ -59,6 +59,14 @@ jobs:
           path: .weknora-runtime
           key: weknora-v0.9.1-windows-x64-${{ hashFiles('scripts/build-weknora-lite.mjs') }}
 
+      - name: 缓存离线思维图表引擎资源
+        uses: actions/cache@v4
+        with:
+          path: |
+            public/diagram-engine
+            .drawio-cache
+          key: diagram-engine-v33.0.2-nm-wl2-${{ hashFiles('scripts/prepare-drawio-assets.mjs') }}
+
       # ── 4. 缓存 Rust 编译产物（加速后续构建）──────────────────────────
       - name: 缓存 Cargo
         uses: swatinem/rust-cache@v2
@@ -69,7 +77,10 @@ jobs:
       - name: 安装 npm 依赖
         run: npm ci
 
-      # ── 6. 构建 Next.js standalone 资源与 WeKnora Lite 引擎 ────────────
+      # ── 6. 准备离线白板资源、构建 Next.js standalone 与 WeKnora Lite ────
+      - name: 准备离线白板与思维引擎资源
+        run: npm run ideas:build-drawio
+
       - name: 构建 Next.js standalone 资源
         run: npm run build:desktop-web
 
@@ -94,6 +105,12 @@ jobs:
           }
 
           # 冒烟验证：用内嵌 node.exe 启动 server.js，验证 SQLite ABI、/api/license、内置语义引擎启动与 anydoc 离线解析能力
+          if (-not (Test-Path "$StageDir/server/public/diagram-engine/index.html")) {
+            throw "缺少离线思维图表引擎：$StageDir/server/public/diagram-engine/index.html"
+          }
+          if (-not (Test-Path "$StageDir/server/public/sketch-assets/fonts")) {
+            throw "缺少本地手绘白板字体：$StageDir/server/public/sketch-assets/fonts"
+          }
           if (-not (Test-Path "$StageDir/weknora/dict/jieba.dict.utf8")) {
             throw "缺少内置 WeKnora 分词词典：$StageDir/weknora/dict/jieba.dict.utf8"
           }
@@ -114,6 +131,7 @@ jobs:
           $ok = $false
           $kbOk = $false
           $anydocOk = $false
+          $ideasOk = $false
           for ($i = 0; $i -lt 30; $i++) {
             try {
               $resp = Invoke-RestMethod -Uri "http://127.0.0.1:38799/api/license" -TimeoutSec 2
@@ -122,6 +140,12 @@ jobs:
             Start-Sleep -Milliseconds 500
           }
           if ($ok) {
+            try {
+              $ideasResp = Invoke-RestMethod -Uri "http://127.0.0.1:38799/api/ideas/drawio-status" -TimeoutSec 5
+              if ($ideasResp.offlineReady -eq $true) { $ideasOk = $true }
+            } catch {
+              Write-Host "离线思维图表引擎状态检测失败: $_"
+            }
             try {
               $kbResp = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:38799/api/kb/status" -ContentType "application/json" -Body '{"action":"start"}' -TimeoutSec 30
               if ($kbResp.status.healthy) { $kbOk = $true }
@@ -135,8 +159,8 @@ jobs:
           }
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           Remove-Item $SmokeDir -Recurse -Force -ErrorAction SilentlyContinue
-          if (-not $ok -or -not $kbOk -or -not $anydocOk) { throw "内嵌便携 Node.js / 语义引擎 / anydoc 冒烟验证失败 (ok=$ok, kbOk=$kbOk, anydocOk=$anydocOk)" }
-          Write-Host "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎 + anydoc 离线解析冒烟验活通过"
+          if (-not $ok -or -not $kbOk -or -not $anydocOk -or -not $ideasOk) { throw "内嵌便携 Node.js / 语义引擎 / anydoc / 离线白板冒烟验证失败 (ok=$ok, kbOk=$kbOk, anydocOk=$anydocOk, ideasOk=$ideasOk)" }
+          Write-Host "✅ 内嵌便携 Node.js + SQLite ABI + WeKnora 语义引擎 + anydoc + 离线白板引擎冒烟验活通过"
 
           # 生成 Windows NSIS 临时配置，将 server / runtime / weknora 一并打进安装目录
           $ResourcesMap = @{

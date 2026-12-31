@@ -40,14 +40,14 @@ export default function ThemeToggle({ collapsed = false }: { collapsed?: boolean
       title={`切换为${nextTheme === 'dark' ? '深色' : '浅色'}模式`}
       className={`w-full flex items-center ${
         collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
-      } h-[34px] rounded-[var(--radius-sm)] text-[13px] font-medium text-gray-500 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-colors cursor-pointer`}
+      } h-[34px] rounded-[var(--radius-sm)] text-[13px] font-medium text-gray-700 hover:bg-[var(--surface-sidebar-hover)] hover:text-gray-900 transition-colors cursor-pointer`}
       aria-label={`切换为${nextTheme === 'dark' ? '深色' : '浅色'}模式`}
     >
       <span className="flex items-center gap-2.5 min-w-0">
         {theme === 'dark' ? (
-          <Sun className="w-4 h-4 shrink-0 text-gray-400" />
+          <Sun className="w-4 h-4 shrink-0 text-gray-500" />
         ) : (
-          <Moon className="w-4 h-4 shrink-0 text-gray-400" />
+          <Moon className="w-4 h-4 shrink-0 text-gray-500" />
         )}
         {!collapsed && <span className="truncate">外观</span>}
       </span>

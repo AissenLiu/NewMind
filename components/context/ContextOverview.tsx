@@ -66,6 +66,7 @@ type OverviewPayload = {
     projectsCount: number;
     activeTasks: number;
     notesTotal: number;
+    ideasTotal?: number;
     kbTotal: number;
     kbDocsTotal: number;
   };
@@ -145,7 +146,7 @@ export default function ContextOverview() {
         setLoadError(null);
       } else {
         const body = (await ovRes.json().catch(() => null)) as { error?: string } | null;
-        setLoadError(body?.error || '加载 AI 连接状态失败');
+        setLoadError(body?.error || '加载上下文状态失败');
       }
     } catch {
       setLoadError('无法连接本地服务，请稍后重试');
@@ -191,6 +192,15 @@ export default function ContextOverview() {
         unit: '篇',
         href: '/notes',
         active: data.counts.notesTotal > 0,
+      },
+      {
+        id: 'ideas',
+        label: '灵感白板',
+        sublabel: '手绘草图与思维图表',
+        count: data.counts.ideasTotal ?? 0,
+        unit: '张',
+        href: '/ideas',
+        active: (data.counts.ideasTotal ?? 0) > 0,
       },
       {
         id: 'kb',
@@ -269,7 +279,7 @@ export default function ContextOverview() {
   if (!data) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--surface-canvas)] p-6 text-center">
-        <p className="text-[13px] text-red-600">{loadError || '加载 AI 连接状态失败'}</p>
+        <p className="text-[13px] text-red-600">{loadError || '加载上下文状态失败'}</p>
         <button
           type="button"
           onClick={() => {
@@ -289,6 +299,7 @@ export default function ContextOverview() {
   const totalIndexedItems =
     data.counts.activeTasks +
     data.counts.notesTotal +
+    (data.counts.ideasTotal ?? 0) +
     data.counts.kbDocsTotal +
     data.counts.sessionsTotal;
 
@@ -305,11 +316,11 @@ export default function ContextOverview() {
       >
         <div className="flex items-center gap-3 min-w-0">
           <h1 className="text-[16px] font-semibold tracking-[-0.018em] text-gray-900 shrink-0">
-            AI 连接
+            上下文
           </h1>
           <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--border-hairline)] shrink-0" />
           <span className="hidden sm:inline text-[12px] text-gray-400 truncate">
-            让外部 AI 读懂你的待办、笔记、资料与历史对话
+            让外部 AI 读懂你的待办、笔记、灵感、资料与历史对话
           </span>
         </div>
 

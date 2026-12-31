@@ -37,8 +37,8 @@ const ANNOTATION_WRITE = {
   openWorldHint: false,
 };
 
-const LAYER_ENUM = z.enum(['tasks', 'notes', 'kb', 'sessions']);
-const ACTIVE_SOURCE_LAYERS: BrainLayer[] = ['tasks', 'notes', 'kb', 'sessions'];
+const LAYER_ENUM = z.enum(['tasks', 'notes', 'kb', 'sessions', 'ideas']);
+const ACTIVE_SOURCE_LAYERS: BrainLayer[] = ['tasks', 'notes', 'kb', 'sessions', 'ideas'];
 
 const AGENT_ENUM = z.enum([
   'claude_code',
@@ -93,7 +93,7 @@ export function registerBrainCoreTools(
           .array(LAYER_ENUM)
           .optional()
           .describe(
-            '可选：指定只查哪些来源（sessions=AI对话, notes=笔记, kb=知识库, tasks=待办）'
+            '可选：指定只查哪些来源（sessions=AI对话, notes=笔记, kb=知识库, tasks=待办, ideas=灵感白板）'
           ),
         date_from: z
           .string()
@@ -142,7 +142,7 @@ export function registerBrainCoreTools(
       description:
         '根据 recall_context 返回的 layer 与 id 读取完整内容：整篇笔记、知识库文档正文分页、已做隐私保护的 AI 对话完整记录或待办详情，并返回打开链接 open_url。',
       inputSchema: z.object({
-        layer: LAYER_ENUM.describe('目标来源：tasks / notes / kb / sessions / brain'),
+        layer: LAYER_ENUM.describe('目标来源：tasks / notes / kb / sessions / ideas'),
         id: z.string().describe('recall_context 返回的条目 id'),
         page: z
           .number()
@@ -172,9 +172,9 @@ export function registerBrainCoreTools(
   server.registerTool(
     'get_working_state',
     {
-      title: '查看当前工作（待办 + 置顶笔记 + 近期 AI 对话）',
+      title: '查看当前工作（待办 + 置顶笔记 + 灵感白板 + 近期 AI 对话）',
       description:
-        '获取用户今天的日期、近期未完成待办、置顶笔记及最近的 AI 对话摘要，方便快速了解手头正在做的事。',
+        '获取用户今天的日期、近期未完成待办、置顶笔记、置顶灵感白板（手绘 / 思维）及最近的 AI 对话摘要，方便快速了解手头正在做的事。',
       inputSchema: z.object({
         project: z.string().optional().describe('可选：当前项目名或目录路径'),
       }),
@@ -208,7 +208,7 @@ export function registerBrainCoreTools(
         ]);
         const policy = settings.access_policy;
         if (!policy.mcp_enabled) {
-          return failure('已暂停外部 AI 访问，请先在「AI 连接 → 访问权限」中恢复开启');
+          return failure('已暂停外部 AI 访问，请先在「上下文 → 权限与隐私」中恢复开启');
         }
         const sessionsAllowed = license.active && isLayerAllowed('sessions', policy);
         const [projects, syncStatus, embedModel] = license.active
@@ -285,7 +285,7 @@ export function registerBrainCoreTools(
         if (!policy.mcp_enabled || policy.write_mode !== 'full') {
           return failure(
             !policy.mcp_enabled
-              ? '已暂停外部 AI 访问，请先在「AI 连接 → 权限与隐私」中恢复开启'
+              ? '已暂停外部 AI 访问，请先在「上下文 → 权限与隐私」中恢复开启'
               : '当前为仅允许读取模式，不允许外部 AI 创建笔记'
           );
         }
@@ -339,7 +339,7 @@ export function registerBrainCoreTools(
         const settings = await getBrainSettings();
         const policy = settings.access_policy;
         if (!policy.mcp_enabled) {
-          return failure('已暂停外部 AI 访问，请先在「AI 连接 → 访问权限」中恢复开启');
+          return failure('已暂停外部 AI 访问，请先在「上下文 → 权限与隐私」中恢复开启');
         }
         if (!isLayerAllowed('tasks', policy)) {
           return failure(`你已关闭「${LAYER_DISPLAY_NAME.tasks}」的外部 AI 访问权限`);

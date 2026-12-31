@@ -3,22 +3,23 @@
 **专注、沉浸、简洁的本地个人效率工作台与 AI 连接中心（v3.0.0）**
 
 > 100% 本地运行、零云端依赖、无账号绑定。  
-> 用极简的四个核心工作区，把日常待办、白纸笔记、本地知识库与外部 AI 连接自然融为一体——**人专注工作，AI 懂你上下文。**
+> 用极简的五个核心工作区，把日常待办、白纸笔记、灵感白板、本地知识库与外部 AI 连接自然融为一体——**人专注工作，AI 懂你上下文。**
 
 ---
 
 ## 核心工作区
 
-NewMind 遵循 **专注 · 沉浸 · 简洁** 三项原则，全站收敛为 **4 个纯净主入口 + 统一 `⌘K` 全局搜索 + 不打断心流的居中弹窗设置**：
+NewMind 遵循 **专注 · 沉浸 · 简洁** 三项原则，全站收敛为 **5 个纯净主入口 + 统一 `⌘K` 全局搜索 + 不打断心流的居中弹窗设置**：
 
 | 入口 | 路由 | 定位 | 核心能力 |
 | :--- | :--- | :--- | :--- |
 | **今日待办** | `/` | 管「现在做什么」（永久免费） | 默认聚焦今日与置顶任务，历史日期自动折叠；支持往期未完成顺延、行内轻气泡改期/标签/提醒、子任务拆分与拖拽、AI 文本/截图提取、**单任务全屏沉浸专注模式**（`Space` 开始/暂停，`Esc` 最小化至侧栏胶囊）、桌面原生提醒及可折叠日历/小组件（`/widgets`）。 |
 | **笔记** | `/notes` | 管「思考与沉淀」 | Notion 风格所见即所得白纸编辑器（TipTap 3 + `/` Slash 菜单）、打字自动渐隐顶栏、右侧极细悬浮大纲、多级文件夹树、`#标签` 自动归类、粘贴截图自动本地存储、标准 Markdown 导入与整库 `.zip` 无损导出。 |
+| **灵感** | `/ideas` | 管「可视化发散与架构」 | 内置**手绘白板**（Excalidraw）与**思维图表**（draw.io）双向零延迟保活切换、一键沉浸全屏（`⌘⇧F`）、独立对话改图侧栏、版本快照与手动存档（`sync_rev` 与 `version` 分离，覆盖前自动保底备份）；支持离线资源打包与 MCP 双向读写。 |
 | **知识库** | `/knowledge` | 管「外部资料与问答」 | 内嵌 WeKnora Lite 混合检索引擎，支持 PDF / Word / Excel / PPT / Markdown / TXT / 网页离线解析与原文预览、关键词 + 向量语义混合检索与可选重排、带引用问答、自动 Wiki 与知识图谱；每个知识库通过「允许 AI 检索」单开关直观控制权限。 |
-| **AI 连接** | `/context` | 管「外部 AI 赋能」 | 只读汇聚本机多端 AI 历史对话（支持 Claude Code、Claude Desktop、Cursor、Antigravity、Codex、Cline、OpenCode 等及网页对话导入），通过本地 MCP 服务统一开放四类本地上下文，内置可视化流向画布、透明访问记录与隐私防线。 |
+| **AI 连接** | `/context` | 管「外部 AI 赋能」 | 只读汇聚本机多端 AI 历史对话（支持 Claude Code、Claude Desktop、Cursor、Antigravity、Codex、Cline、OpenCode 等及网页对话导入），通过本地 MCP 服务统一开放五类本地上下文，内置可视化流向画布、透明访问记录与隐私防线。 |
 
-> **开箱即用体验**：首次启动会自动幂等初始化示例待办、示例笔记与示例知识库（`lib/starter-seed.ts`），用户修改或删除后不会重复生成。
+> **开箱即用体验**：首次启动会自动幂等初始化示例待办、示例笔记、6 张灵感演示白板（3 手绘 + 3 思维）与示例知识库（`lib/starter-seed.ts`），用户修改或删除后不会重复生成。
 
 ---
 
@@ -28,18 +29,21 @@ NewMind 遵循 **专注 · 沉浸 · 简洁** 三项原则，全站收敛为 **4
 
 NewMind 桌面端内置本地 MCP 服务，默认监听 `http://127.0.0.1:38749/api/mcp`（Web 开发模式为 `http://localhost:3000/api/mcp`），支持 Streamable HTTP 与 `npx -y mcp-remote` stdio 桥接。在「AI 连接 → 接入外部 AI」中复制一句话提示词发给外部 AI 即可完成接入，无需手动修改配置文件。
 
-### 6 个精简核心工具
+### 9 个核心工具
 
-协议层永不提供删除类工具；开启「仅允许读取」模式后仅开放前 4 个只读工具：
+协议层永不提供删除类工具；开启「仅允许读取」模式后仅开放 5 个只读工具：
 
 | 工具名 | 权限 | 说明 |
 | :--- | :---: | :--- |
-| `recall_context` | 只读 | 统一搜索待办、笔记、知识库与历史 AI 对话，支持按类型、日期或项目过滤 |
-| `read_item` | 只读 | 读取单条搜索结果的完整正文（整篇笔记、文档内容、待办详情或对话原文） |
-| `get_working_state` | 只读 | 获取未完成待办、置顶笔记与近期 AI 对话，快速同步当前工作上下文 |
-| `brain_context` | 只读 | 查看四类本地资料的统计概览、项目列表与当前访问权限策略 |
+| `recall_context` | 只读 | 统一搜索待办、笔记、灵感白板、知识库与历史 AI 对话，支持按类型、日期或项目过滤 |
+| `read_item` | 只读 | 读取单条搜索结果的完整正文（整篇笔记、灵感白板详情、文档内容、待办详情或对话原文） |
+| `get_working_state` | 只读 | 获取未完成待办、置顶笔记、置顶灵感白板与近期 AI 对话，快速同步当前工作上下文 |
+| `brain_context` | 只读 | 查看五类本地资料的统计概览、项目列表与当前访问权限策略 |
+| `read_idea_board` | 只读 | 列出或读取「灵感」中的手绘白板与思维图表内容及结构摘要 |
 | `capture_note` | 写入 | 将整理结果保存为本地笔记，支持归入指定文件夹 |
 | `manage_tasks` | 写入 | 查看待办列表、新增待办或标记任务完成 |
+| `write_sketch_board` | 写入 | 新建、覆盖或追加「灵感 → 手绘」白板元素与连线，并自动记录版本快照 |
+| `write_diagram_board` | 写入 | 新建、替换 XML 或增量增删改「灵感 → 思维」架构图/流程图，并自动记录版本快照 |
 
 ### 本地隐私与安全边界
 
@@ -74,21 +78,24 @@ NewMind 桌面端内置本地 MCP 服务，默认监听 `http://127.0.0.1:38749/
 ├── app/
 │   ├── page.tsx                         # 今日待办主工作区
 │   ├── notes/                           # Notion 风格白纸笔记
+│   ├── ideas/                           # 双模式灵感白板（手绘 + 思维）
 │   ├── knowledge/                       # 本地知识库、原文预览与自动 Wiki
 │   ├── context/                         # AI 连接流向画布、对话汇总与访问记录
 │   ├── widgets/                         # 桌面小组件视图
-│   └── api/                             # tasks / notes / kb / brain / mcp / models / backup / license 等本地 API
+│   └── api/                             # tasks / notes / ideas / kb / brain / mcp / models / backup / license 等本地 API
 ├── components/
 │   ├── context/                         # AI 连接画布、接入弹窗、权限隐私、历史对话与审计日志
+│   ├── ideas/                           # 双画布保活工作台、手绘/思维编辑器、对话面板与版本弹窗
 │   ├── knowledge/                       # 知识库列表、文档工具栏、Wiki 与知识图谱
 │   ├── notes/                           # TipTap 白纸编辑器、目录树与 Pro 引导门禁
 │   ├── settings/                        # 居中弹窗设置（AI 模型 / 授权与试用 / 数据备份 / 软件更新）
 │   └── ...                              # 侧边栏、全局 ⌘K 搜索、全屏专注浮层、AI 提取待办等
 ├── lib/
 │   ├── brain/                           # 统一召回、FTS5 索引、多端对话扫描、隐私脱敏与访问策略
-│   ├── mcp/                             # 本地 MCP Server、6 工具注册清单与调用审计
+│   ├── ideas/                           # 手绘元素编译、思维 XML 校验 patch、演示数据与类型
+│   ├── mcp/                             # 本地 MCP Server、9 工具注册清单与调用审计
 │   ├── models/                          # 统一 4 槽位模型注册与拉取
-│   ├── services/                        # 待办、笔记、倒计时与专注服务层
+│   ├── services/                        # 待办、笔记、灵感白板、倒计时与专注服务层
 │   ├── weknora/                         # 内嵌 WeKnora Lite 运行时托管与客户端封装
 │   ├── db.ts                            # SQLite WAL 初始化与 Schema 迁移
 │   ├── starter-seed.ts                  # 首次启动幂等示例数据注入
@@ -96,6 +103,7 @@ NewMind 桌面端内置本地 MCP 服务，默认监听 `http://127.0.0.1:38749/
 │   └── backup.ts                        # SQLite 一致性快照与 .zip 打包导出
 ├── scripts/
 │   ├── build-weknora-lite.mjs           # 构建内嵌 WeKnora Lite 便携运行时
+│   ├── prepare-drawio-assets.mjs        # 构建灵感白板离线静态资源与字体
 │   ├── prepare-standalone.mjs           # 整理 Next.js Standalone 桌面端产物
 │   ├── update-latest-manifest.mjs       # 生成 Tauri 自动更新 latest.json 清单
 │   └── license-keygen.mjs               # 离线激活码签发脚本
@@ -125,8 +133,9 @@ npm run dev
 ./node_modules/.bin/tsc --noEmit
 npm run build
 
-# 构建内嵌知识库运行时（可选，首次桌面打包前执行）
+# 构建内嵌知识库运行时 / 灵感白板离线资源（可选，桌面打包前执行）
 npm run kb:build-engine
+npm run ideas:build-drawio
 
 # 启动桌面端开发 / 打包桌面端（先生成 standalone 产物）
 npm run tauri:dev
