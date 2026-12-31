@@ -292,7 +292,11 @@ function patchWeKnoraWindowsAnydocScript(scriptPath) {
 }
 
 function detectWindowsNativeStaticLibs(crateDir, target, cargoEnv) {
+  // Rust std 的 Windows futex (std::sys::sync::futex::windows) 与 once_cell 调用
+  // WaitOnAddress / WakeByAddressSingle / WakeByAddressAll，rustc --print=native-static-libs
+  // 不会为 staticlib 输出该库，MinGW-w64 链接时必须显式加上 -lsynchronization。
   const baseline = [
+    '-lsynchronization',
     '-lntdll',
     '-luserenv',
     '-lws2_32',
