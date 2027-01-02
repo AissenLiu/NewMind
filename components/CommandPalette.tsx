@@ -77,6 +77,31 @@ function layerToRoute(item: RecallResultItem): string {
 
 export const OPEN_NOTE_EVENT = 'newmind:open-note';
 
+const QUERY_CACHE_TTL_MS = 15_000;
+const QUERY_CACHE_MAX = 30;
+const commandPaletteQueryCache = new Map<string, { items: RecallResultItem[]; cachedAt: number }>();
+
+function getCachedRecallHits(queryKey: string): RecallResultItem[] | null {
+  const entry = commandPaletteQueryCache.get(queryKey);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > QUERY_CACHE_TTL_MS) {
+    commandPaletteQueryCache.delete(queryKey);
+    return null;
+  }
+  commandPaletteQueryCache.delete(queryKey);
+  commandPaletteQueryCache.set(queryKey, entry);
+  return entry.items;
+}
+
+function setCachedRecallHits(queryKey: string, items: RecallResultItem[]): void {
+  commandPaletteQueryCache.delete(queryKey);
+  commandPaletteQueryCache.set(queryKey, { items, cachedAt: Date.now() });
+  if (commandPaletteQueryCache.size > QUERY_CACHE_MAX) {
+    const oldest = commandPaletteQueryCache.keys().next().value;
+    if (oldest !== undefined) commandPaletteQueryCache.delete(oldest);
+  }
+}
+
 export default function CommandPalette() {
   const router = useRouter();
   const { closeFocusOverlay } = usePomodoroActions();
@@ -169,6 +194,15 @@ export default function CommandPalette() {
       return;
     }
 
+    const cacheKey = trimmed.toLowerCase();
+    const cached = getCachedRecallHits(cacheKey);
+    if (cached) {
+      setHits(cached);
+      setSelectedIdx(0);
+      setSearching(false);
+      return;
+    }
+
     let cancelled = false;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
@@ -183,7 +217,9 @@ export default function CommandPalette() {
         if (!res.ok || cancelled) return;
         const data = await res.json();
         if (!cancelled) {
-          setHits(Array.isArray(data.items) ? data.items : []);
+          const items = Array.isArray(data.items) ? (data.items as RecallResultItem[]) : [];
+          setCachedRecallHits(cacheKey, items);
+          setHits(items);
           setSelectedIdx(0);
         }
       } catch {

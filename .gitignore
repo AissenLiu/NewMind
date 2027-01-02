@@ -12,6 +12,9 @@ database.sqlite
 database.sqlite-journal
 database.sqlite-wal
 database.sqlite-shm
+.newmind-vault.key
+.eslintcache
+backups/
 
 # TypeScript 增量编译缓存（tsconfig.json 的 incremental: true 产出）
 *.tsbuildinfo

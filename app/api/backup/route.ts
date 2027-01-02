@@ -5,6 +5,8 @@ import {
   getBackupEnvironmentInfo,
   inspectBackupZip,
   restoreBackupZip,
+  runAutoBackupIfDue,
+  updateAutoBackupConfig,
 } from '@/lib/backup';
 
 export const runtime = 'nodejs';
@@ -14,7 +16,12 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     if (url.searchParams.get('download') === '1') {
-      const { filename, buffer } = await createConsistentBackupZip();
+      const includeKbFiles = url.searchParams.get('includeKb') === '1';
+      const includeSecrets = url.searchParams.get('includeSecrets') === '1';
+      const { filename, buffer } = await createConsistentBackupZip({
+        includeKbFiles,
+        includeSecrets,
+      });
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {
@@ -61,8 +68,28 @@ export async function POST(request: Request) {
       if (!body.targetDir.trim()) {
         return NextResponse.json({ error: '请先填写备份保存路径' }, { status: 400 });
       }
-      const res = await exportBackupToDirectory(body.targetDir);
+      const res = await exportBackupToDirectory(body.targetDir, {
+        includeKbFiles: Boolean(body.includeKbFiles),
+        includeSecrets: Boolean(body.includeSecrets),
+      });
       return NextResponse.json(res);
+    }
+
+    if (body?.action === 'update_auto_backup') {
+      const config = await updateAutoBackupConfig({
+        enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+        targetDir: typeof body.targetDir === 'string' ? body.targetDir : undefined,
+        keepCount: body.keepCount !== undefined ? Number(body.keepCount) : undefined,
+        includeKbFiles:
+          body.includeKbFiles !== undefined ? Boolean(body.includeKbFiles) : undefined,
+      });
+      return NextResponse.json({ ok: true, autoBackup: config });
+    }
+
+    if (body?.action === 'run_auto_backup_now') {
+      const result = await runAutoBackupIfDue({ force: true });
+      const info = await getBackupEnvironmentInfo();
+      return NextResponse.json({ ...result, autoBackup: info.autoBackup }, { status: result.error ? 500 : 200 });
     }
 
     return NextResponse.json({ error: '不支持的备份操作' }, { status: 400 });

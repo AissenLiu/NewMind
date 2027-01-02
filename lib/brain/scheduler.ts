@@ -301,6 +301,14 @@ export async function runDaemonJob(
 }
 
 async function runSlowSchedulerTick(): Promise<void> {
+  // 自动本地备份对所有用户（含免费版）生效，不受 Pro 授权门禁限制
+  try {
+    const { runAutoBackupIfDue } = await import('@/lib/backup');
+    await runAutoBackupIfDue();
+  } catch {
+    // non-fatal auto-backup error
+  }
+
   if (!(await isDaemonAuthorized())) return;
   const now = Date.now();
   const lastScanMs = await getJobLastRunMs('local_session_scan');

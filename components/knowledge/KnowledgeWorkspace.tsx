@@ -73,90 +73,19 @@ import type {
   WeKnoraSearchResult,
   WeKnoraTag,
 } from '@/lib/weknora/types';
-
-type AskSource = WeKnoraSearchResult & {
-  knowledge_base_name?: string;
-  refIndex: number;
-};
-
-type WorkspaceView = 'list' | 'detail' | 'search';
-
-const DOCS_PAGE_SIZE = 30;
-const DOC_VIEW_MODE_KEY = 'newmind-kb-doc-view-mode';
-const PINNED_KB_IDS_KEY = 'newmind-kb-pinned-ids';
-
-type DocPreviewKind = 'pdf' | 'image' | 'markdown' | 'text' | 'url' | 'office';
-
-function formatDocFileType(doc: EnrichedKnowledge): string {
-  const ft = (doc.file_type || doc.type || '').toLowerCase().trim();
-  if (!ft) return '';
-  if (ft === 'manual') return '文本';
-  if (ft === 'url') return '网页';
-  if (ft === 'faq') return '问答对';
-  return ft.toUpperCase();
-}
-
-function classifyPreviewKind(doc: EnrichedKnowledge): DocPreviewKind {
-  if (doc.type === 'url') return 'url';
-  const ext = (
-    doc.file_type ||
-    (doc.file_name?.includes('.') ? doc.file_name.split('.').pop() : '') ||
-    ''
-  )
-    .replace(/^\./, '')
-    .toLowerCase();
-  if (doc.type === 'manual' || ext === 'manual' || ext === 'md' || ext === 'markdown') {
-    return 'markdown';
-  }
-  if (ext === 'pdf') return 'pdf';
-  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext)) return 'image';
-  if (['txt', 'csv', 'json', 'html', 'htm', 'xml', 'log', 'yaml', 'yml'].includes(ext)) {
-    return 'text';
-  }
-  return 'office';
-}
-
-function matchesFileTypeFilter(doc: EnrichedKnowledge, filter: string): boolean {
-  if (!filter) return true;
-  if (filter === 'url') return doc.type === 'url';
-  const ext = (
-    doc.file_type ||
-    (doc.file_name?.includes('.') ? doc.file_name.split('.').pop() : '') ||
-    ''
-  )
-    .replace(/^\./, '')
-    .toLowerCase();
-  if (filter === 'pdf') return ext === 'pdf';
-  if (filter === 'doc') return ext === 'doc' || ext === 'docx';
-  if (filter === 'md') return ext === 'md' || ext === 'markdown' || doc.type === 'manual';
-  if (filter === 'sheet') return ext === 'xls' || ext === 'xlsx' || ext === 'csv';
-  if (filter === 'ppt') return ext === 'ppt' || ext === 'pptx';
-  if (filter === 'text') {
-    return ['txt', 'json', 'html', 'htm', 'xml', 'log', 'yaml', 'yml', 'manual'].includes(ext);
-  }
-  return true;
-}
-
-function matchesStatusFilter(doc: EnrichedKnowledge, filter: string): boolean {
-  if (!filter) return true;
-  const s = (doc.parse_status || '').toLowerCase();
-  if (filter === 'completed') return s === 'completed' || s === 'success' || s === 'done';
-  if (filter === 'failed') return s === 'failed' || s === 'error';
-  if (filter === 'draft') return s === 'draft';
-  if (filter === 'processing') {
-    return ['pending', 'processing', 'parsing', 'queued', 'finalizing'].includes(s);
-  }
-  return true;
-}
-
-function matchesSourceFilter(doc: EnrichedKnowledge, filter: string): boolean {
-  if (!filter) return true;
-  if (filter === 'mcp') return doc.source_origin === 'mcp';
-  if (filter === 'url') return doc.type === 'url';
-  if (filter === 'manual') return doc.type === 'manual';
-  if (filter === 'file') return doc.type !== 'url' && doc.type !== 'manual' && doc.source_origin !== 'mcp';
-  return true;
-}
+import KbEngineStatusPanel from '@/components/knowledge/KbEngineStatusPanel';
+import KbDocumentPreviewModal from '@/components/knowledge/KbDocumentPreviewModal';
+import {
+  DOCS_PAGE_SIZE,
+  DOC_VIEW_MODE_KEY,
+  PINNED_KB_IDS_KEY,
+  classifyPreviewKind,
+  matchesFileTypeFilter,
+  matchesSourceFilter,
+  matchesStatusFilter,
+  type AskSource,
+  type WorkspaceView,
+} from '@/components/knowledge/workspace-utils';
 
 export default function KnowledgeWorkspace() {
   // Engine & bases state
@@ -1591,52 +1520,11 @@ export default function KnowledgeWorkspace() {
 
       {/* 知识库服务未就绪引导 */}
       {!loadingBases && !engineStatus?.healthy ? (
-        <div className="flex flex-1 items-center justify-center p-6">
-          <div className="apple-card max-w-lg space-y-4 p-7 text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--surface-subtle)] text-gray-700">
-              <Cpu className="h-6 w-6" />
-            </div>
-            <h2 className="text-[16px] font-semibold text-gray-900">
-              {engineStatus?.mode === 'external'
-                ? '尚未连接到外部知识库服务'
-                : engineStatus?.binaryFound
-                ? '本地知识库服务未启动'
-                : '知识库服务暂不可用'}
-            </h2>
-            <p className="text-[12.5px] leading-6 text-gray-500">
-              {engineStatus?.mode === 'external'
-                ? '请前往「设置 → AI 模型」检查外部知识库服务地址与密钥，或切回本地服务模式。'
-                : engineStatus?.binaryFound
-                ? '点击下方按钮即可启动本地知识库服务。'
-                : '当前未检测到内置知识库组件，请重新安装应用，或前往「设置 → AI 模型」连接外部知识库服务。'}
-            </p>
-            <div className="flex items-center justify-center gap-2.5 pt-1">
-              {engineStatus?.binaryFound && (
-                <button
-                  type="button"
-                  disabled={startingEngine}
-                  onClick={() => void loadBasesAndStatus(true)}
-                  className="apple-btn-primary px-4 py-2 text-[12.5px]"
-                >
-                  {startingEngine ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5" />
-                  )}
-                  启动知识库服务
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => openSettingsModal('models')}
-                className="apple-btn-secondary px-4 py-2 text-[12.5px] cursor-pointer"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                前往 AI 模型设置
-              </button>
-            </div>
-          </div>
-        </div>
+        <KbEngineStatusPanel
+          engineStatus={engineStatus}
+          startingEngine={startingEngine}
+          onStartEngine={() => void loadBasesAndStatus(true)}
+        />
       ) : workspaceView === 'list' ? (
         /* ================= Level 1：WeKnora 知识库卡片网格 ================= */
         <KnowledgeBaseListView
@@ -2850,277 +2738,31 @@ export default function KnowledgeWorkspace() {
       )}
 
       {/* 源文件预览弹窗 */}
-      {previewDoc &&
-        (() => {
-          const kind = classifyPreviewKind(previewDoc);
-          const previewUrl = `/api/kb/documents/${encodeURIComponent(previewDoc.id)}/preview`;
-          const currentIdx = displayedDocs.findIndex((d) => d.id === previewDoc.id);
-          const hasPrev = currentIdx > 0;
-          const hasNext = currentIdx >= 0 && currentIdx < displayedDocs.length - 1;
-          return (
-            <div
-              className={`fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] ${
-                previewFullscreen ? 'p-0' : 'p-4'
-              }`}
-              onClick={() => {
-                setPreviewFullscreen(false);
-                setPreviewDoc(null);
-              }}
-            >
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className={`flex flex-col overflow-hidden bg-[var(--surface-elevated)] shadow-2xl transition-all ${
-                  previewFullscreen
-                    ? 'h-screen w-screen rounded-none border-0'
-                    : 'h-[86vh] w-full max-w-5xl rounded-2xl border border-[var(--border-hairline)]'
-                }`}
-              >
-                <div
-                  onDoubleClick={() => setPreviewFullscreen((v) => !v)}
-                  className="flex shrink-0 select-none flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-hairline)] px-5 py-3"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {displayedDocs.length > 1 && currentIdx >= 0 && (
-                      <div className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-0.5">
-                        <button
-                          type="button"
-                          disabled={!hasPrev}
-                          onClick={() =>
-                            hasPrev && void openPreviewModal(displayedDocs[currentIdx - 1], true)
-                          }
-                          className="flex h-6 w-6 items-center justify-center rounded text-gray-600 hover:bg-[var(--surface-elevated)] hover:text-gray-900 disabled:opacity-30"
-                          title="上一篇 (←)"
-                        >
-                          <ChevronLeft className="h-3.5 w-3.5" />
-                        </button>
-                        <span className="px-1.5 font-mono text-[11px] tabular-nums text-gray-500">
-                          {currentIdx + 1}/{displayedDocs.length}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={!hasNext}
-                          onClick={() =>
-                            hasNext && void openPreviewModal(displayedDocs[currentIdx + 1], true)
-                          }
-                          className="flex h-6 w-6 items-center justify-center rounded text-gray-600 hover:bg-[var(--surface-elevated)] hover:text-gray-900 disabled:opacity-30"
-                          title="下一篇 (→)"
-                        >
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
-                    <FileText className="h-4 w-4 shrink-0 text-gray-700" />
-                    <h3 className="truncate text-[14px] font-semibold text-gray-900">
-                      {previewDoc.title || previewDoc.file_name || previewDoc.id}
-                    </h3>
-                    {formatDocFileType(previewDoc) && (
-                      <span className="shrink-0 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-gray-500">
-                        {formatDocFileType(previewDoc)}
-                      </span>
-                    )}
-                    {previewDoc.file_size ? (
-                      <span className="shrink-0 text-[11px] text-gray-400">
-                        {formatDocBytes(previewDoc.file_size)}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {kind === 'markdown' && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewRawMode((v) => !v)}
-                        className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                      >
-                        {previewRawMode ? '阅读视图' : 'Markdown 原文'}
-                      </button>
-                    )}
-                    {(kind === 'markdown' || kind === 'text' || kind === 'url') && previewText && (
-                      <button
-                        type="button"
-                        onClick={() => void copyText(previewText, '已复制全文内容')}
-                        className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                        title="复制当前正文"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                        复制
-                      </button>
-                    )}
-                    {previewDoc.type === 'file' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={openingDocId === previewDoc.id}
-                          onClick={() => void handleOpenSourceFile(previewDoc, 'reveal')}
-                          className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                        >
-                          <FolderOpen className="h-3.5 w-3.5" />
-                          打开目录
-                        </button>
-                        <button
-                          type="button"
-                          disabled={openingDocId === previewDoc.id}
-                          onClick={() => void handleOpenSourceFile(previewDoc, 'open')}
-                          className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
-                        >
-                          {openingDocId === previewDoc.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          )}
-                          用本机应用打开
-                        </button>
-                      </>
-                    )}
-                    {previewDoc.type === 'url' && previewDoc.source && (
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenSourceFile(previewDoc)}
-                        className="apple-btn-primary h-7.5 px-3 text-[11.5px]"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        打开原网页
-                      </button>
-                    )}
-                    {previewDoc.note_id && (
-                      <Link href="/notes" className="apple-btn-primary h-7.5 px-3 text-[11.5px]">
-                        <NotebookPen className="h-3.5 w-3.5" />
-                        去笔记查看
-                      </Link>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const doc = previewDoc;
-                        setPreviewFullscreen(false);
-                        setPreviewDoc(null);
-                        void openChunksDrawer(doc, 1);
-                      }}
-                      className="apple-btn-secondary h-7.5 px-2.5 text-[11.5px]"
-                    >
-                      查看提取段落
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewFullscreen((v) => !v)}
-                      className="flex h-7.5 w-7.5 items-center justify-center rounded-lg text-gray-500 hover:bg-[var(--surface-subtle)] hover:text-gray-900"
-                      title={previewFullscreen ? '退出全屏 (F / Esc)' : '全屏预览 (F 或双击标题栏)'}
-                    >
-                      {previewFullscreen ? (
-                        <Minimize2 className="h-4 w-4" />
-                      ) : (
-                        <Maximize2 className="h-4 w-4" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPreviewFullscreen(false);
-                        setPreviewDoc(null);
-                      }}
-                      className="flex h-7.5 w-7.5 items-center justify-center rounded-lg text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-800"
-                      title="关闭预览 (Esc)"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="min-h-0 flex-1 overflow-hidden bg-[var(--surface-canvas)]">
-                  {kind === 'pdf' ? (
-                    <iframe
-                      src={previewUrl}
-                      title={previewDoc.title || previewDoc.file_name || 'PDF 预览'}
-                      className="h-full w-full border-0 bg-white"
-                    />
-                  ) : kind === 'image' ? (
-                    <div className="flex h-full w-full items-center justify-center overflow-auto p-6">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={previewUrl}
-                        alt={previewDoc.title || previewDoc.file_name || '图片预览'}
-                        className="max-h-full max-w-full rounded-xl object-contain shadow-sm"
-                      />
-                    </div>
-                  ) : kind === 'office' ? (
-                    <div className="flex h-full flex-col items-center justify-center space-y-4 p-8 text-center">
-                      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface-subtle)] text-gray-600">
-                        <FileText className="h-7 w-7" />
-                      </div>
-                      <div className="max-w-md space-y-1">
-                        <div className="text-[14.5px] font-semibold text-gray-900">
-                          {previewDoc.file_name || previewDoc.title}
-                        </div>
-                        <p className="text-[12px] leading-relaxed text-gray-500">
-                          暂不支持在应用内直接预览该格式，可用本机应用打开原文件，或查看提取段落。
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2.5 pt-1">
-                        <button
-                          type="button"
-                          disabled={openingDocId === previewDoc.id}
-                          onClick={() => void handleOpenSourceFile(previewDoc)}
-                          className="apple-btn-primary h-9 px-4 text-[12.5px]"
-                        >
-                          {openingDocId === previewDoc.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          )}
-                          用本机默认应用打开
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const doc = previewDoc;
-                            setPreviewDoc(null);
-                            void openChunksDrawer(doc, 1);
-                          }}
-                          className="apple-btn-secondary h-9 px-4 text-[12.5px]"
-                        >
-                          查看提取段落
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex h-full flex-col overflow-hidden">
-                      {kind === 'url' && previewDoc.source && (
-                        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/70 px-5 py-2 text-[11.5px] text-gray-500">
-                          <span className="truncate font-mono">{previewDoc.source}</span>
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenSourceFile(previewDoc)}
-                            className="shrink-0 font-medium text-indigo-600 hover:underline"
-                          >
-                            在浏览器打开
-                          </button>
-                        </div>
-                      )}
-                      <div className="flex-1 overflow-y-auto p-6">
-                        {previewLoading ? (
-                          <div className="flex items-center justify-center gap-2 py-16 text-[12.5px] text-gray-400">
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                            正在读取原文...
-                          </div>
-                        ) : kind === 'markdown' && !previewRawMode ? (
-                          <div className="prose prose-sm mx-auto max-w-3xl text-gray-800">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                              {previewText || '（暂无正文内容）'}
-                            </ReactMarkdown>
-                          </div>
-                        ) : (
-                          <pre className="mx-auto max-w-4xl whitespace-pre-wrap break-words font-mono text-[12.5px] leading-relaxed text-gray-800">
-                            {previewText || '（暂无正文内容）'}
-                          </pre>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })()}
+      {previewDoc && (
+        <KbDocumentPreviewModal
+          previewDoc={previewDoc}
+          displayedDocs={displayedDocs}
+          previewFullscreen={previewFullscreen}
+          previewRawMode={previewRawMode}
+          previewLoading={previewLoading}
+          previewText={previewText}
+          openingDocId={openingDocId}
+          onToggleFullscreen={() => setPreviewFullscreen((v) => !v)}
+          onToggleRawMode={() => setPreviewRawMode((v) => !v)}
+          onClose={() => {
+            setPreviewFullscreen(false);
+            setPreviewDoc(null);
+          }}
+          onNavigateDoc={(doc) => void openPreviewModal(doc, true)}
+          onCopyText={(text, label) => void copyText(text, label)}
+          onOpenSourceFile={(doc, mode) => void handleOpenSourceFile(doc, mode)}
+          onOpenChunksDrawer={(doc) => {
+            setPreviewFullscreen(false);
+            setPreviewDoc(null);
+            void openChunksDrawer(doc, 1);
+          }}
+        />
+      )}
 
       {/* 移动文档到其他知识库弹窗 */}
       {moveDocTargets.length > 0 && (

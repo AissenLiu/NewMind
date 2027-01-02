@@ -141,7 +141,7 @@ export default function ProLicenseGate({
             </h1>
             <p className="mt-1.5 max-w-xl text-[13px] leading-6 text-gray-500">
               {isExpired
-                ? '你的笔记、待办和知识库内容仍完整保存在本地，可随时导出全部数据备份。输入激活码即可继续使用全部 Pro 功能。'
+                ? '免费功能（今日待办、专注计时与小组件）永久可用；你的笔记、灵感白板和知识库内容仍完整留在本地，随时可浏览或一键导出。输入激活码即可恢复全部编辑能力。'
                 : description}
             </p>
           </div>
@@ -163,7 +163,7 @@ export default function ProLicenseGate({
                 先免费试用 14 天
               </div>
               <p className="text-[11.5px] text-gray-500">
-                无需绑卡，点击开启后开始计时，完整体验全部 Pro 功能。
+                无需注册、无需绑卡，也不必先配置 AI 密钥——开启后即可完整体验离线白纸笔记、6 张示例灵感白板与知识库。
               </p>
             </div>
             <button

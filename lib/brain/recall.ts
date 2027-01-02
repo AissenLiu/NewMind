@@ -1,17 +1,16 @@
 import { getDb } from '@/lib/db';
 import { getOrComputeCached } from '@/lib/cache';
 import { getLicenseStatus } from '@/lib/license';
-import { getNote, listNotes } from '@/lib/services/notes';
+import { listNotes } from '@/lib/services/notes';
 import { getIdeaBoard, listIdeaBoards } from '@/lib/services/ideas';
-import { getTask, listTasks } from '@/lib/services/tasks';
+import { listTasks } from '@/lib/services/tasks';
 import { parseSubtasks } from '@/lib/taskTypes';
 import {
   listEnrichedKnowledgeBases,
-  readDocumentWindow,
   searchKnowledgeBases,
 } from '@/lib/weknora/service';
 import { wkHybridSearch, wkListKnowledge } from '@/lib/weknora/client';
-import { getKbPermission, getKbSettings } from '@/lib/weknora/settings';
+import { getKbSettings } from '@/lib/weknora/settings';
 import { isEngineWarm, resolveWeKnoraRuntimeDir, warmEngineInBackground } from '@/lib/weknora/runtime';
 import { resolveModelForScene } from '@/lib/models/registry';
 import { mapWeKnoraKnowledgeToEntities } from '@/lib/brain/lake-sync';
@@ -24,20 +23,16 @@ import {
   type RecallEngineTier,
   type RecallResultItem,
 } from '@/lib/brain/types';
-import { listBrainProjects } from '@/lib/brain/sessions/project';
 import {
   ensureSessionsFullTextIndexed,
   listAgentSessions,
-  readSessionTranscriptForPreview,
 } from '@/lib/brain/sessions/scanner';
 import { searchFtsLayer } from '@/lib/brain/fts';
 import { evaluateLayerFreshness } from '@/lib/brain/strength';
 import { getBrainSettings } from '@/lib/brain/settings';
 import {
   getAllowedLayers,
-  isLayerAllowed,
   isProjectAllowed,
-  LAYER_DISPLAY_NAME,
 } from '@/lib/brain/access';
 import {
   isNotePrivate,
@@ -45,149 +40,22 @@ import {
   redactForMcpEgress,
   redactHardSecrets,
 } from '@/lib/brain/privacy';
-import { getCurrentMcpOrigin } from '@/lib/mcp/client-context';
+import {
+  ALL_LAYERS,
+  LAYER_LABELS,
+  buildOpenUrl,
+  detectIntentHint,
+  getSyncedBindingCounts,
+  inDateRange,
+  normalizeDatePrefix,
+  raceTimeout,
+  recencyFactor,
+  resolveMatchedProject,
+  type IntentHint,
+} from '@/lib/brain/recall/helpers';
 
-function buildOpenUrl(pathWithQuery: string, origin?: string): string {
-  const base = (origin || getCurrentMcpOrigin()).replace(/\/+$/, '');
-  return `${base}${pathWithQuery.startsWith('/') ? pathWithQuery : `/${pathWithQuery}`}`;
-}
-
-function normalizeDatePrefix(raw?: string | null): string {
-  if (!raw) return '';
-  const s = String(raw).trim();
-  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (iso) {
-    return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
-  }
-  const zh = s.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
-  if (zh) {
-    return `${zh[1]}-${zh[2].padStart(2, '0')}-${zh[3].padStart(2, '0')}`;
-  }
-  return '';
-}
-
-function inDateRange(
-  dateOrIso: string | null | undefined,
-  dateFrom?: string,
-  dateTo?: string
-): boolean {
-  if (!dateFrom && !dateTo) return true;
-  const d = normalizeDatePrefix(dateOrIso);
-  if (!d) return false;
-  if (dateFrom && d < dateFrom) return false;
-  if (dateTo && d > dateTo) return false;
-  return true;
-}
-
-const LAYER_LABELS: Record<BrainLayer, string> = {
-  tasks: '待办',
-  notes: '笔记',
-  kb: '知识库',
-  sessions: 'AI 对话',
-  ideas: '灵感白板',
-};
-
-const ALL_LAYERS: BrainLayer[] = ['sessions', 'notes', 'kb', 'tasks', 'ideas'];
-
-type IntentHint =
-  | 'working_state'
-  | 'procedural'
-  | 'external_doc'
-  | 'personal_note'
-  | 'idea_board'
-  | 'session_trace'
-  | 'balanced';
-
-function detectIntentHint(query: string): IntentHint {
-  const q = query.toLowerCase();
-  if (/白板|手绘|草图|架构图|流程图|时序图|脑图|思维图|四象限|excalidraw|drawio|diagram|sketch/.test(q)) {
-    return 'idea_board';
-  }
-  if (/今天|待办|任务|计划|截止|todo/.test(q)) return 'working_state';
-  if (/怎么|步骤|流程|部署|打包|排错|checklist|sop|命令|脚本/.test(q)) return 'procedural';
-  if (/文档|pdf|规范|手册|api|参考|论文|合同|制度/.test(q)) return 'external_doc';
-  if (/笔记|复盘|日记|以前写过|双链/.test(q)) return 'personal_note';
-  if (/上次聊|对话|会话|claude|cursor|codex|antigravity/.test(q)) return 'session_trace';
-  return 'balanced';
-}
-
-async function resolveMatchedProject(
-  projectHint?: string,
-  query?: string
-): Promise<{ project_key: string; name: string } | null> {
-  const projects = await listBrainProjects();
-  if (projects.length === 0) return null;
-
-  if (projectHint && projectHint.trim()) {
-    const hint = projectHint.trim().toLowerCase().replace(/^project:/i, '');
-    const matched = projects.find(
-      (p) =>
-        p.project_key.toLowerCase() === hint ||
-        p.name.toLowerCase() === hint ||
-        p.project_key.toLowerCase().includes(hint) ||
-        p.root_paths.some(
-          (rp) =>
-            rp.toLowerCase() === hint ||
-            hint.startsWith(`${rp.toLowerCase()}/`) ||
-            rp.toLowerCase().endsWith(`/${hint}`)
-        )
-    );
-    if (matched) return { project_key: matched.project_key, name: matched.name };
-  }
-
-  if (query && query.trim()) {
-    const qLower = query.toLowerCase();
-    const matched = projects.find(
-      (p) => p.name.length >= 2 && qLower.includes(p.name.toLowerCase())
-    );
-    if (matched) return { project_key: matched.project_key, name: matched.name };
-  }
-
-  return null;
-}
-
-function recencyFactor(iso?: string | null, halfLifeDays = 90): number {
-  if (!iso) return 0.5;
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return 0.5;
-  const days = Math.max(0, (Date.now() - ts) / (24 * 60 * 60 * 1000));
-  return Math.exp(-days / halfLifeDays);
-}
-
-async function raceTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ timedOut: boolean; value?: T }> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
-    timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
-  });
-  try {
-    const res = await Promise.race([
-      promise.then((value) => ({ timedOut: false as const, value })),
-      timeoutPromise,
-    ]);
-    return res;
-  } catch {
-    return { timedOut: false, value: undefined };
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function getSyncedBindingCounts(): Promise<Record<string, number>> {
-  return getOrComputeCached({
-    key: 'brain:binding_counts',
-    ttlMs: 20_000,
-    domains: ['brain', 'notes', 'sessions', 'kb'],
-    loader: async () => {
-      const db = await getDb();
-      const rows = (await db.all(
-        `SELECT entity_type, COUNT(*) AS c FROM brain_index_bindings WHERE sync_state = 'synced' GROUP BY entity_type`
-      )) as Array<{ entity_type: string; c: number }>;
-      const counts: Record<string, number> = {};
-      for (const r of rows) counts[r.entity_type] = Number(r.c || 0);
-      return counts;
-    },
-  });
-}
+export { readContextItem } from '@/lib/brain/recall/read-item';
+export { getWorkingState } from '@/lib/brain/recall/working-state';
 
 /**
  * L5 One Brain 统一召回与融合精排引擎：
@@ -1251,340 +1119,3 @@ async function recallContextUncached(params: {
   };
 }
 
-/** 穿透直达任意一层读取完整原文详情（含权限校验 + 出站强制脱敏 + 完整分页，附带本机直达链接 open_url） */
-export async function readContextItem(params: {
-  layer: BrainLayer;
-  id: string;
-  page?: number;
-  origin?: string;
-  enforceAccessPolicy?: boolean;
-}): Promise<Record<string, unknown>> {
-  const license = await getLicenseStatus();
-  if (!license.active && params.layer !== 'tasks') {
-    throw new Error('查看笔记、知识库和 AI 对话详情需要激活 NewMind Pro');
-  }
-
-  const enforcePolicy = Boolean(params.enforceAccessPolicy);
-  const brainSettings = enforcePolicy ? await getBrainSettings() : null;
-  const policy = brainSettings?.access_policy ?? null;
-
-  if (enforcePolicy && policy) {
-    if (!policy.mcp_enabled) {
-      throw new Error('外部 AI 访问已在「上下文 → 权限与隐私」中暂停');
-    }
-    if (!isLayerAllowed(params.layer, policy)) {
-      throw new Error(`「${LAYER_DISPLAY_NAME[params.layer]}」已禁止外部 AI 访问`);
-    }
-  }
-
-  const redactOut = (text: string) =>
-    enforcePolicy && policy && brainSettings
-      ? redactForMcpEgress(text, {
-          policy,
-          privacyRules: brainSettings.privacy_rules,
-          privacyRedactEnabled: brainSettings.privacy_redact_enabled,
-        }).text
-      : text;
-
-  if (params.layer === 'notes') {
-    const note = await getNote(params.id);
-    if (!note) throw new Error('未找到对应的笔记');
-    if (
-      enforcePolicy &&
-      brainSettings &&
-      isNotePrivate({ tags: note.tags, content: note.content }, brainSettings.privacy_rules)
-    ) {
-      throw new Error('该笔记带有屏蔽标签，已禁止外部 AI 查看');
-    }
-    return {
-      layer: 'notes',
-      open_url: buildOpenUrl(`/notes?noteId=${encodeURIComponent(note.id)}`, params.origin),
-      item: enforcePolicy
-        ? { ...note, title: redactOut(note.title), content: redactOut(note.content) }
-        : note,
-    };
-  }
-
-  if (params.layer === 'kb') {
-    const [knowledgeId, chunkStr] = params.id.split(':');
-    const chunkIndex = Number(chunkStr || 0);
-    const page = params.page && params.page > 0 ? params.page : Math.max(1, Math.floor(chunkIndex / 8) + 1);
-    const win = await readDocumentWindow({ knowledgeId, page, pageSize: 8 });
-    const kbId = win.document?.knowledge_base_id || '';
-    if (enforcePolicy) {
-      if (!kbId) {
-        throw new Error('无法校验该文档所属知识库权限，已拒绝外部 AI 查看');
-      }
-      const [perm, kbSettings] = await Promise.all([
-        getKbPermission(kbId),
-        getKbSettings(),
-      ]);
-      const isSystemKb =
-        perm.kbRole !== 'user' ||
-        perm.isHiddenInUi ||
-        (kbSettings.sysNotesKbId && kbId === kbSettings.sysNotesKbId) ||
-        (kbSettings.sysSessionsKbId && kbId === kbSettings.sysSessionsKbId);
-      if (isSystemKb) {
-        throw new Error('系统内部索引库不允许外部 AI 直接读取');
-      }
-      if (perm.mcpAccess === 'private') {
-        throw new Error('该知识库未开放给外部 AI，无法查看');
-      }
-    }
-    return {
-      layer: 'kb',
-      open_url: buildOpenUrl(
-        `/knowledge?kbId=${encodeURIComponent(kbId)}&docId=${encodeURIComponent(knowledgeId)}`,
-        params.origin
-      ),
-      item: enforcePolicy
-        ? {
-            ...win,
-            document: win.document
-              ? {
-                  ...win.document,
-                  title: win.document.title ? redactOut(win.document.title) : win.document.title,
-                  description: win.document.description
-                    ? redactOut(win.document.description)
-                    : win.document.description,
-                  source: win.document.source ? redactOut(win.document.source) : win.document.source,
-                  file_name: win.document.file_name
-                    ? redactOut(win.document.file_name)
-                    : win.document.file_name,
-                }
-              : win.document,
-            chunks: (win.chunks || []).map((c) => ({
-              ...c,
-              content: redactOut(c.content),
-            })),
-          }
-        : win,
-    };
-  }
-
-  if (params.layer === 'ideas') {
-    const board = await getIdeaBoard(params.id);
-    if (!board) throw new Error('未找到对应的灵感白板');
-    return {
-      layer: 'ideas',
-      open_url: buildOpenUrl(
-        `/ideas?mode=${board.kind}&id=${encodeURIComponent(board.id)}`,
-        params.origin
-      ),
-      item: enforcePolicy
-        ? {
-            ...board,
-            title: redactOut(board.title),
-            summary_text: redactOut(board.summary_text),
-            content: redactOut(board.content),
-          }
-        : board,
-    };
-  }
-
-  if (params.layer === 'tasks') {
-    const task = await getTask(params.id);
-    if (!task) throw new Error('未找到对应的待办任务');
-    return {
-      layer: 'tasks',
-      open_url: buildOpenUrl(`/?date=${encodeURIComponent(task.date)}`, params.origin),
-      item: enforcePolicy
-        ? {
-            ...task,
-            text: redactOut(task.text),
-            subtasks: task.subtasks.map((s) => ({ ...s, text: redactOut(s.text) })),
-          }
-        : task,
-    };
-  }
-
-  if (params.layer === 'sessions') {
-    const preview = await readSessionTranscriptForPreview(
-      params.id,
-      params.page && params.page >= 1 ? { page: params.page, pageSize: 30 } : { limit: 40 }
-    );
-    if (enforcePolicy && policy && brainSettings) {
-      if (
-        !isProjectAllowed(preview.session.project_key, policy) ||
-        isPathBlocked(preview.session.project_cwd, brainSettings.privacy_rules)
-      ) {
-        throw new Error('该对话所属项目或目录已被屏蔽，禁止外部 AI 查看');
-      }
-    }
-    return {
-      layer: 'sessions',
-      open_url: buildOpenUrl(
-        `/context?sessions=1&sessionId=${encodeURIComponent(params.id)}`,
-        params.origin
-      ),
-      session: {
-        id: preview.session.id,
-        agent_type: preview.session.agent_type,
-        title: redactOut(preview.session.title),
-        project_name: preview.session.project_name || '通用',
-        project_cwd: preview.session.project_cwd,
-        session_updated_at: preview.session.session_updated_at,
-        message_count: preview.session.message_count,
-      },
-      turns: preview.turns.map((t) => ({
-        index: t.index,
-        role: t.role,
-        text: redactOut(t.text),
-        timestamp: t.timestamp,
-      })),
-      total_turns: preview.totalTurns,
-      page: preview.page,
-      total_pages: preview.totalPages,
-      has_more: preview.hasMore,
-    };
-  }
-
-  throw new Error(`不支持的内容类型：${params.layer}`);
-}
-
-/** 一键获取当前工作状态（今日及近期未完成待办 + 置顶笔记 + 最近 AI 对话） */
-export async function getWorkingState(options?: {
-  project?: string;
-  enforceAccessPolicy?: boolean;
-}): Promise<{
-  today: string;
-  active_tasks: Array<{
-    id: string;
-    text: string;
-    date: string;
-    is_pinned: boolean;
-    tag: string | null;
-    subtasks: string[];
-  }>;
-  pinned_notes: Array<{ id: string; title: string; excerpt: string }>;
-  pinned_ideas: Array<{
-    id: string;
-    kind: 'sketch' | 'diagram';
-    mode_label: string;
-    title: string;
-    summary: string;
-    open_url: string;
-  }>;
-  recent_sessions: Array<{
-    id: string;
-    agent_type: string;
-    title: string;
-    project_name: string;
-    session_updated_at: string;
-  }>;
-}> {
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-
-  const enforcePolicy = Boolean(options?.enforceAccessPolicy);
-  const brainSettings = enforcePolicy ? await getBrainSettings() : null;
-  const policy = brainSettings?.access_policy ?? null;
-
-  if (enforcePolicy && policy && !policy.mcp_enabled) {
-    throw new Error('外部 AI 访问已在「上下文 → 权限与隐私」中暂停');
-  }
-
-  const allowTasks = !enforcePolicy || !policy || isLayerAllowed('tasks', policy);
-  const allowNotes = !enforcePolicy || !policy || isLayerAllowed('notes', policy);
-  const allowIdeas = !enforcePolicy || !policy || isLayerAllowed('ideas', policy);
-  const allowSessions = !enforcePolicy || !policy || isLayerAllowed('sessions', policy);
-
-  const redactOut = (text: string) =>
-    enforcePolicy && policy && brainSettings
-      ? redactForMcpEgress(text, {
-          policy,
-          privacyRules: brainSettings.privacy_rules,
-          privacyRedactEnabled: brainSettings.privacy_redact_enabled,
-        }).text
-      : redactHardSecrets(text).text;
-
-  const [tasks, license] = await Promise.all([
-    allowTasks ? listTasks({ completed: false, limit: 30 }) : Promise.resolve([]),
-    getLicenseStatus(),
-  ]);
-
-  let pinnedNotes: Array<{ id: string; title: string; excerpt: string }> = [];
-  let pinnedIdeas: Array<{
-    id: string;
-    kind: 'sketch' | 'diagram';
-    mode_label: string;
-    title: string;
-    summary: string;
-    open_url: string;
-  }> = [];
-  let recentSessions: Array<{
-    id: string;
-    agent_type: string;
-    title: string;
-    project_name: string;
-    session_updated_at: string;
-  }> = [];
-
-  if (license.active) {
-    const matchedProject = await resolveMatchedProject(options?.project);
-    const [notesList, ideasList, sessList] = await Promise.all([
-      allowNotes ? listNotes({ pinnedOnly: true, limit: 5 }) : Promise.resolve([]),
-      allowIdeas ? listIdeaBoards({ limit: 8 }).catch(() => []) : Promise.resolve([]),
-      allowSessions
-        ? listAgentSessions({
-            projectKey: matchedProject?.project_key || 'all',
-            limit: 6,
-          })
-        : Promise.resolve([]),
-    ]);
-
-    pinnedNotes = notesList
-      .filter((n) =>
-        enforcePolicy && brainSettings
-          ? !isNotePrivate({ tags: n.tags, content: n.content }, brainSettings.privacy_rules)
-          : true
-      )
-      .map((n) => ({
-        id: n.id,
-        title: redactOut(n.title),
-        excerpt: redactOut((n.content || '').slice(0, 220)),
-      }));
-
-    const pinnedOnlyIdeas = ideasList.filter((b) => b.is_pinned);
-    const pickedIdeas = (pinnedOnlyIdeas.length > 0 ? pinnedOnlyIdeas : ideasList).slice(0, 5);
-    pinnedIdeas = pickedIdeas.map((b) => ({
-      id: b.id,
-      kind: b.kind,
-      mode_label: b.kind === 'sketch' ? '手绘' : '思维',
-      title: redactOut(b.title),
-      summary: redactOut((b.summary_text || '').slice(0, 180)),
-      open_url: buildOpenUrl(`/ideas?mode=${b.kind}&id=${encodeURIComponent(b.id)}`),
-    }));
-
-    recentSessions = sessList
-      .filter((s) =>
-        enforcePolicy && policy && brainSettings
-          ? isProjectAllowed(s.project_key, policy) &&
-            !isPathBlocked(s.project_cwd, brainSettings.privacy_rules)
-          : true
-      )
-      .slice(0, 5)
-      .map((s) => ({
-        id: s.id,
-        agent_type: s.agent_type,
-        title: redactOut(s.title),
-        project_name: s.project_name || '通用',
-        session_updated_at: s.session_updated_at,
-      }));
-  }
-
-  return {
-    today,
-    active_tasks: tasks.map((t) => ({
-      id: t.id,
-      text: redactOut(t.text),
-      date: t.date,
-      is_pinned: t.is_pinned,
-      tag: t.tag_text ?? null,
-      subtasks: t.subtasks.filter((s) => !s.completed).map((s) => redactOut(s.text)),
-    })),
-    pinned_notes: pinnedNotes,
-    pinned_ideas: pinnedIdeas,
-    recent_sessions: recentSessions,
-  };
-}

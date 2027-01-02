@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   Check,
+  Copy,
   Cpu,
+  FileCode2,
   HardDriveDownload,
   KeyRound,
   Loader2,
@@ -65,9 +67,31 @@ export default function SettingsContent({
     dbPath: string;
     dbSizeBytes: number;
     assetsCount: number;
+    kbFilesCount?: number;
+    kbFilesSizeBytes?: number;
+    autoBackup?: {
+      enabled: boolean;
+      targetDir: string;
+      defaultDir: string;
+      keepCount: number;
+      includeKbFiles: boolean;
+      lastBackupAt: string | null;
+      lastBackupPath: string | null;
+      lastError: string | null;
+    };
   } | null>(null);
   const [archiveDir, setArchiveDir] = useState('');
+  const [exportIncludeKb, setExportIncludeKb] = useState(false);
+  const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
   const [exportingDir, setExportingDir] = useState(false);
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
+  const [autoBackupDir, setAutoBackupDir] = useState('');
+  const [autoBackupKeep, setAutoBackupKeep] = useState(7);
+  const [autoBackupIncludeKb, setAutoBackupIncludeKb] = useState(false);
+  const [savingAutoBackup, setSavingAutoBackup] = useState(false);
+  const [runningAutoBackup, setRunningAutoBackup] = useState(false);
+  const [copyingDiag, setCopyingDiag] = useState(false);
+  const [diagCopied, setDiagCopied] = useState(false);
   const [backupMsg, setBackupMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const [pendingRestore, setPendingRestore] = useState<{
@@ -101,7 +125,15 @@ export default function SettingsContent({
     fetch('/api/backup')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data) setBackupInfo(data);
+        if (data) {
+          setBackupInfo(data);
+          if (data.autoBackup) {
+            setAutoBackupEnabled(Boolean(data.autoBackup.enabled));
+            setAutoBackupDir(String(data.autoBackup.targetDir || ''));
+            setAutoBackupKeep(Number(data.autoBackup.keepCount || 7));
+            setAutoBackupIncludeKb(Boolean(data.autoBackup.includeKbFiles));
+          }
+        }
       })
       .catch(() => {});
   }, []);
@@ -190,12 +222,19 @@ export default function SettingsContent({
       const res = await fetch('/api/backup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'export_to_dir', targetDir: archiveDir.trim() }),
+        body: JSON.stringify({
+          action: 'export_to_dir',
+          targetDir: archiveDir.trim(),
+          includeKbFiles: exportIncludeKb,
+          includeSecrets: exportIncludeSecrets,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || '备份失败，请检查文件夹路径是否有写入权限');
       setBackupMsg({
-        text: `备份已保存到：${data.savedPath}（${Math.round((data.sizeBytes || 0) / 1024)} KB）`,
+        text: `备份已保存到：${data.savedPath}（${Math.round((data.sizeBytes || 0) / 1024)} KB${
+          exportIncludeSecrets ? ' · 含 API 密钥' : ' · 已脱敏密钥'
+        }）`,
       });
     } catch (err) {
       setBackupMsg({
@@ -204,6 +243,88 @@ export default function SettingsContent({
       });
     } finally {
       setExportingDir(false);
+    }
+  };
+
+  const handleSaveAutoBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setSavingAutoBackup(true);
+      setBackupMsg(null);
+      const res = await fetch('/api/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_auto_backup',
+          enabled: autoBackupEnabled,
+          targetDir: autoBackupDir.trim(),
+          keepCount: autoBackupKeep,
+          includeKbFiles: autoBackupIncludeKb,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) throw new Error(data?.error || '保存自动备份设置失败');
+      setBackupInfo((prev) => (prev ? { ...prev, autoBackup: data.autoBackup } : prev));
+      setBackupMsg({ text: autoBackupEnabled ? '每日自动备份设置已保存' : '已关闭自动本地备份' });
+    } catch (err) {
+      setBackupMsg({
+        text: err instanceof Error ? err.message : '保存自动备份设置失败',
+        isError: true,
+      });
+    } finally {
+      setSavingAutoBackup(false);
+    }
+  };
+
+  const handleRunAutoBackupNow = async () => {
+    try {
+      setRunningAutoBackup(true);
+      setBackupMsg(null);
+      const res = await fetch('/api/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'run_auto_backup_now' }),
+      });
+      const data = await res.json();
+      if (!res.ok || data?.error) throw new Error(data?.error || '立即备份失败');
+      if (data.autoBackup) {
+        setBackupInfo((prev) => (prev ? { ...prev, autoBackup: data.autoBackup } : prev));
+      }
+      setBackupMsg({
+        text: `已生成自动备份：${data.savedPath}${
+          data.prunedCount > 0 ? `（已自动清理 ${data.prunedCount} 份旧快照）` : ''
+        }`,
+      });
+    } catch (err) {
+      setBackupMsg({
+        text: err instanceof Error ? err.message : '立即备份失败',
+        isError: true,
+      });
+    } finally {
+      setRunningAutoBackup(false);
+    }
+  };
+
+  const handleCopyDiagnosticReport = async () => {
+    try {
+      setCopyingDiag(true);
+      setBackupMsg(null);
+      const res = await fetch('/api/diagnostics', { cache: 'no-store' });
+      const data = (await res.json()) as { markdown?: string; error?: string };
+      if (!res.ok || !data.markdown) {
+        throw new Error(data.error || '生成诊断报告失败');
+      }
+      await navigator.clipboard.writeText(data.markdown);
+      setDiagCopied(true);
+      window.setTimeout(() => setDiagCopied(false), 2000);
+      setBackupMsg({ text: '脱敏诊断报告已复制到剪贴板（不含任何密钥、激活码或系统用户名）' });
+    } catch (err) {
+      setBackupMsg({
+        text: err instanceof Error ? err.message : '复制诊断报告失败，可尝试直接下载',
+        isError: true,
+      });
+    } finally {
+      setCopyingDiag(false);
     }
   };
 
@@ -221,6 +342,8 @@ export default function SettingsContent({
         valid?: boolean;
         dbSizeBytes?: number;
         assetsCount?: number;
+        kbFilesCount?: number;
+        secretsIncluded?: boolean;
         manifest?: {
           createdAt?: string;
           counts?: { tasks?: number; notes?: number; ideas?: number; sessions?: number };
@@ -237,9 +360,13 @@ export default function SettingsContent({
             counts.ideas !== undefined ? ` · 灵感 ${counts.ideas} 张` : ''
           } · 会话 ${counts.sessions ?? 0} 条`
         : `数据库 ${kbSize} KB`;
+      const kbText = data.kbFilesCount ? ` · 知识库原文档 ${data.kbFilesCount} 个` : '';
+      const secretNote = data.secretsIncluded
+        ? '备份含模型 API 密钥，恢复后将自动以本机密钥重新加密。'
+        : '该备份已默认脱敏模型 API 密钥，恢复后按需重新填写即可。';
       setPendingRestore({
         file,
-        summary: `已通过完整性校验（${countText}，附件 ${data.assetsCount ?? 0} 个）。恢复前会自动留存当前数据库副本，覆盖后将刷新页面生效。`,
+        summary: `已通过完整性校验（${countText}，笔记附件 ${data.assetsCount ?? 0} 个${kbText}）。${secretNote} 恢复前会自动留存当前数据库副本，覆盖后将刷新页面生效。`,
       });
     } catch (err) {
       setBackupMsg({
@@ -258,14 +385,21 @@ export default function SettingsContent({
       form.append('file', pendingRestore.file);
       form.append('mode', 'restore');
       const res = await fetch('/api/backup', { method: 'POST', body: form });
-      const data = (await res.json()) as { ok?: boolean; restoredAssets?: number; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        restoredAssets?: number;
+        restoredKbFiles?: number;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
         throw new Error(data.error || '恢复备份失败');
       }
       setPendingRestore(null);
       notifyLicenseChanged();
       setBackupMsg({
-        text: `备份已成功恢复（附件 ${data.restoredAssets ?? 0} 个），正在刷新页面...`,
+        text: `备份已成功恢复（笔记附件 ${data.restoredAssets ?? 0} 个${
+          data.restoredKbFiles ? ` · 知识库原文档 ${data.restoredKbFiles} 个` : ''
+        }），正在刷新页面...`,
       });
       window.setTimeout(() => window.location.reload(), 900);
     } catch (err) {
@@ -453,82 +587,124 @@ export default function SettingsContent({
           )}
 
           {activeTab === 'backup' && (
-            <section className="apple-card p-6 space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-[14px] font-semibold tracking-[-0.012em] text-gray-900">
-                    本地数据备份与恢复
-                  </h2>
-                  <p className="text-[12px] text-gray-400 mt-1 leading-relaxed">
-                    将你的待办、笔记、会话记录、配置与笔记附件打包为{' '}
-                    <code className="font-mono">.zip</code> 文件（知识库向量索引位于独立目录，可随配置自动重建）。请勿直接用网盘同步活跃数据目录。
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <input
-                    ref={restoreInputRef}
-                    type="file"
-                    accept=".zip,application/zip"
-                    className="hidden"
-                    onChange={(e) => void handleSelectRestoreFile(e)}
-                  />
-                  <button
-                    type="button"
-                    disabled={restoringBackup}
-                    onClick={() => restoreInputRef.current?.click()}
-                    className="apple-btn-secondary h-9 px-3.5 text-[13px] cursor-pointer"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    从备份恢复
-                  </button>
-                  <a
-                    href="/api/backup?download=1"
-                    download
-                    className="apple-btn-primary h-9 px-3.5 text-[13px]"
-                  >
-                    <HardDriveDownload className="h-3.5 w-3.5" />
-                    下载备份 (.zip)
-                  </a>
-                </div>
-              </div>
-
-              {backupInfo && (
-                <div className="rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-4 text-[12px] font-mono text-gray-500 space-y-1">
-                  <div className="truncate">数据位置：{backupInfo.dbPath}</div>
+            <div className="space-y-5">
+              <section className="apple-card p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    数据大小：{Math.max(1, Math.round(backupInfo.dbSizeBytes / 1024))} KB · 附件数量：
-                    {backupInfo.assetsCount}
+                    <h2 className="text-[14px] font-semibold tracking-[-0.012em] text-gray-900">
+                      本地数据备份与恢复
+                    </h2>
+                    <p className="text-[12px] text-gray-400 mt-1 leading-relaxed">
+                      将待办、笔记、灵感白板、会话记录与附件打包为{' '}
+                      <code className="font-mono">.zip</code> 快照。默认自动剔除第三方大模型 API
+                      密钥，可安全存至网盘；请勿直接用网盘同步活跃数据库目录。
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <input
+                      ref={restoreInputRef}
+                      type="file"
+                      accept=".zip,application/zip"
+                      className="hidden"
+                      onChange={(e) => void handleSelectRestoreFile(e)}
+                    />
+                    <button
+                      type="button"
+                      disabled={restoringBackup}
+                      onClick={() => restoreInputRef.current?.click()}
+                      className="apple-btn-secondary h-9 px-3.5 text-[13px] cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      从备份恢复
+                    </button>
+                    <a
+                      href={`/api/backup?download=1${exportIncludeKb ? '&includeKb=1' : ''}${
+                        exportIncludeSecrets ? '&includeSecrets=1' : ''
+                      }`}
+                      download
+                      className="apple-btn-primary h-9 px-3.5 text-[13px]"
+                    >
+                      <HardDriveDownload className="h-3.5 w-3.5" />
+                      下载备份 (.zip)
+                    </a>
                   </div>
                 </div>
-              )}
 
-              <form
-                onSubmit={handleExportToArchiveDir}
-                className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4"
-              >
-                <label className="block text-[13px] font-medium text-gray-700">
-                  备份到指定文件夹（如网盘同步目录）
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    value={archiveDir}
-                    onChange={(e) => setArchiveDir(e.target.value)}
-                    placeholder="输入备份文件夹路径，例如 ~/Desktop/NewMind备份"
-                    className="apple-input h-9 flex-1 font-mono text-[12px]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={exportingDir || !archiveDir.trim()}
-                    className="apple-btn-secondary h-9 px-4 text-[13px] shrink-0 cursor-pointer"
-                  >
-                    {exportingDir ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <HardDriveDownload className="h-3.5 w-3.5" />
-                    )}
-                    备份到这里
-                  </button>
+                {backupInfo && (
+                  <div className="rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-inspector)]/70 p-4 text-[12px] font-mono text-gray-500 space-y-1">
+                    <div className="truncate">数据位置：{backupInfo.dbPath}</div>
+                    <div>
+                      数据库：{Math.max(1, Math.round(backupInfo.dbSizeBytes / 1024))} KB · 笔记附件：
+                      {backupInfo.assetsCount} 个 · 知识库原文档：{backupInfo.kbFilesCount ?? 0} 个
+                      {backupInfo.kbFilesSizeBytes
+                        ? ` (${Math.max(1, Math.round(backupInfo.kbFilesSizeBytes / 1024 / 1024))} MB)`
+                        : ''}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-subtle)]/50 p-3.5">
+                  <label className="flex items-start gap-2.5 text-[13px] text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exportIncludeKb}
+                      onChange={(e) => setExportIncludeKb(e.target.checked)}
+                      className="mt-0.5 rounded border-gray-300"
+                    />
+                    <span>
+                      <span className="font-medium text-gray-900">包含知识库原文档（完整归档）</span>
+                      <span className="block text-[12px] text-gray-400">
+                        一并打包已上传的 PDF / Word / Markdown 原文件（体积较大，恢复后索引按需自动重建）
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 text-[13px] text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exportIncludeSecrets}
+                      onChange={(e) => setExportIncludeSecrets(e.target.checked)}
+                      className="mt-0.5 rounded border-gray-300"
+                    />
+                    <span>
+                      <span className="font-medium text-gray-900">包含 AI 模型 API 密钥</span>
+                      <span className="block text-[12px] text-gray-400">
+                        {exportIncludeSecrets
+                          ? '注意：备份文件将包含可移植的 API 密钥，仅建议本人离线换机使用，勿上传公共网盘'
+                          : '默认关闭（推荐）：导出的备份包不含任何大模型 API 密钥，存网盘零泄露风险'}
+                      </span>
+                    </span>
+                  </label>
                 </div>
+
+                <form
+                  onSubmit={handleExportToArchiveDir}
+                  className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4"
+                >
+                  <label className="block text-[13px] font-medium text-gray-700">
+                    立即备份到指定文件夹（如网盘同步目录）
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      value={archiveDir}
+                      onChange={(e) => setArchiveDir(e.target.value)}
+                      placeholder="输入备份文件夹路径，例如 ~/Desktop/NewMind备份"
+                      className="apple-input h-9 flex-1 font-mono text-[12px]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={exportingDir || !archiveDir.trim()}
+                      className="apple-btn-secondary h-9 px-4 text-[13px] shrink-0 cursor-pointer"
+                    >
+                      {exportingDir ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <HardDriveDownload className="h-3.5 w-3.5" />
+                      )}
+                      备份到这里
+                    </button>
+                  </div>
+                </form>
+
                 {backupMsg && (
                   <div
                     className={`rounded-[var(--radius-md)] px-3.5 py-2.5 text-[13px] ${
@@ -540,8 +716,149 @@ export default function SettingsContent({
                     {backupMsg.text}
                   </div>
                 )}
-              </form>
-            </section>
+              </section>
+
+              <section className="apple-card p-6 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-[14px] font-semibold tracking-[-0.012em] text-gray-900">
+                      每日自动本地备份
+                    </h2>
+                    <p className="text-[12px] text-gray-400 mt-1">
+                      仅在数据有变更时每 24 小时静默生成一份脱敏快照（永不含 API 密钥），自动清理超出份数的旧备份。
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-[13px] font-medium text-gray-700 shrink-0 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoBackupEnabled}
+                      onChange={(e) => setAutoBackupEnabled(e.target.checked)}
+                      className="rounded border-gray-300"
+                    />
+                    启用自动备份
+                  </label>
+                </div>
+
+                <form onSubmit={handleSaveAutoBackup} className="space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2 space-y-1">
+                      <label className="block text-[12px] font-medium text-gray-600">
+                        自动归档目录（留空使用默认目录）
+                      </label>
+                      <input
+                        value={autoBackupDir}
+                        onChange={(e) => setAutoBackupDir(e.target.value)}
+                        placeholder={backupInfo?.autoBackup?.defaultDir || '~/NewMind-Backups'}
+                        className="apple-input h-9 w-full font-mono text-[12px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[12px] font-medium text-gray-600">
+                        保留最近份数
+                      </label>
+                      <select
+                        value={autoBackupKeep}
+                        onChange={(e) => setAutoBackupKeep(Number(e.target.value))}
+                        className="apple-input h-9 w-full text-[13px]"
+                      >
+                        <option value={3}>最近 3 份</option>
+                        <option value={7}>最近 7 份（推荐）</option>
+                        <option value={14}>最近 14 份</option>
+                        <option value={30}>最近 30 份</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[12px] text-gray-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoBackupIncludeKb}
+                      onChange={(e) => setAutoBackupIncludeKb(e.target.checked)}
+                      className="rounded border-gray-300"
+                    />
+                    自动备份时一并包含知识库原文档
+                  </label>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="text-[12px] text-gray-400">
+                      {backupInfo?.autoBackup?.lastBackupAt
+                        ? `上次自动备份：${new Date(backupInfo.autoBackup.lastBackupAt).toLocaleString('zh-CN')}`
+                        : '尚未执行过自动备份'}
+                      {backupInfo?.autoBackup?.lastError ? (
+                        <span className="ml-2 text-[var(--apple-red)]">
+                          （上次失败：{backupInfo.autoBackup.lastError}）
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={runningAutoBackup}
+                        onClick={() => void handleRunAutoBackupNow()}
+                        className="apple-btn-secondary h-8 px-3 text-[12px] cursor-pointer"
+                      >
+                        {runningAutoBackup ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <HardDriveDownload className="h-3.5 w-3.5" />
+                        )}
+                        立即执行一次
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingAutoBackup}
+                        className="apple-btn-primary h-8 px-3.5 text-[12px] cursor-pointer"
+                      >
+                        {savingAutoBackup ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                        保存自动备份设置
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </section>
+
+              <section className="apple-card p-6 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-[14px] font-semibold tracking-[-0.012em] text-gray-900">
+                      环境诊断报告（售后排障）
+                    </h2>
+                    <p className="text-[12px] text-gray-400 mt-1 leading-relaxed">
+                      自动收集版本号、数据库健康度、模型槽位名与知识库引擎状态，并自动脱敏所有 API 密钥、激活码与本机用户名，可安全发给客服排查问题。
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={copyingDiag}
+                      onClick={() => void handleCopyDiagnosticReport()}
+                      className="apple-btn-secondary h-8 px-3 text-[12px] cursor-pointer"
+                    >
+                      {copyingDiag ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : diagCopied ? (
+                        <Check className="h-3.5 w-3.5 text-[var(--apple-green)]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {diagCopied ? '已复制' : '复制诊断报告'}
+                    </button>
+                    <a
+                      href="/api/diagnostics?download=1"
+                      download
+                      className="apple-btn-secondary h-8 px-3 text-[12px]"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5" />
+                      下载 (.md)
+                    </a>
+                  </div>
+                </div>
+              </section>
+            </div>
           )}
 
           {activeTab === 'updates' && <UpdateSettingsCard />}

@@ -453,7 +453,14 @@ export default function AiExtractModal({
 
           {error && (
             <div className="rounded-xl border border-red-100 bg-red-50 px-3.5 py-2.5 text-[12px] text-red-600 flex items-center justify-between gap-2">
-              <span>{error}</span>
+              <div className="space-y-0.5">
+                <div>{error}</div>
+                {(error.includes('API') || error.includes('模型') || error.includes('识图')) && (
+                  <div className="text-[11px] text-red-500/80">
+                    支持 DeepSeek、硅基流动或本机免费 Ollama，1 分钟即可完成配置
+                  </div>
+                )}
+              </div>
               {(error.includes('API') || error.includes('模型') || error.includes('识图')) && (
                 <button
                   type="button"

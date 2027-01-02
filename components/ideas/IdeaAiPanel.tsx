@@ -28,32 +28,37 @@ import type {
   IdeaBoardVersionRecord,
 } from '@/lib/ideas/types';
 import { openSettingsModal } from '@/components/settings/SettingsModal';
+import IdeaAiHistoryList from '@/components/ideas/IdeaAiHistoryList';
+import {
+  DISPLAY_SUGGESTION_COUNT,
+  MAX_REFERENCES,
+  REF_CACHE_TTL_MS,
+  buildInitialExampleMap,
+  classifyIdeaAiError,
+  createMessageId,
+  createSessionId,
+  deriveSessionTitle,
+  fallbackSuggestionPool,
+  fetchSuggestionPool,
+  getCachedPool,
+  inflightSuggestionFetches,
+  isInFallbackCooldown,
+  pickNextSuggestions,
+  pickRandomSuggestions,
+  shortModelLabel,
+  type IdeaAiMessage,
+  type IdeaAiReference,
+  type IdeaAiSession,
+  type IdeaAiSuggestion,
+  type KbBaseItem,
+  type KbDocItem,
+  type ModelBindingItem,
+  type ModelsApiResponse,
+  type NoteListItem,
+  type OpenMenu,
+} from '@/components/ideas/ai-panel-utils';
 
-export type IdeaAiReference = {
-  type: 'note' | 'kb_doc';
-  id: string;
-  title: string;
-  kbName?: string;
-};
-
-export type IdeaAiMessage = {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  references?: IdeaAiReference[];
-  isError?: boolean;
-  retryPrompt?: string;
-  retryReferences?: IdeaAiReference[];
-  versionId?: string;
-  versionNumber?: number;
-};
-
-export type IdeaAiSession = {
-  id: string;
-  title: string;
-  updatedAt: number;
-  messages: IdeaAiMessage[];
-};
+export type { IdeaAiReference, IdeaAiMessage, IdeaAiSession };
 
 type Props = {
   kind: IdeaBoardKind;
@@ -74,291 +79,6 @@ type Props = {
   onBoardUpdated: (board: IdeaBoardRecord, versions: IdeaBoardVersionRecord[]) => void;
   onClose: () => void;
 };
-
-type OpenMenu = 'session' | 'references' | 'sketchMode' | 'model' | null;
-
-type NoteListItem = {
-  id: string;
-  title: string;
-  updated_at?: string;
-};
-
-type KbBaseItem = {
-  id: string;
-  name: string;
-  is_hidden_in_ui?: boolean;
-  knowledge_count?: number;
-};
-
-type KbDocItem = {
-  id: string;
-  title: string;
-  knowledge_base_id: string;
-  parse_status?: string;
-};
-
-const MAX_REFERENCES = 4;
-const SUGGESTIONS_STORAGE_KEY = 'newmind-ideas-ai-suggestions-v1';
-const SUGGESTIONS_TTL_MS = 24 * 60 * 60 * 1000;
-const FALLBACK_COOLDOWN_MS = 5 * 60 * 1000;
-const REF_CACHE_TTL_MS = 30 * 1000;
-const DISPLAY_SUGGESTION_COUNT = 4;
-
-type IdeaAiSuggestion = {
-  prompt: string;
-  reference?: IdeaAiReference;
-};
-
-type CachedSuggestionsMap = Partial<
-  Record<IdeaBoardKind, { fetchedAt: number; suggestions: IdeaAiSuggestion[] }>
->;
-
-// 模块级缓存与进行中请求池：跨面板开关、模式切换保持状态，不因组件卸载中断请求
-const memorySuggestionPool: Partial<Record<IdeaBoardKind, IdeaAiSuggestion[]>> = {};
-const inflightSuggestionFetches: Partial<
-  Record<IdeaBoardKind, Promise<IdeaAiSuggestion[] | null>>
-> = {};
-const fallbackCooldownUntil: Partial<Record<IdeaBoardKind, number>> = {};
-
-type ModelBindingItem = {
-  scene: string;
-  provider_id: string;
-  model_name: string;
-};
-
-type ModelsApiResponse = {
-  providers?: Array<{
-    id: string;
-    name: string;
-    models?: string[];
-  }>;
-  bindings?: Record<string, ModelBindingItem> | ModelBindingItem[];
-};
-
-const QUICK_PROMPTS: Record<IdeaBoardKind, string[]> = {
-  diagram: [
-    '画本地桌面应用的前后端架构图',
-    '画出登录鉴权与刷新 Token 流程图',
-    '画客户端与 MCP 服务交互时序图',
-    '画电商订单核心实体的 ER 关系图',
-    '画出知识库文档解析与检索链路',
-    '画一个微服务网关与容错拓扑图',
-    '画 CI/CD 构建部署状态流转图',
-    '画出 SaaS 订阅计费与权限模型图',
-  ],
-  sketch: [
-    '画个人知识管理流程的概念草图',
-    '画一个产品优先级四象限分布图',
-    '画 4 阶段的用户旅程手绘框图',
-    '补充一个「反馈闭环」核心模块',
-    '画本周工作复盘的思维发散草图',
-    '画新功能需求拆解的看板草图',
-    '画双钻设计思维流程的手绘图',
-    '画团队协作分工与信息流转草图',
-  ],
-};
-
-function pickRandomSuggestions(
-  pool: IdeaAiSuggestion[],
-  count = DISPLAY_SUGGESTION_COUNT
-): IdeaAiSuggestion[] {
-  const copy = [...pool];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy.slice(0, count);
-}
-
-function pickNextSuggestions(
-  pool: IdeaAiSuggestion[],
-  current: IdeaAiSuggestion[],
-  count = DISPLAY_SUGGESTION_COUNT
-): IdeaAiSuggestion[] {
-  const currentSet = new Set(current.map((item) => item.prompt));
-  const unseen = pool.filter((item) => !currentSet.has(item.prompt));
-  if (unseen.length >= count) {
-    return pickRandomSuggestions(unseen, count);
-  }
-  const picked = pickRandomSuggestions(unseen, unseen.length);
-  const rest = pickRandomSuggestions(
-    pool.filter((item) => currentSet.has(item.prompt)),
-    count - picked.length
-  );
-  return [...picked, ...rest];
-}
-
-function fallbackSuggestionPool(kind: IdeaBoardKind): IdeaAiSuggestion[] {
-  return QUICK_PROMPTS[kind].map((prompt) => ({ prompt }));
-}
-
-function readCachedSuggestions(kind: IdeaBoardKind): IdeaAiSuggestion[] | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(SUGGESTIONS_STORAGE_KEY);
-    if (!raw) return null;
-    const map = JSON.parse(raw) as CachedSuggestionsMap;
-    const entry = map?.[kind];
-    if (
-      !entry ||
-      !Array.isArray(entry.suggestions) ||
-      entry.suggestions.length === 0 ||
-      Date.now() - entry.fetchedAt > SUGGESTIONS_TTL_MS
-    ) {
-      return null;
-    }
-    return entry.suggestions;
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedSuggestions(
-  kind: IdeaBoardKind,
-  suggestions: IdeaAiSuggestion[]
-): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const raw = window.localStorage.getItem(SUGGESTIONS_STORAGE_KEY);
-    const map = (raw ? JSON.parse(raw) : {}) as CachedSuggestionsMap;
-    map[kind] = { fetchedAt: Date.now(), suggestions };
-    window.localStorage.setItem(SUGGESTIONS_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function getCachedPool(kind: IdeaBoardKind): IdeaAiSuggestion[] | null {
-  const mem = memorySuggestionPool[kind];
-  if (mem && mem.length > 0) return mem;
-  const stored = readCachedSuggestions(kind);
-  if (stored && stored.length > 0) {
-    memorySuggestionPool[kind] = stored;
-    return stored;
-  }
-  return null;
-}
-
-function isInFallbackCooldown(kind: IdeaBoardKind): boolean {
-  const until = fallbackCooldownUntil[kind] ?? 0;
-  return Date.now() < until;
-}
-
-function fetchSuggestionPool(
-  kind: IdeaBoardKind,
-  options?: { forceRefresh?: boolean }
-): Promise<IdeaAiSuggestion[] | null> {
-  const forceRefresh = Boolean(options?.forceRefresh);
-  if (!forceRefresh) {
-    const existing = inflightSuggestionFetches[kind];
-    if (existing) return existing;
-  }
-
-  const url = forceRefresh
-    ? `/api/ideas/ai/suggestions?kind=${kind}&refresh=1`
-    : `/api/ideas/ai/suggestions?kind=${kind}`;
-
-  let promise: Promise<IdeaAiSuggestion[] | null> | null = null;
-  promise = (async (): Promise<IdeaAiSuggestion[] | null> => {
-    try {
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) throw new Error('failed');
-      const data = (await res.json()) as {
-        suggestions?: IdeaAiSuggestion[];
-        source?: 'ai' | 'fallback';
-      };
-      const items = Array.isArray(data.suggestions) ? data.suggestions : [];
-      if (data.source === 'ai' && items.length > 0) {
-        memorySuggestionPool[kind] = items;
-        writeCachedSuggestions(kind, items);
-        delete fallbackCooldownUntil[kind];
-        return items;
-      }
-      fallbackCooldownUntil[kind] = Date.now() + FALLBACK_COOLDOWN_MS;
-      return null;
-    } catch {
-      fallbackCooldownUntil[kind] = Date.now() + FALLBACK_COOLDOWN_MS;
-      return null;
-    } finally {
-      if (inflightSuggestionFetches[kind] === promise) {
-        delete inflightSuggestionFetches[kind];
-      }
-    }
-  })();
-
-  inflightSuggestionFetches[kind] = promise;
-  return promise;
-}
-
-function buildInitialExampleMap(): Record<IdeaBoardKind, IdeaAiSuggestion[]> {
-  return {
-    diagram: pickRandomSuggestions(
-      getCachedPool('diagram') ?? fallbackSuggestionPool('diagram'),
-      DISPLAY_SUGGESTION_COUNT
-    ),
-    sketch: pickRandomSuggestions(
-      getCachedPool('sketch') ?? fallbackSuggestionPool('sketch'),
-      DISPLAY_SUGGESTION_COUNT
-    ),
-  };
-}
-
-function createSessionId(): string {
-  return `s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-}
-
-function createMessageId(prefix: 'u' | 'a' | 'e'): string {
-  return `${prefix}_${Date.now()}`;
-}
-
-function formatRelativeTime(raw: string): string {
-  const ts = Date.parse(raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`);
-  if (Number.isNaN(ts)) return raw;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  return new Date(ts).toLocaleString('zh-CN', {
-    month: 'numeric',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-function sourceBadge(source: IdeaBoardVersionRecord['source']): {
-  label: string;
-  cls: string;
-} {
-  if (source === 'ai') {
-    return {
-      label: '对话',
-      cls: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400',
-    };
-  }
-  if (source === 'mcp') {
-    return {
-      label: 'MCP',
-      cls: 'bg-[var(--apple-green-soft)] text-[var(--apple-green)]',
-    };
-  }
-  return {
-    label: '手动',
-    cls: 'bg-[var(--surface-subtle)] text-gray-500',
-  };
-}
-
-function deriveSessionTitle(text: string): string {
-  const compact = text.replace(/\s+/g, ' ').trim();
-  if (!compact) return '新对话';
-  return compact.length > 18 ? `${compact.slice(0, 18)}…` : compact;
-}
-
-function shortModelLabel(modelName: string): string {
-  const parts = modelName.split('/');
-  const leaf = parts[parts.length - 1] || modelName;
-  return leaf.length > 14 ? `${leaf.slice(0, 14)}…` : leaf;
-}
 
 export default function IdeaAiPanel({
   kind,
@@ -805,7 +525,8 @@ export default function IdeaAiPanel({
       };
 
       if (!res.ok) {
-        if (data.code === 'UNCONFIGURED') setNeedsModelConfig(true);
+        const classified = classifyIdeaAiError(data.error || '', data.code);
+        if (classified.kind === 'unconfigured') setNeedsModelConfig(true);
         onUpsertSessionMessages(originBoard.id, sessionId, sessionTitle, [
           ...nextHistory,
           {
@@ -813,6 +534,7 @@ export default function IdeaAiPanel({
             role: 'assistant',
             content: data.error || '生成失败，请稍后重试',
             isError: true,
+            errorKind: classified.kind,
             retryPrompt: text,
             retryReferences: attachedRefs.length > 0 ? attachedRefs : undefined,
           },
@@ -847,6 +569,7 @@ export default function IdeaAiPanel({
           role: 'assistant',
           content: '无法连接本地服务，请稍后重试',
           isError: true,
+          errorKind: 'network',
           retryPrompt: text,
           retryReferences: attachedRefs.length > 0 ? attachedRefs : undefined,
         },
@@ -1152,25 +875,63 @@ export default function IdeaAiPanel({
                 }
 
                 if (m.isError) {
+                  const errMeta = classifyIdeaAiError(
+                    m.content,
+                    m.errorKind === 'unconfigured' ? 'UNCONFIGURED' : undefined
+                  );
+                  const rollbackSnap = versions.find(
+                    (v) => board && v.content !== board.content
+                  );
                   return (
                     <div
                       key={m.id}
                       className="rounded-[12px] border border-[var(--apple-red)]/25 bg-[var(--apple-red-soft)] px-3.5 py-2.5 text-[12.5px] leading-[1.6] text-[var(--apple-red)] space-y-2"
                     >
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                        <span className="rounded bg-[var(--apple-red)]/15 px-1.5 py-0.5">
+                          {errMeta.badge}
+                        </span>
+                      </div>
                       <div className="whitespace-pre-wrap break-words">{m.content}</div>
-                      {m.retryPrompt && !readOnly && (
-                        <button
-                          type="button"
-                          disabled={running || !board}
-                          onClick={() =>
-                            void handleGenerate(m.retryPrompt, m.retryReferences)
-                          }
-                          className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--apple-red)]/25 bg-[var(--surface-elevated)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--apple-red)] hover:opacity-85 transition-opacity cursor-pointer disabled:opacity-45"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>重试</span>
-                        </button>
-                      )}
+                      <div className="text-[11.5px] opacity-80">{errMeta.hint}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {errMeta.kind === 'unconfigured' ? (
+                          <button
+                            type="button"
+                            onClick={() => openSettingsModal('models')}
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--apple-red)]/25 bg-[var(--surface-elevated)] px-2 py-0.5 text-[11.5px] font-medium text-gray-800 hover:opacity-85 transition-opacity cursor-pointer"
+                          >
+                            <Settings className="h-3 w-3" />
+                            <span>配置 AI 模型</span>
+                          </button>
+                        ) : (
+                          m.retryPrompt &&
+                          !readOnly && (
+                            <button
+                              type="button"
+                              disabled={running || !board}
+                              onClick={() =>
+                                void handleGenerate(m.retryPrompt, m.retryReferences)
+                              }
+                              className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--apple-red)]/25 bg-[var(--surface-elevated)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--apple-red)] hover:opacity-85 transition-opacity cursor-pointer disabled:opacity-45"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              <span>{errMeta.kind === 'format' ? '自动修复重试' : '重试'}</span>
+                            </button>
+                          )
+                        )}
+                        {rollbackSnap && !readOnly && (
+                          <button
+                            type="button"
+                            disabled={restoringId === rollbackSnap.id}
+                            onClick={() => void handleRestore(rollbackSnap.id)}
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11.5px] font-medium text-gray-700 hover:text-gray-900 transition-colors cursor-pointer disabled:opacity-45"
+                          >
+                            <History className="h-3 w-3" />
+                            <span>回退到 v{rollbackSnap.version}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 }
@@ -1742,67 +1503,13 @@ export default function IdeaAiPanel({
           </div>
         </div>
       ) : (
-        /* 版本快照视图 */
-        <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-2">
-          {versions.length === 0 ? (
-            <div className="flex h-full items-center justify-center px-6 text-center text-[12.5px] text-gray-400">
-              暂无版本快照，编辑或对话生成后会自动记录
-            </div>
-          ) : (
-            versions.map((v) => {
-              const badge = sourceBadge(v.source);
-              const isCurrent = Boolean(board && v.content === board.content);
-              return (
-                <div
-                  key={v.id}
-                  className="rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-mono text-[12px] font-semibold text-gray-900">
-                        v{v.version}
-                      </span>
-                      <span
-                        className={`inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10.5px] font-medium ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                      <span className="truncate text-[11px] text-gray-400">
-                        {formatRelativeTime(v.created_at)}
-                      </span>
-                    </div>
-
-                    {isCurrent ? (
-                      <span className="shrink-0 text-[11px] text-gray-400">当前版本</span>
-                    ) : (
-                      !readOnly && (
-                        <button
-                          type="button"
-                          disabled={restoringId === v.id}
-                          onClick={() => void handleRestore(v.id)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[11px] font-medium text-gray-600 hover:bg-[var(--surface-hover)] hover:text-gray-900 transition-colors cursor-pointer disabled:opacity-50"
-                        >
-                          {restoringId === v.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <RotateCcw className="h-3 w-3" />
-                          )}
-                          恢复到此版
-                        </button>
-                      )
-                    )}
-                  </div>
-
-                  {v.note && (
-                    <div className="text-[12px] leading-relaxed text-gray-600 break-words">
-                      {v.note}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
+        <IdeaAiHistoryList
+          board={board}
+          versions={versions}
+          readOnly={readOnly}
+          restoringId={restoringId}
+          onRestore={(id) => void handleRestore(id)}
+        />
       )}
     </div>
   );

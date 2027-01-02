@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '@/lib/db';
+import { decryptSecret, encryptSecret } from '@/lib/crypto-vault';
 import { getKbSettings, updateKbSettings } from '@/lib/weknora/settings';
 
 export type AiProviderKind =
@@ -177,7 +178,7 @@ function hydrateProvider(row: Record<string, unknown>): AiProviderRecord {
     name: String(row.name || '未命名服务商'),
     kind,
     api_base: normalizeBaseUrl(String(row.api_base || '')),
-    api_key: String(row.api_key || '').trim(),
+    api_key: decryptSecret(String(row.api_key || '')),
     models,
     is_local: Boolean(row.is_local) || kind === 'ollama',
     created_at: String(row.created_at || ''),
@@ -236,24 +237,25 @@ export async function upsertAiProvider(input: {
     | Record<string, unknown>
     | undefined;
 
-  // 若前端编辑时传空 api_key 且已有原密钥，且非显式清空，则保留原密钥
-  const apiKey =
+  // 若前端编辑时传空 api_key 且已有原密钥，且非显式清空，则保留原密钥；落库统一使用本机 AES-256-GCM 加密
+  const rawApiKey =
     input.api_key === undefined
-      ? String(existing?.api_key || '')
+      ? decryptSecret(String(existing?.api_key || ''))
       : input.api_key.trim();
+  const storedApiKey = encryptSecret(rawApiKey);
 
   if (existing) {
     await db.run(
       `UPDATE ai_providers
        SET name = ?, kind = ?, api_base = ?, api_key = ?, models_json = ?, is_local = ?, updated_at = ?
        WHERE id = ?`,
-      [name, kind, apiBase, apiKey, JSON.stringify(models), isLocal ? 1 : 0, now, id]
+      [name, kind, apiBase, storedApiKey, JSON.stringify(models), isLocal ? 1 : 0, now, id]
     );
   } else {
     await db.run(
       `INSERT INTO ai_providers (id, name, kind, api_base, api_key, models_json, is_local, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, name, kind, apiBase, apiKey, JSON.stringify(models), isLocal ? 1 : 0, now, now]
+      [id, name, kind, apiBase, storedApiKey, JSON.stringify(models), isLocal ? 1 : 0, now, now]
     );
   }
 
@@ -457,7 +459,7 @@ export async function resolveModelForScene(
     if (!row || !row.model_name) return null;
     const kind = String(row.kind || 'openai_compat') as AiProviderKind;
     const isLocal = Boolean(row.is_local) || kind === 'ollama';
-    const apiKey = String(row.api_key || '').trim();
+    const apiKey = decryptSecret(String(row.api_key || ''));
     if (!isLocal && !apiKey) return null;
 
     let extra: Record<string, unknown> = {};

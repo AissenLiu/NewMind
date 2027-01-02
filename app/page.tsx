@@ -32,6 +32,8 @@ import TaskAccordionDetail from '@/components/TaskAccordionDetail';
 import OverdueRolloverBanner from '@/components/OverdueRolloverBanner';
 import AppleCheckbox from '@/components/AppleCheckbox';
 import type { TaskReminderData } from '@/components/ReminderModal';
+import TaskToolbarHeader, { type CompletionFilter } from '@/components/tasks/TaskToolbarHeader';
+import TaskQuickAddBar from '@/components/tasks/TaskQuickAddBar';
 
 const ReminderModal = dynamic(() => import('@/components/ReminderModal'), { ssr: false });
 const AiExtractModal = dynamic(() => import('@/components/AiExtractModal'), { ssr: false });
@@ -52,8 +54,6 @@ import {
 } from '@/lib/taskTypes';
 import { notifyTasksChanged, TASKS_CHANGED_EVENT } from '@/lib/notifications';
 import { isImeComposing } from '@/lib/ime';
-
-type CompletionFilter = 'today' | 'active' | 'all' | 'completed';
 
 const TAG_COLORS = [
   '#ef4444',
@@ -997,137 +997,25 @@ export default function Home() {
   return (
     <div className="flex-1 flex flex-col w-full h-full min-w-0 min-h-0 bg-[var(--surface-canvas)] relative">
       {/* 52px 统一顶栏（与全站 PageShell & Sidebar 严格齐平） */}
-      <header
-        data-tauri-drag-region
-        className="h-[52px] shrink-0 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-6"
-      >
-        <div className="flex items-center gap-4 min-w-0">
-          <h1 className="text-[16px] font-semibold tracking-[-0.018em] text-gray-900 shrink-0">
-            今日待办
-          </h1>
-
-          <div className="apple-segment">
-            {completionFilterOptions.map((option) => (
-              <button
-                key={option.key}
-                type="button"
-                onClick={() => setCompletionFilter(option.key)}
-                className={`rounded-[var(--radius-sm)] px-3 py-1 text-[12px] font-medium transition-all cursor-pointer ${
-                  completionFilter === option.key
-                    ? 'apple-segment-active'
-                    : 'text-gray-500 hover:text-gray-800'
-                }`}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          {/* 一键展开 / 折叠全部日期分组（仅在多分组时展示，零视觉噪音） */}
-          {displayedTaskGroups.length > 1 && (
-            <button
-              type="button"
-              onClick={handleToggleAllGroups}
-              className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 active:scale-95 transition-all cursor-pointer"
-              title={hasCollapsedDisplayedGroup ? '展开全部分组' : '折叠全部分组'}
-              aria-label={hasCollapsedDisplayedGroup ? '展开全部分组' : '折叠全部分组'}
-            >
-              {hasCollapsedDisplayedGroup ? (
-                <ChevronsUpDown className="w-4 h-4" />
-              ) : (
-                <ChevronsDownUp className="w-4 h-4" />
-              )}
-            </button>
-          )}
-
-          {/* 轻量标签筛选图标弹出层 */}
-          {(availableTags.length > 0 || filterTag) && (
-            <div className="relative" ref={filterMenuRef}>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowTagFilterMenu((prev) => !prev);
-                }}
-                className={`relative flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-all active:scale-95 cursor-pointer ${
-                  filterTag
-                    ? 'bg-[var(--apple-green-soft)] text-[var(--apple-green)]'
-                    : 'text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900'
-                }`}
-                title={filterTag ? `当前标签筛选：#${filterTag}` : '按标签筛选'}
-                aria-label="按标签筛选"
-              >
-                <SlidersHorizontal className="w-4 h-4" />
-                {filterTag && (
-                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--apple-green)]" />
-                )}
-              </button>
-
-              {showTagFilterMenu && (
-                <div
-                  className="apple-popover animate-apple-pop absolute right-0 top-full mt-2 z-30 w-44 p-1.5"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="px-2.5 py-1 text-[11px] font-medium text-gray-400">
-                    按标签筛选
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilterTag('');
-                      setShowTagFilterMenu(false);
-                    }}
-                    className={`w-full flex items-center justify-between rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
-                      !filterTag
-                        ? 'bg-[var(--surface-subtle)] font-medium text-gray-900'
-                        : 'text-gray-600 hover:bg-[var(--surface-hover)]'
-                    }`}
-                  >
-                    <span>全部标签</span>
-                  </button>
-                  {availableTags.map((tag) => (
-                    <button
-                      key={tag.text}
-                      type="button"
-                      onClick={() => {
-                        setFilterTag(filterTag === tag.text ? '' : tag.text);
-                        setShowTagFilterMenu(false);
-                      }}
-                      className={`w-full flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer ${
-                        filterTag === tag.text
-                          ? 'bg-[var(--surface-subtle)] font-medium text-gray-900'
-                          : 'text-gray-600 hover:bg-[var(--surface-hover)]'
-                      }`}
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full shrink-0"
-                        style={{ backgroundColor: tag.color }}
-                      />
-                      <span className="truncate">{tag.text}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={toggleRightPanel}
-            className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-subtle)] hover:text-gray-900 active:scale-95 transition-all cursor-pointer"
-            title={rightPanelCollapsed ? '展开右侧栏' : '收起右侧栏'}
-            aria-label={rightPanelCollapsed ? '展开右侧栏' : '收起右侧栏'}
-          >
-            {rightPanelCollapsed ? (
-              <PanelRightOpen className="w-4 h-4" />
-            ) : (
-              <PanelRightClose className="w-4 h-4" />
-            )}
-          </button>
-        </div>
-      </header>
+      <TaskToolbarHeader
+        completionFilter={completionFilter}
+        completionFilterOptions={completionFilterOptions}
+        onSelectCompletionFilter={setCompletionFilter}
+        showCollapseToggle={displayedTaskGroups.length > 1}
+        hasCollapsedDisplayedGroup={hasCollapsedDisplayedGroup}
+        onToggleAllGroups={handleToggleAllGroups}
+        availableTags={availableTags}
+        filterTag={filterTag}
+        showTagFilterMenu={showTagFilterMenu}
+        filterMenuRef={filterMenuRef}
+        onToggleTagFilterMenu={() => setShowTagFilterMenu((prev) => !prev)}
+        onSelectFilterTag={(tag) => {
+          setFilterTag(tag);
+          setShowTagFilterMenu(false);
+        }}
+        rightPanelCollapsed={rightPanelCollapsed}
+        onToggleRightPanel={toggleRightPanel}
+      />
 
       {/* 主体两栏：任务画布 + 可折叠右侧 Inspector */}
       <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden relative">
@@ -1139,107 +1027,24 @@ export default function Home() {
           >
             <div className="w-full max-w-[720px] mx-auto px-6 sm:px-8 pb-16 flex flex-col min-h-full">
               {/* Sticky 吸顶 Spotlight 质感输入条 */}
-              <div
-                className={`sticky top-0 z-20 pt-6 pb-4 -mx-3 px-3 transition-all ${
-                  isScrolled
-                    ? 'bg-[var(--surface-canvas)]/88 backdrop-blur-xl border-b border-[var(--border-hairline)]'
-                    : 'bg-[var(--surface-canvas)]'
-                }`}
-                ref={inputContainerRef}
-              >
-                <div
-                  className={`flex items-center gap-2.5 h-11 bg-[var(--surface-subtle)] border border-transparent hover:border-[var(--border-hairline)] px-4 focus-within:bg-[var(--surface-elevated)] focus-within:border-[var(--border-control)] focus-within:shadow-[var(--ring-focus)] transition-all rounded-[var(--radius-lg)] ${
-                    isScrolled ? 'shadow-[var(--shadow-card)]' : ''
-                  }`}
-                >
-                  <Plus className="w-4 h-4 text-gray-400 shrink-0" />
-                  <input
-                    ref={newTaskInputRef}
-                    type="text"
-                    placeholder="需要做些什么？按回车添加"
-                    className="flex-1 min-w-0 text-[14px] bg-transparent focus:outline-none placeholder:text-gray-400 text-gray-900"
-                    value={newTaskText}
-                    onChange={handleInputChange}
-                    onKeyDown={handleInputKeyDown}
-                  />
-
-                  <div className="w-px h-4 bg-[var(--border-hairline)] shrink-0" />
-
-                  <button
-                    type="button"
-                    onClick={() => setIsAiExtractOpen(true)}
-                    className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-gray-400 hover:bg-[var(--surface-elevated)] hover:text-[var(--apple-orange)] active:scale-95 transition-all shrink-0 cursor-pointer"
-                    title="AI 提取待办"
-                    aria-label="AI 提取待办"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                  </button>
-
-                  <div className="relative shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowDatePicker((prev) => !prev);
-                      }}
-                      className={`relative flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] text-[12px] font-medium border transition-all active:scale-95 cursor-pointer ${
-                        showDatePicker
-                          ? 'border-[var(--border-control)] bg-[var(--surface-elevated)] text-gray-900 shadow-2xs'
-                          : followTodayForNewTask
-                          ? 'border-transparent text-gray-500 hover:bg-[var(--surface-elevated)] hover:text-gray-900'
-                          : 'border-transparent bg-[var(--apple-green-soft)] text-[var(--apple-green)]'
-                      }`}
-                      title={`新增到 ${selectedTaskDateLabel}`}
-                      aria-label="选择新增待办日期"
-                    >
-                      <CalendarDays className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline tabular-nums">
-                        {followTodayForNewTask
-                          ? '今天'
-                          : formatShortMonthDay(selectedTaskDateLabel, now)}
-                      </span>
-                    </button>
-
-                    {showDatePicker && (
-                      <div
-                        className="apple-popover animate-apple-pop absolute right-0 top-full z-30 mt-2 w-60 p-4"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="mb-2 text-[13px] font-semibold text-gray-900">
-                          选择新增日期
-                        </div>
-                        <input
-                          type="date"
-                          value={selectedDateInput}
-                          onChange={(e) => handleNewTaskDateChange(e.target.value)}
-                          className="apple-input h-8 py-0 text-[13px]"
-                          aria-label="新增待办日期"
-                        />
-                        <div className="mt-2 text-[12px] text-gray-400">
-                          将添加到：{selectedTaskDateLabel}
-                        </div>
-                        <div className="mt-3 flex items-center justify-between">
-                          <button
-                            type="button"
-                            onClick={() => handleNewTaskDateChange(todayDateInput)}
-                            className="text-[12px] font-medium text-[var(--apple-green)] hover:opacity-80 cursor-pointer"
-                          >
-                            回到今天
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowDatePicker(false)}
-                            className="text-[12px] text-gray-400 hover:text-gray-700 cursor-pointer"
-                          >
-                            关闭
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-              </div>
+              <TaskQuickAddBar
+                isScrolled={isScrolled}
+                inputContainerRef={inputContainerRef}
+                newTaskInputRef={newTaskInputRef}
+                newTaskText={newTaskText}
+                onInputChange={handleInputChange}
+                onInputKeyDown={handleInputKeyDown}
+                onOpenAiExtract={() => setIsAiExtractOpen(true)}
+                showDatePicker={showDatePicker}
+                onToggleDatePicker={() => setShowDatePicker((prev) => !prev)}
+                onCloseDatePicker={() => setShowDatePicker(false)}
+                followTodayForNewTask={followTodayForNewTask}
+                selectedDateInput={selectedDateInput}
+                selectedTaskDateLabel={selectedTaskDateLabel}
+                todayDateInput={todayDateInput}
+                now={now}
+                onNewTaskDateChange={handleNewTaskDateChange}
+              />
 
               {/* 历史未完成任务顺延条（支持展开勾选部分顺延） */}
               {completionFilter !== 'completed' && !hasActiveFilters && (

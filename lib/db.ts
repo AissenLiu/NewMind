@@ -291,7 +291,21 @@ export function getWeKnoraDataDir(): string {
   return path.join(path.dirname(getDbPath()), 'weknora-data');
 }
 
-const SCHEMA_VERSION_KEY = 'schema_v12_ideas_folders';
+export function getAutoBackupDefaultDir(): string {
+  return path.join(path.dirname(getDbPath()), 'backups');
+}
+
+/**
+ * 为离线快照文件（如 VACUUM INTO 产出的临时库）创建独立的一次性只读/读写 SQLite 连接，
+ * 与主连接完全隔离，调用方负责在使用完毕后 `close()`。
+ */
+export async function openStandaloneSqlite(filePath: string): Promise<NewMindDb> {
+  const fastNative = tryCreateNodeSqliteAdapter(filePath);
+  if (fastNative) return fastNative;
+  return await createFallbackSqlite3Adapter(filePath);
+}
+
+const SCHEMA_VERSION_KEY = 'schema_v13_auto_backup';
 
 async function ensureColumns(
   currentDb: NewMindDb,
@@ -700,6 +714,14 @@ async function ensureSchema(currentDb: NewMindDb) {
   await ensureColumns(currentDb, 'settings', [
     ['trial_started_at', 'TEXT'],
     ['trial_last_seen_at', 'TEXT'],
+    ['auto_backup_enabled', 'BOOLEAN NOT NULL DEFAULT 0'],
+    ['auto_backup_dir', "TEXT NOT NULL DEFAULT ''"],
+    ['auto_backup_keep', 'INTEGER NOT NULL DEFAULT 7'],
+    ['auto_backup_include_kb', 'BOOLEAN NOT NULL DEFAULT 0'],
+    ['auto_backup_last_at', 'TEXT'],
+    ['auto_backup_last_path', 'TEXT'],
+    ['auto_backup_last_hash', 'TEXT'],
+    ['auto_backup_last_error', 'TEXT'],
   ]);
   await ensureColumns(currentDb, 'kb_settings', [
     ['sys_notes_kb_id', "TEXT NOT NULL DEFAULT ''"],
@@ -795,6 +817,12 @@ export async function closeDbConnection(): Promise<void> {
   globalForDb.__newmindDbPromise = null;
   globalForDb.__newmindSchemaReady = null;
   globalForDb.__newmindSeeded = false;
+  try {
+    const { resetVaultKeyCache } = await import('@/lib/crypto-vault');
+    resetVaultKeyCache();
+  } catch {
+    // ignore
+  }
   if (existing) {
     try {
       await existing.close();
